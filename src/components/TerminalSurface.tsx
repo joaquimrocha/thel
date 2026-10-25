@@ -76,10 +76,11 @@ function computeRects(node: LayoutNode, rect: Rect, out: Record<string, Rect>) {
 }
 
 export function TerminalArea() {
-  const sessions = useSessions((s) => s.sessions);
-  const activeSessionId = useSessions((s) => s.activeSessionId);
+  // Only the active session: a change in another one renders nothing here.
+  const active = useSessions((s) => s.sessions.find((x) => x.id === s.activeSessionId));
+  const activeSessionId = active?.id;
   const hydrated = useSessions((s) => s.hydrated);
-  const hasActive = sessions.some((s) => s.id === activeSessionId);
+  const hasActive = active !== undefined;
   const setActiveGroup = useSessions((s) => s.setActiveGroup);
   // Append-only order of mounted pane ids, so a tab reorder or cross-pane move
   // (which only changes a pane's position, not the set) never reshuffles the DOM
@@ -106,7 +107,7 @@ export function TerminalArea() {
     return () => clearTimeout(t);
   }, []);
 
-  const rendered = sessions.filter((s) => s.id === activeSessionId);
+  const rendered = active ? [active] : [];
 
   const isPaneMounted = (group: PaneGroup, t: Terminal) =>
     t.id === group.activeTerminalId;
@@ -197,12 +198,7 @@ export function TerminalArea() {
           </div>
         );
       })}
-      {warm && (
-        <DaemonBackgroundListeners
-          sessions={sessions}
-          activeSessionId={activeSessionId}
-        />
-      )}
+      {warm && <DaemonBackgroundListeners />}
 
       {!hydrated ? (
         <LoadingPulse />
@@ -213,38 +209,53 @@ export function TerminalArea() {
   );
 }
 
-function DaemonBackgroundListeners({
-  sessions,
-  activeSessionId,
-}: {
-  sessions: Session[];
-  activeSessionId?: string;
-}) {
+type ListenedTerminal = Pick<Terminal, "id" | "command" | "args" | "cwd">;
+
+/** The terminals no pane shows, with only the fields a listener reads. The
+ * array and each entry keep their identity while those fields stay the same,
+ * so a title or busy change renders no listener. */
+function useBackgroundTerminals(): ListenedTerminal[] {
+  const prev = useRef<ListenedTerminal[]>([]);
+  return useSessions((s) => {
+    const old = new Map(prev.current.map((t) => [t.id, t]));
+    const next: ListenedTerminal[] = [];
+    for (const session of s.sessions) {
+      const sessionActive = session.id === s.activeSessionId;
+      for (const group of session.groups) {
+        for (const t of group.terminals) {
+          if (sessionActive && t.id === group.activeTerminalId) continue;
+          const o = old.get(t.id);
+          next.push(
+            o && o.command === t.command && o.args === t.args && o.cwd === t.cwd
+              ? o
+              : { id: t.id, command: t.command, args: t.args, cwd: t.cwd },
+          );
+        }
+      }
+    }
+    const p = prev.current;
+    if (p.length === next.length && p.every((t, i) => t === next[i])) return p;
+    prev.current = next;
+    return next;
+  });
+}
+
+function DaemonBackgroundListeners() {
+  const terminals = useBackgroundTerminals();
   return (
     <>
-      {sessions.flatMap((session) => {
-        const sessionActive = session.id === activeSessionId;
-        return session.groups.flatMap((group) =>
-          group.terminals
-            .filter(
-              (terminal) =>
-                !(sessionActive && terminal.id === group.activeTerminalId),
-            )
-            .map((terminal) => (
-              <DaemonTerminalListener key={terminal.id} terminal={terminal} />
-            )),
-        );
-      })}
+      {terminals.map((terminal) => (
+        <DaemonTerminalListener key={terminal.id} terminal={terminal} />
+      ))}
     </>
   );
 }
 
-// Memoized, like GroupChrome: the store changes many times a second (titles,
-// progress, busy), and each change only touches one terminal.
+// Memoized: a change to the set of listened terminals renders only the new ones.
 const DaemonTerminalListener = memo(function DaemonTerminalListener({
   terminal,
 }: {
-  terminal: Terminal;
+  terminal: ListenedTerminal;
 }) {
   const setBusy = useSessions((s) => s.setBusy);
   const setProcTitle = useSessions((s) => s.setProcTitle);

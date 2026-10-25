@@ -1,8 +1,8 @@
 import { test, gotoApp, expect } from "./app";
 
 // A background tab retitling itself, as an agent's spinner title does several
-// times a second, must not re-render the sidebar, the tab strips or the panes:
-// none of them draw that title.
+// times a second, must not re-render the sidebar, the tab strips, the panes or
+// the listeners: none of them draw that title.
 const SESSIONS = 6;
 const TABS = 4;
 const N = 300;
@@ -121,6 +121,15 @@ test("a background tab's title churn re-renders nothing it isn't drawn in", asyn
     `[render-bench] ${N} background title changes: ${spent.toFixed(0)}ms main thread`,
     renders,
   );
-  for (const name of ["SessionSidebar", "SessionRow", "TerminalTabs", "TerminalPane", "CommandPalette"])
+  for (const name of [
+    "SessionSidebar",
+    "SessionRow",
+    "TerminalTabs",
+    "TerminalPane",
+    "CommandPalette",
+    "TerminalArea",
+    "DaemonBackgroundListeners",
+    "DaemonTerminalListener",
+  ])
     expect(renders[name] ?? 0, name).toBe(0);
 });
