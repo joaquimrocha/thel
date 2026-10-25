@@ -18,6 +18,9 @@ export interface CreateOpts {
   env?: Record<string, string>;
   cols: number;
   rows: number;
+  // What a reattach replays: the scrollback and screen (the default), or only
+  // the title, for a listener that never draws the terminal.
+  replay?: "screen" | "title";
 }
 
 // The terminal commands run off the main thread, so two calls for one

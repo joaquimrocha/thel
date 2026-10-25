@@ -41,6 +41,9 @@ export interface TerminalActivityOptions {
   watched: () => boolean;
   onNotify: (kind: "bell" | "idle" | "message", text?: string) => void;
   onWorking: (working: boolean) => void;
+  // The attach replays only the title, so there is no replay burst to wait
+  // out: the heuristics arm after SETTLE_MS instead of the fallback.
+  noReplay?: boolean;
 }
 
 export interface TerminalActivity {
@@ -84,9 +87,12 @@ export function createTerminalActivity(
 
   // Fallback: if a terminal replays nothing (empty snapshot), no output ever
   // arrives to settle the burst, so arm the heuristics anyway after a beat.
-  const settleFallback = setTimeout(() => {
-    replaySettled = true;
-  }, SETTLE_FALLBACK_MS);
+  const settleFallback = setTimeout(
+    () => {
+      replaySettled = true;
+    },
+    opts.noReplay ? SETTLE_MS : SETTLE_FALLBACK_MS,
+  );
 
   // (Re)start the quiet timer behind a pending bell; fires the notification
   // once the terminal has stayed silent for BELL_QUIET_MS.

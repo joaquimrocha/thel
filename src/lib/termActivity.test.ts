@@ -50,6 +50,19 @@ describe("replay gate", () => {
     vi.advanceTimersByTime(250);
     expect(core.isReplaySettled()).toBe(true);
   });
+  test("with no replay to wait out, the gate opens after a beat", () => {
+    const core = createTerminalActivity({
+      id: `t${seq++}`,
+      watched: () => false,
+      noReplay: true,
+      onNotify: vi.fn(),
+      onWorking: vi.fn(),
+    });
+    vi.advanceTimersByTime(249);
+    expect(core.isReplaySettled()).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(core.isReplaySettled()).toBe(true);
+  });
 });
 
 describe("bell", () => {

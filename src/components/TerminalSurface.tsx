@@ -265,6 +265,7 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
     const activity = createTerminalActivity({
       id: terminal.id,
       watched: () => false,
+      noReplay: true,
       onNotify: (kind, text) => notify(terminal.id, kind, text),
       onWorking: (working) => setBusy(terminal.id, working),
     });
@@ -297,6 +298,9 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
         cwd: terminal.cwd,
         cols: 80,
         rows: 24,
+        // The listener only needs the title out of the past output; the
+        // scrollback can be up to 512 KB per tab.
+        replay: "title",
       },
       (msg) => {
         if (closed) return;

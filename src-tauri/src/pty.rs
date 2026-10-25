@@ -56,6 +56,8 @@ pub struct CreateOpts {
     pub env: Option<HashMap<String, String>>,
     pub cols: u16,
     pub rows: u16,
+    #[serde(default)]
+    pub replay: crate::daemon::Replay,
 }
 
 /// Open a PTY and spawn `command` on its slave, returning the master (kept for

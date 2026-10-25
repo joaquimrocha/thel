@@ -476,6 +476,17 @@ struct HelloReply {
     error: Option<String>,
 }
 
+/// What a client attaching to a running tab gets of its past output.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Replay {
+    /// The scrollback and screen, for a client that shows the tab.
+    #[default]
+    Screen,
+    /// Only the title, for a client that just watches the tab's state.
+    Title,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 enum Command {
@@ -488,6 +499,8 @@ enum Command {
         env: Option<HashMap<String, String>>,
         cols: u16,
         rows: u16,
+        #[serde(default)]
+        replay: Replay,
     },
     Resize {
         id: String,
@@ -1301,6 +1314,7 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
             env,
             cols,
             rows,
+            replay,
         } => {
             // A terminal started for `thel session` runs once: a GUI opening it
             // attaches to it, or gets its exit when it already ended. Under the
@@ -1318,13 +1332,13 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
             if let Some((exited, shared)) = waiting {
                 daemon.broadcast(&Event::Claimed { terminal: id.clone() });
                 match shared {
-                    Some(shared) => reattach(&mut shared.lock(), &id, client),
+                    Some(shared) => reattach(&mut shared.lock(), &id, client, replay),
                     None => {
                         let ev = Event::TabExited { id, code: exited.flatten() };
                         client.enqueue(Arc::new(control_json(&ev)));
                     }
                 }
-            } else if let Err(message) = daemon.open(&id, command, args, cwd, env, cols, rows, Some(client)) {
+            } else if let Err(message) = daemon.open(&id, command, args, cwd, env, cols, rows, Some((client, replay))) {
                 client.enqueue(Arc::new(control_json(&Event::Error { id, message })));
             }
         }
@@ -1379,13 +1393,16 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
 /// its idle state are queued before the subscriber is added, all under the
 /// caller's lock on `sh`, so they precede any live output (tab_reader clones
 /// the subscriber list under the same lock).
-fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>) {
+fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>, replay: Replay) {
     if let Some(code) = sh.ended {
         let ev = Event::TabExited { id: id.to_string(), code };
         client.enqueue(Arc::new(control_json(&ev)));
         return;
     }
-    let snap = snapshot(sh);
+    let snap = match replay {
+        Replay::Screen => snapshot(sh),
+        Replay::Title => sh.parser.screen().title_formatted(),
+    };
     client.enqueue(Arc::new(frame_bytes(OUTPUT, &id_payload(id, &snap))));
     if !sh.ports.is_empty() {
         let ports = sh.ports.clone();
@@ -1444,15 +1461,15 @@ impl Daemon {
         env: Option<HashMap<String, String>>,
         cols: u16,
         rows: u16,
-        client: Option<&Arc<Client>>,
+        client: Option<(&Arc<Client>, Replay)>,
     ) -> Result<Arc<Mutex<TabShared>>, String> {
         // Already have this tab: reattach. Snapshot the current screen and
         // subscribe under one lock so the snapshot precedes any live output.
         let existing = self.tabs.lock().get(id).map(|t| t.shared.clone());
         if let Some(shared) = existing {
             eprintln!("[thel-daemon] reattach tab {id}");
-            if let Some(client) = client {
-                reattach(&mut shared.lock(), id, client);
+            if let Some((client, replay)) = client {
+                reattach(&mut shared.lock(), id, client, replay);
             }
             return Ok(shared);
         }
@@ -1489,8 +1506,8 @@ impl Daemon {
             kill_session_and_reap(&child);
             let shared = existing_tab.shared.clone();
             drop(tabs);
-            if let Some(client) = client {
-                reattach(&mut shared.lock(), id, client);
+            if let Some((client, replay)) = client {
+                reattach(&mut shared.lock(), id, client, replay);
             }
             return Ok(shared);
         }
@@ -1516,8 +1533,8 @@ impl Daemon {
             }
         });
 
-        if let Some(client) = client {
-            reattach(&mut shared.lock(), id, client);
+        if let Some((client, replay)) = client {
+            reattach(&mut shared.lock(), id, client, replay);
         }
         tabs.insert(
             id.to_string(),
@@ -2411,6 +2428,7 @@ pub fn open(opts: &CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> 
         env: opts.env.clone(),
         cols: opts.cols,
         rows: opts.rows,
+        replay: opts.replay,
     };
     let res = c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default());
     if res.is_err() {
@@ -3203,6 +3221,7 @@ mod tests {
             env: None,
             cols: 80,
             rows: 24,
+            replay: Replay::Screen,
         };
         d.watchers.lock().push(client.clone());
         dispatch(&d, open, &client, &peer(&d, None, false));
@@ -3233,7 +3252,7 @@ mod tests {
         let port = crate::pty::ListenPort { port: 5173, pid: 42, name: "node".into() };
         let mut sh = TabShared { ports: vec![port.clone()], ..blank_tab() };
 
-        reattach(&mut sh, "t1", &client);
+        reattach(&mut sh, "t1", &client, Replay::Screen);
 
         let (ty, p) = read_frame(&mut b).unwrap();
         assert_eq!((ty, parse_id_payload(&p).map(|(id, _)| id)), (OUTPUT, Some("t1".into())));
@@ -3791,7 +3810,7 @@ mod tests {
         b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let client = Client::spawn(&a).unwrap();
         let mut sh = TabShared { ended: Some(Some(3)), ..blank_tab() };
-        reattach(&mut sh, "t1", &client);
+        reattach(&mut sh, "t1", &client, Replay::Screen);
         let (ty, p) = read_frame(&mut b).unwrap();
         assert_eq!(ty, CONTROL);
         assert!(matches!(
@@ -3902,6 +3921,7 @@ mod tests {
             env: None,
             cols: 80,
             rows: 24,
+            replay: Replay::Screen,
         };
         assert!(!open.harmless(own));
     }
@@ -4057,6 +4077,23 @@ mod tests {
     }
 
     // ---- id_payload: [u16 LE id_len][id][data], the OUTPUT/INPUT body ----
+
+    #[test]
+    fn a_title_replay_sends_the_title_and_no_scrollback() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let client = Client::spawn(&a).unwrap();
+        let mut sh = tab_with(b"$ make\r\nlots of output\r\n\x1b]2;make\x07", b"");
+
+        reattach(&mut sh, "t1", &client, Replay::Title);
+
+        let (ty, p) = read_frame(&mut b).unwrap();
+        let (_, data) = parse_id_payload(&p).unwrap();
+        assert_eq!(ty, OUTPUT);
+        let data = String::from_utf8_lossy(data);
+        assert!(data.contains(";make\x07") && !data.contains("output"), "{data:?}");
+        assert_eq!(sh.subscribers.len(), 1);
+    }
 
     #[test]
     fn buffered_output_goes_out_merged_per_tab_and_before_the_exit() {

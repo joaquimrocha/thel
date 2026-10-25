@@ -183,7 +183,10 @@ function install(config: MockConfig) {
           termChannels.set(termId, send);
           if (typeof ch.id === "number") termCbIds.set(termId, ch.id);
           const delay = m.createSessionDelayMs ?? 0;
-          if (m.snapshotBytes && m.snapshotBytes > 0) {
+          const replay = (args.opts as { replay?: string }).replay;
+          if (replay === "title") {
+            // The daemon sends only the title; the mock tabs have none.
+          } else if (m.snapshotBytes && m.snapshotBytes > 0) {
             // Simulate a reattach snapshot: a chunk xterm must parse on mount.
             const line = "restored scrollback line of terminal output\r\n";
             const data = line.repeat(Math.ceil(m.snapshotBytes / line.length));
