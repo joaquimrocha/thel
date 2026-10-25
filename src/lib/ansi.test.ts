@@ -32,6 +32,16 @@ describe("hasVisibleOutput", () => {
     expect(hasVisibleOutput(`${ESC}]0;title${BEL}`)).toBe(false);
   });
 
+  test("text right after back-to-back sequences counts", () => {
+    expect(hasVisibleOutput(`${ESC}[?25l${ESC}]0;t${BEL}${ESC}[1Gx`)).toBe(true);
+    expect(hasVisibleOutput(`${ESC}[?25l${ESC}]0;t${BEL}${ESC}[1G`)).toBe(false);
+  });
+
+  test("a sequence cut off at the chunk's end counts as its text", () => {
+    expect(hasVisibleOutput(`${ESC}]0;tit`)).toBe(true);
+    expect(hasVisibleOutput(ESC)).toBe(false);
+  });
+
   test("whitespace-only control (space) counts as visible, DEL does not", () => {
     expect(hasVisibleOutput(" ")).toBe(true);
     expect(hasVisibleOutput("\x7f")).toBe(false);

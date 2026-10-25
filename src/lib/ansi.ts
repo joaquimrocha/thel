@@ -9,14 +9,23 @@
 export const ESC_SEQ =
   /\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[PX^_][^\x1b]*\x1b\\|[@-Z\\-_])/g;
 
+// ESC_SEQ anchored at lastIndex, to skip one sequence in place.
+const ESC_SEQ_AT = new RegExp(ESC_SEQ.source, "y");
+
 // Whether a data chunk carries actual screen content (a printable character)
 // rather than only control sequences. a multiplexer broadcasts a cursor-visibility update
 // to every attached client whenever another client attaches; treating that as
 // output would make every other terminal flag itself "finished".
 export function hasVisibleOutput(data: string): boolean {
-  for (const ch of data.replace(ESC_SEQ, "")) {
-    const c = ch.codePointAt(0)!;
-    if (c >= 0x20 && c !== 0x7f) return true;
+  for (let i = 0; i < data.length; i++) {
+    const c = data.charCodeAt(i);
+    if (c === 0x1b) {
+      ESC_SEQ_AT.lastIndex = i;
+      // Skip the sequence; the loop's i++ steps past its last char.
+      if (ESC_SEQ_AT.test(data)) i = ESC_SEQ_AT.lastIndex - 1;
+    } else if (c >= 0x20 && c !== 0x7f) {
+      return true;
+    }
   }
   return false;
 }
