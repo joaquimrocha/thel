@@ -419,11 +419,18 @@ export const useSessions = create<SessionState>((set, get) => ({
     })),
 
   setSessionGit: (id, branch, dirty, repoMain) =>
-    set((s) => ({
-      sessions: s.sessions.map((ss) =>
-        ss.id === id ? { ...ss, branch, dirty, repoMain } : ss,
-      ),
-    })),
+    set((s) => {
+      // Called every few seconds for the active session, nearly always with
+      // what it already holds.
+      const same = (ss: Session) =>
+        ss.branch === branch && !!ss.dirty === dirty && ss.repoMain === repoMain;
+      if (s.sessions.every((ss) => ss.id !== id || same(ss))) return s;
+      return {
+        sessions: s.sessions.map((ss) =>
+          ss.id === id ? { ...ss, branch, dirty, repoMain } : ss,
+        ),
+      };
+    }),
 
   addTerminal: (sessionId, term, groupId) =>
     set((s) => ({

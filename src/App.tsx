@@ -240,7 +240,7 @@ export default function App() {
       // on the next tick after they return.
       if (!appFocused()) return;
       const id = useSessions.getState().activeSessionId;
-      if (id) void refreshSessionGit(id);
+      if (id) void refreshSessionGit(id, true);
     }, 5000);
     return () => {
       unsub();

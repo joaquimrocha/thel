@@ -181,14 +181,16 @@ describe("runtime setters that change nothing", () => {
   beforeEach(() => useSessions.setState({ sessions: seed() }));
 
   test("wake no subscriber", () => {
-    const { setProcTitle, setProgress, markInteracted } = useSessions.getState();
+    const { setProcTitle, setProgress, markInteracted, setSessionGit } = useSessions.getState();
     setProcTitle("t1", "vim");
+    setSessionGit("s1", "main", false, "/repo");
     markInteracted("t1");
     const listener = vi.fn();
     const unsubscribe = useSessions.subscribe(listener);
     setProcTitle("t1", "vim");
     setProgress("t1", undefined);
     markInteracted("t1");
+    setSessionGit("s1", "main", false, "/repo");
     unsubscribe();
     expect(listener).not.toHaveBeenCalled();
   });
