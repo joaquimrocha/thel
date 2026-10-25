@@ -15,6 +15,7 @@
     "test:ui": "playwright test --ui",
     "test:unit": "vitest run",
     "test:unit:watch": "vitest",
+    "bench:unit": "vitest bench --run --reporter=verbose",
     "test:e2e": "node --test --test-concurrency=1 'tests-e2e/*.test.ts'",
     "screenshots": "node scripts/screenshots.ts",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml",

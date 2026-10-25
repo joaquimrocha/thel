@@ -4165,6 +4165,39 @@ mod tests {
         );
     }
 
+    /// `cargo test --release --lib bench_output_burst -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_output_burst() {
+        // About what `seq 1 3000000` reaches the client as: PTY reads of a
+        // few hundred bytes, written as fast as the socket takes them.
+        let mut lines = Vec::new();
+        for i in 1..3_000_000u32 {
+            lines.extend_from_slice(format!("{i}\r\n").as_bytes());
+        }
+        let frames: Vec<Vec<u8>> =
+            lines.chunks(256).map(|c| frame_bytes(OUTPUT, &id_payload("a", c))).collect();
+        let msgs = Arc::new(AtomicUsize::new(0));
+        let n = msgs.clone();
+        let ch = Channel::new(move |_| {
+            n.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        });
+        let routes = Arc::new(Mutex::new(HashMap::from([("a".to_string(), ch)])));
+        let (mut w, r) = UnixStream::pair().unwrap();
+        let count = frames.len();
+        let writer = std::thread::spawn(move || frames.iter().for_each(|f| w.write_all(f).unwrap()));
+        let t = Instant::now();
+        client_read_loop(r, routes, BURST_WINDOW);
+        writer.join().unwrap();
+        eprintln!(
+            "[bench_output_burst] {} MB in {count} frames: {} webview messages, {:?}",
+            lines.len() >> 20,
+            msgs.load(Ordering::Relaxed),
+            t.elapsed()
+        );
+    }
+
     #[test]
     fn output_after_a_pause_goes_at_once_and_a_burst_waits_for_more() {
         let got: Arc<Mutex<Vec<String>>> = Arc::default();
