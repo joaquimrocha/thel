@@ -176,3 +176,20 @@ describe("moving a session between profiles", () => {
     kill.mockRestore();
   });
 });
+
+describe("runtime setters that change nothing", () => {
+  beforeEach(() => useSessions.setState({ sessions: seed() }));
+
+  test("wake no subscriber", () => {
+    const { setProcTitle, setProgress, markInteracted } = useSessions.getState();
+    setProcTitle("t1", "vim");
+    markInteracted("t1");
+    const listener = vi.fn();
+    const unsubscribe = useSessions.subscribe(listener);
+    setProcTitle("t1", "vim");
+    setProgress("t1", undefined);
+    markInteracted("t1");
+    unsubscribe();
+    expect(listener).not.toHaveBeenCalled();
+  });
+});

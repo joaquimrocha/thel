@@ -329,6 +329,18 @@ function patchTerminal(
   });
 }
 
+// patchTerminal as a state update. A patch that changes nothing returns the
+// same state, not just the same sessions array, which is what stops zustand
+// waking every subscriber, persistence's whole-layout serialize included.
+function patched(
+  s: SessionState,
+  terminalId: string,
+  patch: Partial<Terminal>,
+): SessionState | Partial<SessionState> {
+  const sessions = patchTerminal(s.sessions, terminalId, patch);
+  return sessions === s.sessions ? s : { sessions };
+}
+
 /** Ids of the sessions closed in this window. A terminal `thel session`
  * started in one just before it closed still comes (see sessionBridge). */
 export const closedSessions = new Set<string>();
@@ -507,10 +519,10 @@ export const useSessions = create<SessionState>((set, get) => ({
   // The running program set its title via the OSC escape. Ignored once the user
   // has pinned a manual name. Runtime-only: not written to the layout file.
   setProcTitle: (terminalId, title) =>
-    set((s) => ({ sessions: patchTerminal(s.sessions, terminalId, { procTitle: title }) })),
+    set((s) => patched(s, terminalId, { procTitle: title })),
 
   setZoom: (terminalId, zoom) =>
-    set((s) => ({ sessions: patchTerminal(s.sessions, terminalId, { zoom }) })),
+    set((s) => patched(s, terminalId, { zoom })),
 
   closeTerminal: (terminalId) => {
     // Permanently kill the terminal's daemon tab, which is addressed by id
@@ -685,20 +697,18 @@ export const useSessions = create<SessionState>((set, get) => ({
     }),
 
   markExited: (terminalId, code) =>
-    set((s) => ({
-      sessions: patchTerminal(s.sessions, terminalId, {
+    set((s) =>
+      patched(s, terminalId, {
         exited: true,
         exitCode: code,
         busy: false,
         // The daemon kills the tree on exit and pushes no final empty list.
         ports: undefined,
       }),
-    })),
+    ),
 
   setAttention: (terminalId, value) =>
-    set((s) => ({
-      sessions: patchTerminal(s.sessions, terminalId, { attention: value }),
-    })),
+    set((s) => patched(s, terminalId, { attention: value })),
 
   clearAllAttention: () =>
     set((s) => ({
@@ -710,42 +720,26 @@ export const useSessions = create<SessionState>((set, get) => ({
     })),
 
   setBusy: (terminalId, value) =>
-    set((s) => {
-      // Arrives at the daemon's poll rate. Returning the same state, not just
-      // the same sessions array, is what stops zustand waking every
-      // subscriber, persistence's whole-layout serialize included.
-      const sessions = patchTerminal(s.sessions, terminalId, { busy: value });
-      return sessions === s.sessions ? s : { sessions };
-    }),
+    // Arrives at the daemon's poll rate.
+    set((s) => patched(s, terminalId, { busy: value })),
 
   setPorts: (terminalId, ports) =>
-    set((s) => ({ sessions: patchTerminal(s.sessions, terminalId, { ports }) })),
+    set((s) => patched(s, terminalId, { ports })),
 
   setIdle: (terminalId, value) =>
-    set((s) => {
-      const sessions = patchTerminal(s.sessions, terminalId, { idle: value });
-      return sessions === s.sessions ? s : { sessions };
-    }),
+    set((s) => patched(s, terminalId, { idle: value })),
 
   markInteracted: (terminalId) =>
-    set((s) => ({
-      sessions: patchTerminal(s.sessions, terminalId, { interacted: true }),
-    })),
+    set((s) => patched(s, terminalId, { interacted: true })),
 
   setProgress: (terminalId, progress) =>
-    set((s) => ({
-      sessions: patchTerminal(s.sessions, terminalId, { progress }),
-    })),
+    set((s) => patched(s, terminalId, { progress })),
 
   setFindOpen: (terminalId, findOpen) =>
-    set((s) => ({
-      sessions: patchTerminal(s.sessions, terminalId, { findOpen }),
-    })),
+    set((s) => patched(s, terminalId, { findOpen })),
 
   setFindQuery: (terminalId, findQuery) =>
-    set((s) => ({
-      sessions: patchTerminal(s.sessions, terminalId, { findQuery }),
-    })),
+    set((s) => patched(s, terminalId, { findQuery })),
 
   setMuted: (terminalId, muted) =>
     set((s) => ({
