@@ -1,4 +1,4 @@
-import { useRef, useState, useEffect } from "react";
+import { memo, useRef, useState, useEffect } from "react";
 import { Loader2, TerminalSquare } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -33,6 +33,20 @@ interface Rect {
 // Height (px) of a pane's tab strip; panes are positioned this far below their
 // group's rect top. Must match the strip's fixed height in TerminalTabs (h-10).
 const STRIP_H = 40;
+
+// Each layout's rects, so a re-render that kept the layout hands GroupChrome
+// the same rect objects and its memo holds.
+const rectsCache = new WeakMap<LayoutNode, Record<string, Rect>>();
+
+function layoutRects(layout: LayoutNode): Record<string, Rect> {
+  let rects = rectsCache.get(layout);
+  if (!rects) {
+    rects = {};
+    computeRects(layout, { left: 0, top: 0, width: 100, height: 100 }, rects);
+    rectsCache.set(layout, rects);
+  }
+  return rects;
+}
 
 // Walk the split tree, assigning each pane a percentage rectangle. Splits divide
 // their rect equally among children along their direction.
@@ -116,8 +130,7 @@ export function TerminalArea() {
           so splitting or moving a tab between panes repositions an existing pane
           rather than remounting it. */}
       {rendered.map((session) => {
-        const rects: Record<string, Rect> = {};
-        computeRects(session.layout, { left: 0, top: 0, width: 100, height: 100 }, rects);
+        const rects = layoutRects(session.layout);
         const sessionActive = session.id === activeSessionId;
         // The session's mounted panes with their group's rect + view state, in
         // the stable render order.
@@ -226,7 +239,13 @@ function DaemonBackgroundListeners({
   );
 }
 
-function DaemonTerminalListener({ terminal }: { terminal: Terminal }) {
+// Memoized, like GroupChrome: the store changes many times a second (titles,
+// progress, busy), and each change only touches one terminal.
+const DaemonTerminalListener = memo(function DaemonTerminalListener({
+  terminal,
+}: {
+  terminal: Terminal;
+}) {
   const setBusy = useSessions((s) => s.setBusy);
   const setProcTitle = useSessions((s) => s.setProcTitle);
   const setProgress = useSessions((s) => s.setProgress);
@@ -346,13 +365,13 @@ function DaemonTerminalListener({ terminal }: { terminal: Terminal }) {
   ]);
 
   return null;
-}
+});
 
 // The per-group chrome: the tab strip plus the empty/start-card placeholder. The
 // actual terminal panes are rendered flat by TerminalArea and overlay this
 // group's pane area, so they survive being moved between groups. A fixed-height
 // strip (h-10 = STRIP_H) is what lets the flat panes align below it.
-function GroupChrome({
+const GroupChrome = memo(function GroupChrome({
   session,
   group,
   rect,
@@ -393,7 +412,7 @@ function GroupChrome({
       <div className="relative min-h-0 flex-1">{empty && <EmptyState hasSession />}</div>
     </div>
   );
-}
+});
 
 // Shown while the saved layout is still loading: a spinner and label.
 function LoadingPulse() {

@@ -79,8 +79,43 @@ function chunkItems(items: SidebarItem[]): Session[][] {
   return chunks;
 }
 
+const listensOnPorts = (session: Session) =>
+  session.groups.some((g) => g.terminals.some((t) => t.ports?.length));
+
+// Whether the sidebar draws two versions of a session the same. It shows a
+// session's own fields and a summary of its terminals, never a terminal's title
+// or progress, which an agent's spinner changes several times a second.
+function sameRow(a: Session, b: Session): boolean {
+  if (a === b) return true;
+  const ra = a as unknown as Record<string, unknown>;
+  const rb = b as unknown as Record<string, unknown>;
+  for (const k of new Set([...Object.keys(ra), ...Object.keys(rb)])) {
+    if (k !== "groups" && ra[k] !== rb[k]) return false;
+  }
+  return (
+    sessionDotState(a) === sessionDotState(b) &&
+    listensOnPorts(a) === listensOnPorts(b)
+  );
+}
+
+/** The sessions, kept at their previous identity while every change is one
+ * the sidebar does not draw, so such a change does not re-render it. The
+ * returned sessions may hold stale terminal fields: read live state from the
+ * store, not from them. */
+function useSidebarSessions(): Session[] {
+  const prev = useRef<Session[] | null>(null);
+  return useSessions((s) => {
+    const p = prev.current;
+    const next = s.sessions;
+    if (p && p.length === next.length && p.every((x, i) => sameRow(x, next[i])))
+      return p;
+    prev.current = next;
+    return next;
+  });
+}
+
 export function SessionSidebar() {
-  const sessions = useSessions((s) => s.sessions);
+  const sessions = useSidebarSessions();
   const activeSessionId = useSessions((s) => s.activeSessionId);
   const setActiveSession = useSessions((s) => s.setActiveSession);
   const openNewSession = useUI((s) => s.openNewSession);
@@ -881,7 +916,7 @@ function SessionRow({
   }, [session.id, loadNote]);
 
   const hasNote = !!noteText?.trim();
-  const listening = session.groups.some((g) => g.terminals.some((t) => t.ports?.length));
+  const listening = listensOnPorts(session);
   // Right-click and the 3-dot button open different Radix menus over the same
   // items; the button stays lit while either is up.
   const [menuOpen, setMenuOpen] = useState(false);

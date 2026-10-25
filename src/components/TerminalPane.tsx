@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -187,7 +187,8 @@ function createXterm(
   return { term, fit, search };
 }
 
-export function TerminalPane({
+// Memoized: its terminal keeps its identity until that terminal itself changes.
+export const TerminalPane = memo(function TerminalPane({
   terminal: tab,
   visible,
   focused,
@@ -990,4 +991,4 @@ export function TerminalPane({
       </ContextMenuContent>
     </ContextMenu>
   );
-}
+});

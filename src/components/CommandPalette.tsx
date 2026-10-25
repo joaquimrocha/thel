@@ -4,7 +4,7 @@ import { TerminalSquare, ArrowRight, FolderPlus, Settings, Keyboard, Zap } from 
 import { addTerminal } from "@/lib/launch";
 import { goToNextFinishedOrWorkingTerminal } from "@/lib/actions";
 import { useLaunchers } from "@/store/launchers";
-import { useSessions, sessionTerminals } from "@/store/sessions";
+import { useSessions, sessionTerminals, type Session } from "@/store/sessions";
 import { useUI } from "@/store/ui";
 
 interface Props {
@@ -36,8 +36,11 @@ function GroupHeading({ title, prefix }: { title: string; prefix: string }) {
   );
 }
 
+const NO_SESSIONS: Session[] = [];
+
 export function CommandPalette({ open, onOpenChange }: Props) {
-  const sessions = useSessions((s) => s.sessions);
+  // Always mounted, so a closed palette must not re-render on every store change.
+  const sessions = useSessions((s) => (open ? s.sessions : NO_SESSIONS));
   const setActiveSession = useSessions((s) => s.setActiveSession);
   const openNewSession = useUI((s) => s.openNewSession);
   const openSettings = useUI((s) => s.openSettings);
