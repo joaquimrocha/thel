@@ -1498,7 +1498,8 @@ impl Daemon {
         std::thread::spawn({
             let (id, shared, child, daemon) =
                 (id.to_string(), shared.clone(), child.clone(), self.clone());
-            move || tab_reader(id, reader, shared, child, daemon)
+            let fd = master.as_raw_fd();
+            move || tab_reader(id, reader, fd, shared, child, daemon)
         });
         let (tx, typed) = std::sync::mpsc::channel::<Vec<u8>>();
         let keys = Keys { tx, queued: Arc::new(AtomicUsize::new(0)) };
@@ -2282,6 +2283,7 @@ fn finish_tab(daemon: &Arc<Daemon>, id: &str, code: Option<i32>) {
 fn tab_reader(
     id: String,
     mut reader: Box<dyn Read + Send>,
+    fd: Option<RawFd>,
     shared: Arc<Mutex<TabShared>>,
     child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     daemon: Arc<Daemon>,
@@ -2290,7 +2292,16 @@ fn tab_reader(
     loop {
         match reader.read(&mut buf) {
             Ok(0) | Err(_) => break,
-            Ok(n) => {
+            Ok(mut n) => {
+                // A busy program arrives as many tiny reads; whatever else is
+                // already readable joins this one, each costing a parse, a
+                // frame and a write to every client otherwise.
+                while n < buf.len() && fd.is_some_and(readable_now) {
+                    match reader.read(&mut buf[n..]) {
+                        Ok(0) | Err(_) => break,
+                        Ok(k) => n += k,
+                    }
+                }
                 // Update authoritative state and snapshot the subscriber list
                 // under one lock; broadcast outside it. ponytail: unbounded
                 // per-client; add bounded buffers / drop policy (spec §9) later.
@@ -2638,6 +2649,13 @@ const BURST_WINDOW: Duration = Duration::from_millis(1);
 /// Whether `buf` starts with a whole frame, so reading it cannot block.
 fn whole_frame_buffered(buf: &[u8]) -> bool {
     buf.len() >= 5 && buf.len() - 5 >= u32::from_le_bytes([buf[1], buf[2], buf[3], buf[4]]) as usize
+}
+
+/// Whether `fd` is readable without waiting.
+fn readable_now(fd: RawFd) -> bool {
+    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    // SAFETY: p is one valid pollfd for the duration of the call.
+    unsafe { libc::poll(&mut p, 1, 0) > 0 && p.revents & libc::POLLIN != 0 }
 }
 
 /// Whether `fd` turns readable within `timeout`, rounded up to a millisecond.
