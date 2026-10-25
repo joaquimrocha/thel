@@ -31,11 +31,9 @@ pub struct GitInfo {
 pub async fn git_info(cwd: String) -> Option<GitInfo> {
     crate::blocking(move || {
         let repo_root = git(&cwd, &["rev-parse", "--show-toplevel"])?;
-        let branch =
-            git(&cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_else(|| "HEAD".into());
-        let dirty = git(&cwd, &["status", "--porcelain"])
-            .map(|s| !s.is_empty())
-            .unwrap_or(false);
+        let (branch, dirty) = git(&cwd, &["status", "--porcelain=v2", "--branch"])
+            .map(|s| branch_and_dirty(&s))
+            .unwrap_or_else(|| ("HEAD".into(), false));
         Some(GitInfo {
             repo_root,
             branch,
@@ -43,6 +41,18 @@ pub async fn git_info(cwd: String) -> Option<GitInfo> {
         })
     })
     .await
+}
+
+/// The branch ("HEAD" when detached) and whether anything changed, from
+/// `git status --porcelain=v2 --branch`: headers start with `#`, every other
+/// line is a changed or untracked path.
+fn branch_and_dirty(status: &str) -> (String, bool) {
+    let head = status
+        .lines()
+        .find_map(|l| l.strip_prefix("# branch.head "))
+        .filter(|h| *h != "(detached)")
+        .unwrap_or("HEAD");
+    (head.to_string(), status.lines().any(|l| !l.starts_with('#')))
 }
 
 #[derive(Serialize)]
@@ -365,6 +375,16 @@ mod tests {
         run(&dir, &["add", "."]);
         run(&dir, &["commit", "-m", "init"]);
         dir
+    }
+
+    #[test]
+    fn reads_branch_and_dirty_from_porcelain_v2() {
+        let clean = "# branch.oid abc\n# branch.head main\n# branch.upstream origin/main";
+        assert_eq!(branch_and_dirty(clean), ("main".into(), false));
+        let untracked = "# branch.oid (initial)\n# branch.head new\n? notes.txt";
+        assert_eq!(branch_and_dirty(untracked), ("new".into(), true));
+        let detached = "# branch.oid abc\n# branch.head (detached)\n1 .M N... 100644 100644 100644 a b f.rs";
+        assert_eq!(branch_and_dirty(detached), ("HEAD".into(), true));
     }
 
     #[test]
