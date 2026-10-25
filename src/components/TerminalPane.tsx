@@ -283,6 +283,16 @@ export const TerminalPane = memo(function TerminalPane({
   const screenChangedAt = useRef(0);
   const agentSawWork = useRef(false);
   const waitingNotified = useRef(false);
+  // The size last sent to the daemon, so a fit that changes nothing sends
+  // nothing. Reset on mount: a reattach keeps the tab's old size.
+  const sentSize = useRef("");
+  const sendSize = (term: Terminal): boolean => {
+    const size = `${term.cols}x${term.rows}`;
+    if (size === sentSize.current) return false;
+    sentSize.current = size;
+    resizeSession(tab.id, term.cols, term.rows).catch(() => {});
+    return true;
+  };
 
   // Create the terminal + session exactly once; the pane is kept mounted
   // across tab switches so scrollback and PTY wiring survive.
@@ -298,6 +308,7 @@ export const TerminalPane = memo(function TerminalPane({
     );
     termRef.current = term;
     fitRef.current = fit;
+    sentSize.current = "";
     searchRef.current = search;
     registerTerminal(tab.id, term);
 
@@ -668,9 +679,8 @@ export const TerminalPane = memo(function TerminalPane({
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         fit.fit();
-        resizeSession(tab.id, term.cols, term.rows).catch(() => {});
         // The resize makes programs redraw; don't treat that as activity.
-        activity.noteResize();
+        if (sendSize(term)) activity.noteResize();
       });
     });
     ro.observe(containerRef.current!);
@@ -726,7 +736,7 @@ export const TerminalPane = memo(function TerminalPane({
       term.options.fontFamily = font.fontFamily;
       term.options.fontSize = size;
       fitRef.current?.fit();
-      resizeSession(tab.id, term.cols, term.rows).catch(() => {});
+      sendSize(term);
     });
     return () => {
       cancelled = true;
@@ -743,7 +753,7 @@ export const TerminalPane = memo(function TerminalPane({
     if (term.options.fontSize === size) return;
     term.options.fontSize = size;
     fitRef.current?.fit();
-    resizeSession(tab.id, term.cols, term.rows).catch(() => {});
+    sendSize(term);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zoom]);
 
