@@ -1,6 +1,6 @@
 import { defaultShell, programExists, spawnDetached, terminalCwd } from "./pty";
 import { toast } from "sonner";
-import { gitInfo, worktreeInfo } from "./git";
+import { gitInfo } from "./git";
 import { abbreviatePath } from "./paths";
 import { isWindows } from "./platform";
 import {
@@ -163,20 +163,13 @@ function showLaunchError(launcher: Launcher, e: unknown) {
   });
 }
 
-/** Refresh a session's git branch/dirty state and repo from its cwd. With
- * `branchOnly`, keep the repo it already knows: a session's cwd never changes,
- * so neither does its main worktree, and the periodic refresh skips the git
- * call that finds it. */
-export async function refreshSessionGit(sessionId: string, branchOnly = false) {
+/** Refresh a session's git branch/dirty state and repo from its cwd. */
+export async function refreshSessionGit(sessionId: string) {
   const store = useSessions.getState();
   const session = store.sessions.find((s) => s.id === sessionId);
   if (!session?.cwd) return;
-  const keepMain = branchOnly && session.repoMain !== undefined;
-  const [info, wt] = await Promise.all([
-    gitInfo(session.cwd).catch(() => null),
-    keepMain ? { main: session.repoMain } : worktreeInfo(session.cwd).catch(() => null),
-  ]);
-  store.setSessionGit(sessionId, info?.branch, info?.dirty ?? false, wt?.main);
+  const info = await gitInfo(session.cwd).catch(() => null);
+  store.setSessionGit(sessionId, info?.branch, info?.dirty ?? false, info?.main);
 }
 
 /** Create a session anchored to a directory, with a first terminal. */

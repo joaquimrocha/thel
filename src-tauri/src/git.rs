@@ -24,13 +24,15 @@ pub struct GitInfo {
     repo_root: String,
     branch: String,
     dirty: bool,
+    /// The main checkout, as in WorktreeInfo.
+    main: String,
 }
 
 /// Branch + dirty state for a directory, or None if it isn't inside a repo.
 #[tauri::command]
 pub async fn git_info(cwd: String) -> Option<GitInfo> {
     crate::blocking(move || {
-        let repo_root = git(&cwd, &["rev-parse", "--show-toplevel"])?;
+        let (repo_root, main) = toplevel_and_main(&cwd)?;
         let (branch, dirty) = git(&cwd, &["status", "--porcelain=v2", "--branch"])
             .map(|s| branch_and_dirty(&s))
             .unwrap_or_else(|| ("HEAD".into(), false));
@@ -38,9 +40,22 @@ pub async fn git_info(cwd: String) -> Option<GitInfo> {
             repo_root,
             branch,
             dirty,
+            main,
         })
     })
     .await
+}
+
+/// The top level of the checkout `cwd` is in, and the repo's main checkout.
+/// The main one is found the way `git worktree list` finds it: the common git
+/// dir, resolved, without a trailing `/.git`.
+fn toplevel_and_main(cwd: &str) -> Option<(String, String)> {
+    let out = git(cwd, &["rev-parse", "--show-toplevel", "--git-common-dir"])?;
+    let (top, common) = out.split_once('\n')?;
+    let common = std::fs::canonicalize(std::path::Path::new(cwd).join(common)).ok()?;
+    let common = common.to_string_lossy();
+    let main = common.strip_suffix("/.git").unwrap_or(&common).to_string();
+    Some((top.to_string(), main))
 }
 
 /// The branch ("HEAD" when detached) and whether anything changed, from
@@ -120,13 +135,7 @@ pub struct WorktreeInfo {
 #[tauri::command]
 pub async fn worktree_info(cwd: String) -> Option<WorktreeInfo> {
     crate::blocking(move || {
-        let top = git(&cwd, &["rev-parse", "--show-toplevel"])?;
-        let list = git(&cwd, &["worktree", "list", "--porcelain"])?;
-        // The first "worktree <path>" line is always the main checkout.
-        let main = list
-            .lines()
-            .find_map(|l| l.strip_prefix("worktree "))?
-            .to_string();
+        let (top, main) = toplevel_and_main(&cwd)?;
         Some(WorktreeInfo {
             is_linked: top != main,
             path: top,
@@ -551,6 +560,8 @@ mod tests {
         let wt_canon = std::fs::canonicalize(&wt).unwrap().to_string_lossy().to_string();
         assert_eq!(linked.path, wt_canon);
         assert_eq!(linked.main, main.path);
+        let info = block_on(git_info(wt.to_string_lossy().to_string())).unwrap();
+        assert_eq!(info.main, main.path);
 
         // A non-repo path yields nothing.
         let outside = std::env::temp_dir().to_string_lossy().to_string();

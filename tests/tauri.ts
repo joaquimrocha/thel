@@ -302,7 +302,9 @@ function install(config: MockConfig) {
           g &&
           (cwd === g.root || cwd.startsWith(g.root + "/") || cwd.startsWith(g.root + "."))
         ) {
-          return { repo_root: g.root, branch: g.branch || "main", dirty: !!g.dirty };
+          // The main checkout follows worktree_info below.
+          const main = m.worktreeInfo !== undefined ? m.worktreeInfo?.main : g.root;
+          return { repo_root: g.root, branch: g.branch || "main", dirty: !!g.dirty, main };
         }
         return null;
       }

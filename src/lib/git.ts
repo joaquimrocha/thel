@@ -4,6 +4,8 @@ export interface GitInfo {
   repo_root: string;
   branch: string;
   dirty: boolean;
+  // The repo's main checkout, as in WorktreeInfo.
+  main: string;
 }
 
 export interface Worktree {
