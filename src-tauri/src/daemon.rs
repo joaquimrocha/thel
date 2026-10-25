@@ -2329,11 +2329,7 @@ fn tab_reader(
                     let was_alt = sh.parser.screen().alternate_screen();
                     sh.parser.process(&buf[..n]);
                     if !was_alt && !sh.parser.screen().alternate_screen() {
-                        sh.scrollback.extend(buf[..n].iter().copied());
-                        let over = sh.scrollback.len().saturating_sub(MAX_SCROLLBACK_BYTES);
-                        if over > 0 {
-                            sh.scrollback.drain(0..over);
-                        }
+                        keep_scrollback(&mut sh.scrollback, &buf[..n]);
                     }
                     sh.subscribers.iter().map(|s| s.client.clone()).collect::<Vec<_>>()
                 };
@@ -2355,6 +2351,20 @@ fn tab_reader(
     };
     eprintln!("[thel-daemon] tab {id} exited (code {code:?})");
     finish_tab(&daemon, &id, code);
+}
+
+/// Appends `data` to a tab's scrollback, dropping the oldest bytes past
+/// MAX_SCROLLBACK_BYTES. Room is made first and growth stops at the cap, so a
+/// full tab holds the cap, not up to twice it.
+fn keep_scrollback(sb: &mut VecDeque<u8>, data: &[u8]) {
+    let data = &data[data.len().saturating_sub(MAX_SCROLLBACK_BYTES)..];
+    let over = (sb.len() + data.len()).saturating_sub(MAX_SCROLLBACK_BYTES);
+    sb.drain(..over);
+    let need = sb.len() + data.len();
+    if need > sb.capacity() {
+        sb.reserve_exact((sb.capacity() * 2).clamp(need, MAX_SCROLLBACK_BYTES) - sb.len());
+    }
+    sb.extend(data);
 }
 
 // ---- GUI side: a single multiplexed connection to the daemon --------------
@@ -3100,6 +3110,25 @@ mod tests {
         // switch, or exiting the pager restores the pager's own screen.
         assert!(scrollback < enter, "scrollback must precede the switch");
         assert!(enter < alt, "the switch must precede the alt contents");
+    }
+
+    #[test]
+    fn scrollback_keeps_the_newest_bytes_in_no_more_than_the_cap() {
+        let mut sb = VecDeque::new();
+        let mut written = Vec::new();
+        for i in 0..2000u32 {
+            let chunk: Vec<u8> = (0..(i % 7) * 1000 + 77).map(|j| (i + j) as u8).collect();
+            keep_scrollback(&mut sb, &chunk);
+            written.extend_from_slice(&chunk);
+        }
+        assert_eq!(sb.len(), MAX_SCROLLBACK_BYTES);
+        assert!(sb.capacity() <= MAX_SCROLLBACK_BYTES, "capacity {}", sb.capacity());
+        assert!(sb.iter().eq(written[written.len() - MAX_SCROLLBACK_BYTES..].iter()));
+
+        let big = vec![7u8; MAX_SCROLLBACK_BYTES + 10];
+        keep_scrollback(&mut sb, &big);
+        assert_eq!(sb.len(), MAX_SCROLLBACK_BYTES);
+        assert!(sb.iter().all(|&b| b == 7));
     }
 
     #[test]
