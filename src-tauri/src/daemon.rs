@@ -88,8 +88,6 @@ const MAX_SANDBOXED_FRAME: usize = 1024 * 1024;
 // longer one is refused rather than cut, so the user sees all of what they
 // allow.
 const APPROVAL_SUMMARY_MAX: usize = 4096;
-/// Scrollback the VTE keeps (lines), used for the alt-screen snapshot path.
-const SCROLLBACK: usize = 1000;
 /// Raw normal-screen output kept per tab (bytes) and replayed on reattach so the
 /// client gets real scrollback. ponytail: fixed cap; make configurable later.
 const MAX_SCROLLBACK_BYTES: usize = 512 * 1024;
@@ -1490,7 +1488,9 @@ impl Daemon {
         let writer = master.take_writer().map_err(|e| e.to_string())?;
 
         let shared = Arc::new(Mutex::new(TabShared {
-            parser: vt100::Parser::new(rows, cols, SCROLLBACK),
+            // No scrollback lines: only the visible screen and the title are
+            // ever read from it, and each kept line costs every cell of a row.
+            parser: vt100::Parser::new(rows, cols, 0),
             scrollback: VecDeque::new(),
             subscribers: Vec::new(),
             ports: Vec::new(),
