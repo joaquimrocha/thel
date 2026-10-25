@@ -703,7 +703,10 @@ export const TerminalPane = memo(function TerminalPane({
       // interval survives dispose() and retains the whole terminal. Flipping
       // the option off first makes the renderer clear it.
       term.options.cursorBlink = false;
-      term.dispose();
+      // After the panes mounting in this same commit opened: xterm frees its
+      // glyph atlas with the last terminal using it, and a session switch
+      // would otherwise redraw every glyph from scratch.
+      queueMicrotask(() => term.dispose());
       unregisterTerminal(tab.id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
