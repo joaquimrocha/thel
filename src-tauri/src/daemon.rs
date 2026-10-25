@@ -2358,7 +2358,7 @@ fn client() -> Result<Arc<DaemonClient>, String> {
     let reader = stream.try_clone().map_err(|e| e.to_string())?;
     let routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>> = Arc::new(Mutex::new(HashMap::new()));
     let read_routes = routes.clone();
-    std::thread::spawn(move || client_read_loop(reader, read_routes));
+    std::thread::spawn(move || client_read_loop(reader, read_routes, BURST_WINDOW));
     let c = Arc::new(DaemonClient {
         write: Mutex::new(stream),
         routes,
@@ -2626,22 +2626,80 @@ pub fn send_notify(id: &str, message: &str) -> bool {
     .is_ok()
 }
 
-fn client_read_loop(mut r: UnixStream, routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>>) {
+// Output one IPC message carries at most, and the read buffer's size. Each
+// message costs the webview an eval, plus a fetch once it is over 8 KB, and a
+// burst arrives as tiny PTY reads: `seq` alone made over 100k messages a second.
+const COALESCE_MAX: usize = 256 * 1024;
+
+// How long output that follows a send within this window may wait for more.
+// Output after a pause, such as the echo of a keystroke, still goes at once.
+const BURST_WINDOW: Duration = Duration::from_millis(1);
+
+/// Whether `buf` starts with a whole frame, so reading it cannot block.
+fn whole_frame_buffered(buf: &[u8]) -> bool {
+    buf.len() >= 5 && buf.len() - 5 >= u32::from_le_bytes([buf[1], buf[2], buf[3], buf[4]]) as usize
+}
+
+/// Whether `fd` turns readable within `timeout`, rounded up to a millisecond.
+fn readable_within(fd: RawFd, timeout: Duration) -> bool {
+    let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+    let ms = timeout.as_millis().clamp(1, i32::MAX as u128) as i32;
+    // SAFETY: p is one valid pollfd for the duration of the call.
+    unsafe { libc::poll(&mut p, 1, ms) > 0 }
+}
+
+fn client_read_loop(r: UnixStream, routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>>, window: Duration) {
+    let fd = r.as_raw_fd();
+    let mut r = io::BufReader::with_capacity(COALESCE_MAX, r);
+    let mut last_flush = Instant::now() - window;
+    let mut first_pending = Instant::now();
     // Per-tab UTF-8 carry: tabs interleave on this one connection, so a
     // multibyte char split across OUTPUT frames must be reassembled per id.
     let mut carries: HashMap<String, Vec<u8>> = HashMap::new();
+    // Output read but not sent yet, per tab, with the channel the tab had
+    // when its first frame came. It goes out once no whole frame is left in
+    // the buffer and no burst is on, and before any event, so a tab's output
+    // still comes before its exit.
+    let mut pending: Vec<(String, Channel<TermMsg>, String)> = Vec::new();
+    let mut pending_len = 0;
     loop {
-        match read_frame(&mut r) {
-            Ok((OUTPUT, p)) => {
-                if let Some((id, data)) = parse_id_payload(&p) {
-                    let text = decode_utf8_stream(carries.entry(id.clone()).or_default(), data);
-                    if !text.is_empty() {
-                        if let Some(ch) = routes.lock().get(&id) {
-                            let _ = ch.send(TermMsg::Data { data: text });
-                        }
+        let frame = read_frame(&mut r);
+        if let Ok((OUTPUT, p)) = &frame {
+            if let Some((id, data)) = parse_id_payload(p) {
+                let text = decode_utf8_stream(carries.entry(id.clone()).or_default(), data);
+                if !text.is_empty() {
+                    pending_len += text.len();
+                    if pending.is_empty() {
+                        first_pending = Instant::now();
+                    }
+                    if let Some((_, _, buf)) = pending.iter_mut().find(|(i, _, _)| *i == id) {
+                        buf.push_str(&text);
+                    } else if let Some(ch) = routes.lock().get(&id) {
+                        pending.push((id, ch.clone(), text));
                     }
                 }
             }
+            if pending_len < COALESCE_MAX && whole_frame_buffered(r.buffer()) {
+                continue;
+            }
+            // Mid-burst (a flush went out under a window ago), wait out the
+            // window for more output.
+            if pending_len > 0 && pending_len < COALESCE_MAX && first_pending.duration_since(last_flush) < window {
+                let left = window.saturating_sub(first_pending.elapsed());
+                if !left.is_zero() && (!r.buffer().is_empty() || readable_within(fd, left)) {
+                    continue;
+                }
+            }
+        }
+        if !pending.is_empty() {
+            last_flush = Instant::now();
+        }
+        for (_, ch, data) in pending.drain(..) {
+            let _ = ch.send(TermMsg::Data { data });
+        }
+        pending_len = 0;
+        match frame {
+            Ok((OUTPUT, _)) => {}
             Ok((CONTROL, p)) => match parse_json::<Event>(&p) {
                 Some(Event::TabExited { id, code }) => {
                     if let Some(ch) = routes.lock().get(&id) {
@@ -3981,6 +4039,81 @@ mod tests {
     }
 
     // ---- id_payload: [u16 LE id_len][id][data], the OUTPUT/INPUT body ----
+
+    #[test]
+    fn buffered_output_goes_out_merged_per_tab_and_before_the_exit() {
+        let got: Arc<Mutex<Vec<(&str, String)>>> = Arc::default();
+        let channel = |id: &'static str| {
+            let got = got.clone();
+            Channel::new(move |body| {
+                if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                    got.lock().push((id, json));
+                }
+                Ok(())
+            })
+        };
+        let routes = Arc::new(Mutex::new(HashMap::from([
+            ("a".to_string(), channel("a")),
+            ("b".to_string(), channel("b")),
+        ])));
+        let mut wire = Vec::new();
+        // "é" split across two frames, so the merge has to go through the
+        // per-tab UTF-8 carry.
+        for (id, data) in [("a", &b"one \xc3"[..]), ("b", b"x"), ("a", b"\xa9 two")] {
+            wire.extend(frame_bytes(OUTPUT, &id_payload(id, data)));
+        }
+        wire.extend(control_json(&Event::TabExited { id: "a".into(), code: Some(0) }));
+        wire.extend(frame_bytes(OUTPUT, &id_payload("b", b"y")));
+        let (mut w, r) = UnixStream::pair().unwrap();
+        w.write_all(&wire).unwrap();
+        drop(w);
+        client_read_loop(r, routes, BURST_WINDOW);
+        let got = got.lock();
+        let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
+        assert_eq!(
+            *got,
+            [
+                ("a", data("one é two")),
+                ("b", data("x")),
+                ("a", r#"{"kind":"exit","code":0}"#.to_string()),
+                ("b", data("y")),
+            ]
+        );
+    }
+
+    #[test]
+    fn output_after_a_pause_goes_at_once_and_a_burst_waits_for_more() {
+        let got: Arc<Mutex<Vec<String>>> = Arc::default();
+        let sink = got.clone();
+        let ch = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                sink.lock().push(json);
+            }
+            Ok(())
+        });
+        let routes = Arc::new(Mutex::new(HashMap::from([("a".to_string(), ch)])));
+        let (mut w, r) = UnixStream::pair().unwrap();
+        // Wide, so scheduling noise can't move a write across it.
+        let window = Duration::from_millis(300);
+        let reader = std::thread::spawn(move || client_read_loop(r, routes, window));
+        let mut send = |s: &str| w.write_all(&frame_bytes(OUTPUT, &id_payload("a", s.as_bytes()))).unwrap();
+        let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
+        send("1");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(*got.lock(), [data("1")]);
+        send("2");
+        std::thread::sleep(Duration::from_millis(50));
+        send("3");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(got.lock().len(), 1, "mid-burst output went out before the window closed");
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(*got.lock(), [data("1"), data("23")]);
+        send("4");
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(got.lock().last(), Some(&data("4")));
+        drop(w);
+        reader.join().unwrap();
+    }
 
     #[test]
     fn id_payload_round_trips_with_binary_data() {
