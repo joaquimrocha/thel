@@ -65,6 +65,8 @@ export function SettingsDialog() {
   const setTheme = useTheme((s) => s.setTheme);
   const copyToasts = usePrefs((s) => s.copyToasts);
   const setCopyToasts = usePrefs((s) => s.setCopyToasts);
+  const copyOnSelect = usePrefs((s) => s.copyOnSelect);
+  const setCopyOnSelect = usePrefs((s) => s.setCopyOnSelect);
   const confirmMultilinePaste = usePrefs((s) => s.confirmMultilinePaste);
   const setConfirmMultilinePaste = usePrefs((s) => s.setConfirmMultilinePaste);
   const terminalZoom = usePrefs((s) => s.terminalZoom);
@@ -167,6 +169,10 @@ export function SettingsDialog() {
               <label className="flex items-center gap-2 text-sm">
                 <Switch checked={copyToasts} onCheckedChange={setCopyToasts} />
                 Show a toast when copying
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <Switch checked={copyOnSelect} onCheckedChange={setCopyOnSelect} />
+                Copy text when you select it with the mouse
               </label>
               <label className="flex items-center gap-2 text-sm">
                 <Switch

@@ -6,6 +6,7 @@ import { isMac, runsDaemon } from "@/lib/platform";
 // Small persisted UI preferences (localStorage, like the theme).
 const COPY_TOASTS_KEY = "thel.copyToasts";
 const CONFIRM_PASTE_KEY = "thel.confirmMultilinePaste";
+const COPY_ON_SELECT_KEY = "thel.copyOnSelect";
 const ZOOM_KEY = "thel.terminalZoom";
 const CUSTOM_TITLEBAR_KEY = "thel.customTitlebar";
 const SESSION_DIR_KEY = "thel.newTerminalInSessionDir";
@@ -95,6 +96,9 @@ interface PrefsState {
   // Show an in-app toast when copying from a terminal.
   copyToasts: boolean;
   setCopyToasts: (value: boolean) => void;
+  // Copy text to the clipboard as soon as it is selected with the mouse.
+  copyOnSelect: boolean;
+  setCopyOnSelect: (value: boolean) => void;
   // Ask before a paste whose line breaks the program could run one by one.
   confirmMultilinePaste: boolean;
   setConfirmMultilinePaste: (value: boolean) => void;
@@ -146,6 +150,11 @@ export const usePrefs = create<PrefsState>((set) => ({
   setCopyToasts: (copyToasts) => {
     persistBool(COPY_TOASTS_KEY, copyToasts);
     set({ copyToasts });
+  },
+  copyOnSelect: readBool(COPY_ON_SELECT_KEY, false),
+  setCopyOnSelect: (copyOnSelect) => {
+    persistBool(COPY_ON_SELECT_KEY, copyOnSelect);
+    set({ copyOnSelect });
   },
   confirmMultilinePaste: readBool(CONFIRM_PASTE_KEY, true),
   setConfirmMultilinePaste: (confirmMultilinePaste) => {
@@ -220,6 +229,7 @@ export const usePrefs = create<PrefsState>((set) => ({
 // this window's localStorage cache.
 const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [COPY_TOASTS_KEY]: (v) => usePrefs.getState().setCopyToasts(Boolean(v)),
+  [COPY_ON_SELECT_KEY]: (v) => usePrefs.getState().setCopyOnSelect(Boolean(v)),
   [CONFIRM_PASTE_KEY]: (v) =>
     usePrefs.getState().setConfirmMultilinePaste(Boolean(v)),
   [ZOOM_KEY]: (v) => usePrefs.getState().setTerminalZoom(Number(v)),

@@ -686,7 +686,18 @@ export const TerminalPane = memo(function TerminalPane({
     // already clears it via the key handler above). Bare window refocus does
     // not, by design: you dismiss a specific terminal by interacting with it.
     const container = containerRef.current;
-    const onPointerDown = () => clearAttention();
+    // A finished mouse selection, not onSelectionChange: that also fires on
+    // every drag step and for the selections find and copy mode make. Left
+    // button only, so a right-click on an old selection keeps the clipboard.
+    const copyMouseSelection = () => {
+      if (usePrefs.getState().copyOnSelect && term.hasSelection())
+        void copyText(term.getSelection());
+    };
+    const onPointerDown = (e: MouseEvent) => {
+      clearAttention();
+      if (e.button === 0)
+        document.addEventListener("mouseup", copyMouseSelection, { once: true });
+    };
     container?.addEventListener("mousedown", onPointerDown);
     // Shift+Insert and a middle-click paste arrive as the page's own paste
     // event, which xterm would paste unchecked.
@@ -748,6 +759,7 @@ export const TerminalPane = memo(function TerminalPane({
       offFocusGained();
       container?.removeEventListener("mousedown", onPointerDown);
       container?.removeEventListener("paste", onNativePaste, true);
+      document.removeEventListener("mouseup", copyMouseSelection);
       unlistenDrop.then((f) => f()).catch(() => {});
       clearActivity(tab.id);
       closeSession(tab.id).catch(() => {});
