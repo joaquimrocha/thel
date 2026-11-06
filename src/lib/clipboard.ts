@@ -1,3 +1,4 @@
+import type { IBuffer } from "@xterm/xterm";
 import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { invoke } from "@tauri-apps/api/core";
 import { scanClipboardWrites } from "@/lib/ansi";
@@ -34,6 +35,22 @@ export async function pasteText(): Promise<string> {
   } catch {
     return "";
   }
+}
+
+/**
+ * A terminal buffer as text: lines the terminal wrapped are joined back, and
+ * blank space at line ends and the end of the buffer is dropped.
+ */
+export function bufferText(buf: Pick<IBuffer, "length" | "getLine">): string {
+  let out = "";
+  for (let i = 0; i < buf.length; i++) {
+    const line = buf.getLine(i);
+    if (!line) continue;
+    if (i > 0 && !line.isWrapped) out += "\n";
+    // Spaces before a wrap are real text, so only a line's true end is trimmed.
+    out += line.translateToString(!buf.getLine(i + 1)?.isWrapped);
+  }
+  return out.trimEnd();
 }
 
 /**

@@ -48,3 +48,15 @@ test("a mouse selection is not copied by default", async ({ page }) => {
   await page.keyboard.press("Control+Shift+C");
   await expect.poll(() => clipboard(page)).toContain("$ hel");
 });
+
+test("copy all output takes the whole buffer and keeps the selection", async ({ page }) => {
+  await terminalWithOutput(page);
+  await dragOverFirstRow(page);
+  await page.keyboard.press("Control+Alt+Shift+KeyA");
+  await expect.poll(() => clipboard(page)).toBe("$ hello world");
+  await page.evaluate(() => {
+    (window as never as MockWindow).__MOCK__.clipboard = "";
+  });
+  await page.keyboard.press("Control+Shift+C");
+  await expect.poll(() => clipboard(page)).toContain("$ hel");
+});

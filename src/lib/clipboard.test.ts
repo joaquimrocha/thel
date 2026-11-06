@@ -1,5 +1,31 @@
 import { describe, it, expect } from "vitest";
-import { paragraphs, pasteRunsLines, shellQuote } from "./clipboard";
+import type { IBufferLine } from "@xterm/xterm";
+import { bufferText, paragraphs, pasteRunsLines, shellQuote } from "./clipboard";
+
+describe("bufferText", () => {
+  const buffer = (rows: [string, boolean][]) => ({
+    length: rows.length,
+    getLine: (i: number) => {
+      const row = rows[i];
+      if (!row) return undefined;
+      const [text, isWrapped] = row;
+      return {
+        isWrapped,
+        translateToString: (trim?: boolean) => (trim ? text.trimEnd() : text),
+      } as IBufferLine;
+    },
+  });
+
+  it("joins wrapped lines and keeps spaces at the wrap", () => {
+    expect(bufferText(buffer([["one ", false], ["two  ", true], ["three", false]]))).toBe(
+      "one two\nthree",
+    );
+  });
+
+  it("drops trailing blank rows", () => {
+    expect(bufferText(buffer([["one", false], ["", false], ["  ", false]]))).toBe("one");
+  });
+});
 
 describe("pasteRunsLines", () => {
   it("flags any line break outside bracketed paste", () => {

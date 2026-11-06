@@ -36,6 +36,7 @@ import {
   createClipboardSink,
   pasteText,
   pasteRunsLines,
+  bufferText,
   dedent,
   paragraphs,
   clipboardFiles,
@@ -102,6 +103,12 @@ function copyTermSelection(term: Terminal, mode: CopyMode) {
     mode === "dedent" ? dedent(sel) : mode === "paragraph" ? paragraphs(sel) : sel,
   );
   notifyCopied(mode);
+}
+
+// Copy everything the terminal holds, leaving any selection as it is.
+function copyTermOutput(term: Terminal) {
+  void copyText(bufferText(term.buffer.active));
+  notifyCopied("raw");
 }
 
 // Paste the clipboard into the terminal, shared by the paste shortcut and menu.
@@ -491,6 +498,11 @@ export const TerminalPane = memo(function TerminalPane({
       if (matches(e, "terminal-find")) {
         e.preventDefault();
         openFindRef.current?.();
+        return false;
+      }
+      if (matches(e, "terminal-copy-all")) {
+        e.preventDefault();
+        copyTermOutput(term);
         return false;
       }
       if (matches(e, "terminal-copy-mode")) {
@@ -1069,6 +1081,14 @@ export const TerminalPane = memo(function TerminalPane({
         >
           Copy as paragraph
           <ContextMenuShortcut>{shortcutLabel("terminal-copy-paragraph")}</ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem
+          onSelect={() => {
+            if (termRef.current) copyTermOutput(termRef.current);
+          }}
+        >
+          Copy all output
+          <ContextMenuShortcut>{shortcutLabel("terminal-copy-all")}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={pasteClipboard}>

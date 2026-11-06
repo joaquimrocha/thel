@@ -203,6 +203,16 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => {},
   },
   {
+    id: "terminal-copy-all",
+    description: "Copy all output",
+    terminalOnly: true,
+    defaultCombo: def(
+      { code: "KeyA", meta: true, alt: true, shift: true },
+      { code: "KeyA", ctrl: true, alt: true, shift: true },
+    ),
+    run: () => {},
+  },
+  {
     id: "terminal-copy-mode",
     description: "Copy mode (select with the keyboard)",
     terminalOnly: true,
