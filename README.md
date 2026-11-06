@@ -51,6 +51,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Find in output.** Search a terminal's scrollback forwards and backwards
   without leaving the keyboard. The bar belongs to its tab and is still there,
   query included, when you come back to it.
+- **Jump between prompts.** Scroll to the previous or next shell prompt with
+  a shortcut, when your shell marks its prompts with OSC 133.
 - **Keyboard-friendly.** Every major action is reachable from the keyboard,
   through a fuzzy command palette with quick filters or direct shortcuts, and the
   keymap is fully rebindable and persisted.

@@ -213,6 +213,26 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => {},
   },
   {
+    id: "prev-prompt",
+    description: "Scroll to previous shell prompt",
+    terminalOnly: true,
+    defaultCombo: def(
+      { code: "ArrowUp", meta: true, shift: true },
+      { code: "ArrowUp", ctrl: true, shift: true },
+    ),
+    run: () => {},
+  },
+  {
+    id: "next-prompt",
+    description: "Scroll to next shell prompt",
+    terminalOnly: true,
+    defaultCombo: def(
+      { code: "ArrowDown", meta: true, shift: true },
+      { code: "ArrowDown", ctrl: true, shift: true },
+    ),
+    run: () => {},
+  },
+  {
     id: "next-terminal",
     description: "Next terminal",
     defaultCombo: { code: "PageDown", ctrl: true },

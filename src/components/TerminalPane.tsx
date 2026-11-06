@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
-import { Terminal } from "@xterm/xterm";
+import { Terminal, type IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -43,6 +43,7 @@ import {
 } from "@/lib/clipboard";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { comboMatches } from "@/lib/keymap";
+import { promptTarget } from "@/lib/promptNav";
 import { effectiveCombo, shortcutLabel } from "@/store/keybindings";
 import { usePrefs } from "@/store/prefs";
 import { toast } from "sonner";
@@ -415,6 +416,31 @@ export const TerminalPane = memo(function TerminalPane({
       setCopyModeOn(false);
       term.clearSelection();
     };
+    // Where the shell's prompts are, from its OSC 133;A marks. The daemon keeps
+    // these in the scrollback it replays, so a reattach rebuilds them.
+    let prompts: IMarker[] = [];
+    const jumpToPrompt = (dir: 1 | -1) => {
+      if (term.buffer.active.type !== "normal") return;
+      const lines = prompts.filter((m) => !m.isDisposed).map((m) => m.line);
+      if (!lines.length) {
+        toast("No prompts to jump to. It needs a shell that marks its prompts (OSC 133).");
+        return;
+      }
+      const line = promptTarget(lines, term.buffer.active.viewportY, dir);
+      // Past the last prompt, "next" goes on to the bottom.
+      if (line !== undefined) term.scrollToLine(line);
+      else if (dir > 0) term.scrollToBottom();
+    };
+    const osc133Disp = term.parser.registerOscHandler(133, (data) => {
+      if (data[0] !== "A" || term.buffer.active.type !== "normal") return true;
+      // Marks that left the scrollback are disposed, and a shell repainting a
+      // prompt marks its line again: dropping both keeps this list bounded.
+      prompts = prompts.filter((m) => !m.isDisposed);
+      const mark = term.registerMarker(0);
+      if (prompts[prompts.length - 1]?.line === mark.line) mark.dispose();
+      else prompts.push(mark);
+      return true;
+    });
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
       // A real keystroke means you're attending this terminal. Done here, not in
@@ -475,6 +501,11 @@ export const TerminalPane = memo(function TerminalPane({
       if (matches(e, "terminal-paste")) {
         e.preventDefault();
         pasteIntoTerm(term);
+        return false;
+      }
+      if (!copy && (matches(e, "prev-prompt") || matches(e, "next-prompt"))) {
+        e.preventDefault();
+        jumpToPrompt(matches(e, "prev-prompt") ? -1 : 1);
         return false;
       }
       return true;
@@ -754,6 +785,7 @@ export const TerminalPane = memo(function TerminalPane({
       osc9Disp.dispose();
       osc777Disp.dispose();
       osc99Disp.dispose();
+      osc133Disp.dispose();
       onSelDisp.dispose();
       onTitleDisp.dispose();
       offFocusGained();

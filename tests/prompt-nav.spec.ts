@@ -1,0 +1,64 @@
+import { test, gotoApp, expect } from "./app";
+import type { Page } from "@playwright/test";
+
+interface MockWindow {
+  __TAURI_INTERNALS__: { __emitTerminal(index: number, data: string): void };
+  __AUTOMATION__: {
+    terminals(): Record<string, string>;
+    viewportTops(): Record<string, number>;
+  };
+}
+
+const lines = (tag: string) =>
+  Array.from({ length: 80 }, (_, i) => `${tag} ${i}\r\n`).join("");
+
+async function terminalWithPrompts(page: Page, output: string) {
+  await gotoApp(page);
+  await page.keyboard.press("Control+Shift+N");
+  const create = page.getByRole("button", { name: "Create session" });
+  await expect(create).toBeEnabled();
+  await create.click();
+  await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+  await page.evaluate(
+    (t) => (window as never as MockWindow).__TAURI_INTERNALS__.__emitTerminal(0, t),
+    output,
+  );
+}
+
+const topLine = (page: Page) =>
+  page.evaluate(() => {
+    const a = (window as never as MockWindow).__AUTOMATION__;
+    const [id, text] = Object.entries(a.terminals())[0];
+    return text.split("\n")[a.viewportTops()[id]];
+  });
+
+const mark = (name: string) => `\x1b]133;A\x07${name}\r\n`;
+
+test("the prompt shortcuts walk the marked prompts", async ({ page }) => {
+  await terminalWithPrompts(
+    page,
+    mark("first") + lines("a") + mark("second") + lines("b") + mark("third") + lines("c"),
+  );
+
+  await page.keyboard.press("Control+Shift+ArrowUp");
+  await expect.poll(() => topLine(page)).toBe("third");
+  await page.keyboard.press("Control+Shift+ArrowUp");
+  await expect.poll(() => topLine(page)).toBe("second");
+  await page.keyboard.press("Control+Shift+ArrowDown");
+  await expect.poll(() => topLine(page)).toBe("third");
+  await page.keyboard.press("Control+Shift+ArrowDown");
+  await expect.poll(() => topLine(page)).toMatch(/^c \d+$/);
+});
+
+test("the prompt shortcuts say when the shell marks no prompts", async ({ page }) => {
+  await terminalWithPrompts(page, lines("a"));
+  await page.keyboard.press("Control+Shift+ArrowUp");
+  await expect(page.getByText("No prompts to jump to.", { exact: false })).toBeVisible();
+});
+
+test("the shortcuts do nothing without prompt marks", async ({ page }) => {
+  await terminalWithPrompts(page, lines("a"));
+  const before = await topLine(page);
+  await page.keyboard.press("Control+Shift+ArrowUp");
+  expect(await topLine(page)).toBe(before);
+});

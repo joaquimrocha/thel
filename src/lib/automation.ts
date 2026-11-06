@@ -28,5 +28,7 @@ if (terminals) {
   (window as unknown as { __AUTOMATION__: unknown }).__AUTOMATION__ = {
     terminals: () =>
       Object.fromEntries([...terminals].map(([id, t]) => [id, bufferText(t)])),
+    viewportTops: () =>
+      Object.fromEntries([...terminals].map(([id, t]) => [id, t.buffer.active.viewportY])),
   };
 }
