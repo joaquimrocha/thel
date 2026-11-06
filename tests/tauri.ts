@@ -1,6 +1,10 @@
 import type { Page } from "@playwright/test";
 
 export interface MockConfig {
+  // Everything the app wrote to any terminal, in order.
+  writes?: string[];
+  // Text on the mock clipboard.
+  clipboard?: string;
   // Start as thel's first run, which shows the initial screen.
   firstRun?: boolean;
   // Window label this page reports (default "main" = the default profile).
@@ -158,6 +162,11 @@ function install(config: MockConfig) {
   function appInvoke(cmd: string, args: Record<string, unknown>): unknown {
     const m = (w.__MOCK__ || {}) as MockConfig;
     switch (cmd) {
+      case "clipboard_files":
+        return [];
+      case "write_session":
+        (m.writes ??= []).push(args.data as string);
+        return null;
       case "create_session": {
         // The directory each terminal was spawned in, keyed by terminal, so a
         // test can check where a new one landed. Not a single "last" value: a

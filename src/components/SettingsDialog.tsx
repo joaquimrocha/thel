@@ -65,6 +65,8 @@ export function SettingsDialog() {
   const setTheme = useTheme((s) => s.setTheme);
   const copyToasts = usePrefs((s) => s.copyToasts);
   const setCopyToasts = usePrefs((s) => s.setCopyToasts);
+  const confirmMultilinePaste = usePrefs((s) => s.confirmMultilinePaste);
+  const setConfirmMultilinePaste = usePrefs((s) => s.setConfirmMultilinePaste);
   const terminalZoom = usePrefs((s) => s.terminalZoom);
   const setTerminalZoom = usePrefs((s) => s.setTerminalZoom);
   const customTitlebar = usePrefs((s) => s.customTitlebar);
@@ -165,6 +167,13 @@ export function SettingsDialog() {
               <label className="flex items-center gap-2 text-sm">
                 <Switch checked={copyToasts} onCheckedChange={setCopyToasts} />
                 Show a toast when copying
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <Switch
+                  checked={confirmMultilinePaste}
+                  onCheckedChange={setConfirmMultilinePaste}
+                />
+                Ask before pasting lines a program could run
               </label>
               <div className="flex items-center gap-2 text-sm">
                 <span>Default zoom</span>

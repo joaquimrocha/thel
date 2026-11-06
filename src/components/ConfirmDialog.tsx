@@ -163,6 +163,11 @@ export function ConfirmDialog() {
           {!read && (
             <p className="text-xs text-muted-foreground">Scroll to the end to allow it.</p>
           )}
+          {confirm?.preview && (
+            <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted p-2 text-left font-mono text-xs [overflow-wrap:anywhere]">
+              {confirm.preview}
+            </pre>
+          )}
           {confirm?.guarded && !confirm.okOnly && (
             <p className="text-xs text-muted-foreground">
               Or press{" "}

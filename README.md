@@ -57,6 +57,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Copy mode.** Select and copy scrollback without touching the mouse: vi-style
   motions (`hjkl`, `w`/`b`, `0`/`$`, `g`/`G`), Space to start the selection, `y`
   to copy. Entered from a find match, it starts with that match selected.
+- **Safe paste.** Pasting text with line breaks asks first when the program
+  could run it line by line. Programs using bracketed paste are not affected.
+  Turn it off in Settings.
 - **Session icons.** Assign custom icons to your sessions to quickly identify
   them at a glance in the sidebar.
 - **Repo grouping.** Optionally group the sidebar by git repo: every worktree of

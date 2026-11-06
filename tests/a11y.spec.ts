@@ -25,7 +25,7 @@ test("a settings switch toggles with the keyboard", async ({ page }) => {
   await gotoApp(page);
   await page.keyboard.press("Control+Comma");
   await page.getByRole("tab", { name: "Terminal" }).click();
-  const toggle = page.getByRole("switch");
+  const toggle = page.getByRole("switch", { name: "Show a toast when copying" });
   await expect(toggle).toBeChecked(); // copy-toast defaults on
   await toggle.focus();
   await page.keyboard.press("Space");

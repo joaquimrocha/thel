@@ -35,6 +35,7 @@ import {
   copyText,
   createClipboardSink,
   pasteText,
+  pasteRunsLines,
   dedent,
   paragraphs,
   clipboardFiles,
@@ -113,8 +114,39 @@ function pasteIntoTerm(term: Terminal) {
       return;
     }
     const t = await pasteText();
-    if (t) term.paste(t);
+    if (t) pasteChecked(term, t);
   })();
+}
+
+// The first lines of a paste, cut short, for the paste prompt.
+function pastePreview(t: string): string {
+  const lines = t.replace(/\r\n?/g, "\n").replace(/\n$/, "").split("\n");
+  const shown = lines.slice(0, 5).map((l) => (l.length > 200 ? `${l.slice(0, 200)}…` : l));
+  const more = lines.length - shown.length;
+  return more ? `${shown.join("\n")}\n… and ${more} more line${more === 1 ? "" : "s"}` : shown.join("\n");
+}
+
+// Paste `t`, asking first when the program could run it line by line.
+function pasteChecked(term: Terminal, t: string) {
+  if (
+    usePrefs.getState().confirmMultilinePaste &&
+    pasteRunsLines(t, term.modes.bracketedPasteMode)
+  ) {
+    const { requestConfirm, focusTerminal } = useUI.getState();
+    requestConfirm({
+      title: "Paste multiple lines?",
+      description: "The program in this terminal may run each line as it arrives.",
+      preview: pastePreview(t),
+      confirmLabel: "Paste",
+      onConfirm: () => {
+        term.paste(t);
+        focusTerminal();
+      },
+      onCancel: focusTerminal,
+    });
+    return;
+  }
+  term.paste(t);
 }
 
 // Construct an xterm with thel's addons (fit, Unicode 11 widths, and a WebGL
@@ -656,6 +688,16 @@ export const TerminalPane = memo(function TerminalPane({
     const container = containerRef.current;
     const onPointerDown = () => clearAttention();
     container?.addEventListener("mousedown", onPointerDown);
+    // Shift+Insert and a middle-click paste arrive as the page's own paste
+    // event, which xterm would paste unchecked.
+    const onNativePaste = (e: ClipboardEvent) => {
+      const t = e.clipboardData?.getData("text/plain");
+      if (!t) return;
+      e.preventDefault();
+      e.stopPropagation();
+      pasteChecked(term, t);
+    };
+    container?.addEventListener("paste", onNativePaste, true);
 
     // Dropping files onto this pane pastes their shell-quoted paths. The
     // webview swallows native HTML5 drops, so the real paths arrive via
@@ -705,6 +747,7 @@ export const TerminalPane = memo(function TerminalPane({
       onTitleDisp.dispose();
       offFocusGained();
       container?.removeEventListener("mousedown", onPointerDown);
+      container?.removeEventListener("paste", onNativePaste, true);
       unlistenDrop.then((f) => f()).catch(() => {});
       clearActivity(tab.id);
       closeSession(tab.id).catch(() => {});

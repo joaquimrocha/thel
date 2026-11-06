@@ -1,5 +1,21 @@
 import { describe, it, expect } from "vitest";
-import { paragraphs, shellQuote } from "./clipboard";
+import { paragraphs, pasteRunsLines, shellQuote } from "./clipboard";
+
+describe("pasteRunsLines", () => {
+  it("flags any line break outside bracketed paste", () => {
+    expect(pasteRunsLines("a\nb", false)).toBe(true);
+    expect(pasteRunsLines("a\rb", false)).toBe(true);
+    expect(pasteRunsLines("rm -rf build\n", false)).toBe(true);
+  });
+
+  it("passes a single line", () => {
+    expect(pasteRunsLines("just one line", false)).toBe(false);
+  });
+
+  it("passes anything in bracketed paste mode", () => {
+    expect(pasteRunsLines("a\nb", true)).toBe(false);
+  });
+});
 
 describe("paragraphs", () => {
   it("joins indented continuation lines and keeps paragraph breaks", () => {

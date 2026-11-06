@@ -3,6 +3,8 @@ import { create } from "zustand";
 export interface ConfirmRequest {
   title: string;
   description?: string;
+  // Text shown as is, in a monospace box under the description.
+  preview?: string;
   confirmLabel?: string;
   // Optional opt-in checkbox (e.g. "also delete the worktree"); its checked
   // state is passed to onConfirm. `warning` shows under the label (e.g. a

@@ -36,6 +36,14 @@ export async function pasteText(): Promise<string> {
   }
 }
 
+/**
+ * Whether pasting `text` could run it line by line. A program in bracketed
+ * paste mode gets the text as one block, so its newlines run nothing.
+ */
+export function pasteRunsLines(text: string, bracketed: boolean): boolean {
+  return !bracketed && /[\r\n]/.test(text);
+}
+
 // The files on the clipboard (a file-manager "Copy"), as paths; empty when
 // the clipboard holds none.
 export async function clipboardFiles(): Promise<string[]> {

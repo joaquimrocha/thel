@@ -5,6 +5,7 @@ import { isMac, runsDaemon } from "@/lib/platform";
 
 // Small persisted UI preferences (localStorage, like the theme).
 const COPY_TOASTS_KEY = "thel.copyToasts";
+const CONFIRM_PASTE_KEY = "thel.confirmMultilinePaste";
 const ZOOM_KEY = "thel.terminalZoom";
 const CUSTOM_TITLEBAR_KEY = "thel.customTitlebar";
 const SESSION_DIR_KEY = "thel.newTerminalInSessionDir";
@@ -94,6 +95,9 @@ interface PrefsState {
   // Show an in-app toast when copying from a terminal.
   copyToasts: boolean;
   setCopyToasts: (value: boolean) => void;
+  // Ask before a paste whose line breaks the program could run one by one.
+  confirmMultilinePaste: boolean;
+  setConfirmMultilinePaste: (value: boolean) => void;
   // Default zoom offset (px from the system font size) for terminals that the
   // user hasn't individually zoomed.
   terminalZoom: number;
@@ -142,6 +146,11 @@ export const usePrefs = create<PrefsState>((set) => ({
   setCopyToasts: (copyToasts) => {
     persistBool(COPY_TOASTS_KEY, copyToasts);
     set({ copyToasts });
+  },
+  confirmMultilinePaste: readBool(CONFIRM_PASTE_KEY, true),
+  setConfirmMultilinePaste: (confirmMultilinePaste) => {
+    persistBool(CONFIRM_PASTE_KEY, confirmMultilinePaste);
+    set({ confirmMultilinePaste });
   },
   terminalZoom: clampZoomOffset(readNum(ZOOM_KEY, 0)),
   setTerminalZoom: (value) => {
@@ -211,6 +220,8 @@ export const usePrefs = create<PrefsState>((set) => ({
 // this window's localStorage cache.
 const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [COPY_TOASTS_KEY]: (v) => usePrefs.getState().setCopyToasts(Boolean(v)),
+  [CONFIRM_PASTE_KEY]: (v) =>
+    usePrefs.getState().setConfirmMultilinePaste(Boolean(v)),
   [ZOOM_KEY]: (v) => usePrefs.getState().setTerminalZoom(Number(v)),
   [CUSTOM_TITLEBAR_KEY]: (v) => usePrefs.getState().setCustomTitlebar(Boolean(v)),
   [SESSION_DIR_KEY]: (v) =>

@@ -47,7 +47,7 @@ test("copy-toast toggle persists across reload", async ({ page }) => {
   await gotoApp(page);
   await openSettings(page);
   await page.getByRole("tab", { name: "Terminal" }).click();
-  const toggle = page.getByRole("switch");
+  const toggle = page.getByRole("switch", { name: "Show a toast when copying" });
   await expect(toggle).toBeChecked(); // default on
   await toggle.click();
   await expect(toggle).not.toBeChecked();
@@ -55,7 +55,7 @@ test("copy-toast toggle persists across reload", async ({ page }) => {
   await page.reload();
   await openSettings(page);
   await page.getByRole("tab", { name: "Terminal" }).click();
-  await expect(page.getByRole("switch")).not.toBeChecked();
+  await expect(page.getByRole("switch", { name: "Show a toast when copying" })).not.toBeChecked();
 });
 
 test("sessions tab offers the three close behaviours, keep selected", async ({
