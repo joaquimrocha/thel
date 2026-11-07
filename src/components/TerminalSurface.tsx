@@ -38,11 +38,22 @@ const STRIP_H = 40;
 // the same rect objects and its memo holds.
 const rectsCache = new WeakMap<LayoutNode, Record<string, Rect>>();
 
+// Whether a pane draws this terminal; the rest get a background listener.
+// Only the active session draws, and a maximized one only its active pane.
+function paneShows(session: Session, group: PaneGroup, t: Terminal): boolean {
+  return (
+    t.id === group.activeTerminalId &&
+    (!session.maximized || group.id === session.activeGroupId)
+  );
+}
+
+const FULL_RECT: Rect = { left: 0, top: 0, width: 100, height: 100 };
+
 function layoutRects(layout: LayoutNode): Record<string, Rect> {
   let rects = rectsCache.get(layout);
   if (!rects) {
     rects = {};
-    computeRects(layout, { left: 0, top: 0, width: 100, height: 100 }, rects);
+    computeRects(layout, FULL_RECT, rects);
     rectsCache.set(layout, rects);
   }
   return rects;
@@ -109,14 +120,11 @@ export function TerminalArea() {
 
   const rendered = active ? [active] : [];
 
-  const isPaneMounted = (group: PaneGroup, t: Terminal) =>
-    t.id === group.activeTerminalId;
-
   // Refresh the append-only pane order: keep still-mounted ids in place, append
   // newly-mounted ones. Panes render in this order regardless of tab/group order,
   // so moving a pane between groups doesn't remount or reshuffle it.
   const mountedIds = rendered.flatMap((s) =>
-    s.groups.flatMap((g) => g.terminals.filter((t) => isPaneMounted(g, t)).map((t) => t.id)),
+    s.groups.flatMap((g) => g.terminals.filter((t) => paneShows(s, g, t)).map((t) => t.id)),
   );
   paneOrder.current = [
     ...paneOrder.current.filter((id) => mountedIds.includes(id)),
@@ -131,7 +139,9 @@ export function TerminalArea() {
           so splitting or moving a tab between panes repositions an existing pane
           rather than remounting it. */}
       {rendered.map((session) => {
-        const rects = layoutRects(session.layout);
+        const rects = session.maximized
+          ? { [session.activeGroupId]: FULL_RECT }
+          : layoutRects(session.layout);
         const sessionActive = session.id === activeSessionId;
         // The session's mounted panes with their group's rect + view state, in
         // the stable render order.
@@ -140,7 +150,7 @@ export function TerminalArea() {
           if (!r) return [];
           const groupActive = sessionActive && group.id === session.activeGroupId;
           return group.terminals
-            .filter((t) => isPaneMounted(group, t))
+            .filter((t) => paneShows(session, group, t))
             .map((terminal) => ({
               terminal,
               group,
@@ -223,7 +233,7 @@ function useBackgroundTerminals(): ListenedTerminal[] {
       const sessionActive = session.id === s.activeSessionId;
       for (const group of session.groups) {
         for (const t of group.terminals) {
-          if (sessionActive && t.id === group.activeTerminalId) continue;
+          if (sessionActive && paneShows(session, group, t)) continue;
           const o = old.get(t.id);
           next.push(
             o && o.command === t.command && o.args === t.args && o.cwd === t.cwd

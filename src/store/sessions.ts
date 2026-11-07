@@ -94,6 +94,9 @@ export interface Session {
   groups: PaneGroup[];
   layout: LayoutNode;
   activeGroupId: string;
+  // The active pane fills the whole terminal area, hiding the others.
+  // Runtime-only.
+  maximized?: boolean;
 }
 
 export interface SessionInit {
@@ -231,6 +234,7 @@ export interface SessionState {
   closeTerminal: (terminalId: string) => void;
   setActiveTerminal: (sessionId: string, terminalId: string) => void;
   setActiveGroup: (sessionId: string, groupId: string) => void;
+  setMaximized: (sessionId: string, maximized: boolean) => void;
   // Reorder a session in the sidebar / a terminal within its pane. toIndex is
   // clamped; used by drag-and-drop and the move shortcuts.
   reorderSession: (id: string, toIndex: number) => void;
@@ -503,6 +507,8 @@ export const useSessions = create<SessionState>((set, get) => ({
           groups: [...ss.groups, newGroup],
           layout: splitLeaf(ss.layout, target, dir, newGroup.id),
           activeGroupId: newGroup.id,
+          // A split is meant to be seen next to the pane it came from.
+          maximized: false,
         };
       }),
     })),
@@ -568,13 +574,15 @@ export const useSessions = create<SessionState>((set, get) => ({
             groups: [fresh],
             layout: { t: "leaf", group: fresh.id },
             activeGroupId: fresh.id,
+            maximized: false,
           };
         }
         const activeGroupId =
           ss.activeGroupId === group.id
             ? layoutLeafIds(pruned)[0]
             : ss.activeGroupId;
-        return { ...ss, groups: remaining, layout: pruned, activeGroupId };
+        // Closing a pane ends the maximize, so the split shows again.
+        return { ...ss, groups: remaining, layout: pruned, activeGroupId, maximized: false };
       }),
     }));
   },
@@ -602,6 +610,13 @@ export const useSessions = create<SessionState>((set, get) => ({
       activeSessionId: sessionId,
       sessions: s.sessions.map((ss) =>
         ss.id === sessionId ? { ...ss, activeGroupId: groupId } : ss,
+      ),
+    })),
+
+  setMaximized: (sessionId, maximized) =>
+    set((s) => ({
+      sessions: s.sessions.map((ss) =>
+        ss.id === sessionId ? { ...ss, maximized } : ss,
       ),
     })),
 
@@ -698,7 +713,15 @@ export const useSessions = create<SessionState>((set, get) => ({
       return {
         activeSessionId: sessionId,
         sessions: s.sessions.map((x) =>
-          x.id === sessionId ? { ...x, groups, layout, activeGroupId: toGroupId } : x,
+          x.id === sessionId
+            ? {
+                ...x,
+                groups,
+                layout,
+                activeGroupId: toGroupId,
+                maximized: x.maximized && layout === x.layout,
+              }
+            : x,
         ),
       };
     }),

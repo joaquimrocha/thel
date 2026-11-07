@@ -6,6 +6,8 @@ import {
   SplitSquareVertical,
   Trash2,
   BellOff,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -22,7 +24,11 @@ import {
   flipReorder,
   flipState,
 } from "@/lib/dragReorder";
-import { closeTerminalConfirmed, closeAllTerminals } from "@/lib/actions";
+import {
+  closeTerminalConfirmed,
+  closeAllTerminals,
+  toggleMaximizePane,
+} from "@/lib/actions";
 import { useUI } from "@/store/ui";
 import { shortcutLabel } from "@/store/keybindings";
 import {
@@ -53,6 +59,12 @@ export function TerminalTabs({
   const reorderTerminal = useSessions((s) => s.reorderTerminal);
   const moveTerminalToGroup = useSessions((s) => s.moveTerminalToGroup);
   const setMuted = useSessions((s) => s.setMuted);
+  const maximized = useSessions(
+    (s) => s.sessions.find((x) => x.id === sessionId)?.maximized ?? false,
+  );
+  const split = useSessions(
+    (s) => (s.sessions.find((x) => x.id === sessionId)?.groups.length ?? 0) > 1,
+  );
 
   // The tab currently being dragged (synchronous ref for the dragover handler,
   // state for dimming it).
@@ -226,6 +238,26 @@ export function TerminalTabs({
               <SplitSquareVertical className="size-4" />
             </Button>
           </ActionTooltip>
+          {(split || maximized) && (
+            <ActionTooltip
+              label={maximized ? "Restore pane" : "Maximize pane"}
+              shortcutId="maximize-pane"
+              side="right"
+            >
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={() => toggleMaximizePane(group.id)}
+                aria-label={maximized ? "Restore pane" : "Maximize pane"}
+              >
+                {maximized ? (
+                  <Minimize2 className="size-4" />
+                ) : (
+                  <Maximize2 className="size-4" />
+                )}
+              </Button>
+            </ActionTooltip>
+          )}
           <div className="h-px bg-border" />
           <ActionTooltip label="Close all terminals" shortcutId="close-all-terminals" side="right">
             <Button
@@ -240,6 +272,19 @@ export function TerminalTabs({
           </ActionTooltip>
         </div>
       </div>
+      {maximized && (
+        <ActionTooltip label="Restore pane" shortcutId="maximize-pane">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="shrink-0"
+            onClick={() => toggleMaximizePane()}
+            aria-label="Restore pane"
+          >
+            <Minimize2 className="size-4" />
+          </Button>
+        </ActionTooltip>
+      )}
       <div
         // Vertical wheel scrolls the strip horizontally, since the scrollbar is
         // hidden and a plain mouse can't scroll a horizontal container otherwise.

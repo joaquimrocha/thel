@@ -17,6 +17,7 @@ import {
   moveTerminalToPane,
   closeActiveSession,
   goToNextFinishedOrWorkingTerminal,
+  toggleMaximizePane,
 } from "@/lib/actions";
 import { goToPreviousSession } from "@/lib/sessionHistory";
 
@@ -306,6 +307,16 @@ export const SHORTCUTS: Shortcut[] = [
     description: "Previous pane (split)",
     defaultCombo: { code: "Tab", ctrl: true, shift: true },
     run: () => cyclePane(-1),
+  },
+  {
+    id: "maximize-pane",
+    description: "Maximize or restore pane (split)",
+    // Cmd+Shift+Enter, the maximize-pane key common in Mac terminals.
+    defaultCombo: def(
+      { code: "Enter", meta: true, shift: true },
+      { code: "Enter", ctrl: true, shift: true },
+    ),
+    run: () => toggleMaximizePane(),
   },
   {
     id: "move-terminal-right",

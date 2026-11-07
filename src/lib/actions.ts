@@ -159,6 +159,25 @@ export function cyclePane(dir: 1 | -1) {
   setActiveGroup(s.id, ids[next]);
 }
 
+/**
+ * Toggle whether a pane fills the active session's terminal area. Defaults
+ * to the active pane; another pane becomes active first. Does nothing in a
+ * session with a single pane and nothing maximized.
+ */
+export function toggleMaximizePane(groupId?: string) {
+  const { sessions, activeSessionId, setActiveGroup, setMaximized } =
+    useSessions.getState();
+  const s = sessions.find((x) => x.id === activeSessionId);
+  if (!s) return;
+  if (s.maximized) {
+    setMaximized(s.id, false);
+    return;
+  }
+  if (s.groups.length <= 1) return;
+  if (groupId && groupId !== s.activeGroupId) setActiveGroup(s.id, groupId);
+  setMaximized(s.id, true);
+}
+
 /** The active group's active terminal id, if any. */
 function activeTerminalId(): string | undefined {
   const { sessions, activeSessionId } = useSessions.getState();
