@@ -154,6 +154,12 @@ export function SessionSidebar() {
     const key = s?.repoMain ?? s?.repoRoot;
     if (key) expandRepo(key);
   }, [activeSessionId, grouping, expandRepo]);
+  useEffect(() => {
+    if (!collapsed || !activeSessionId) return;
+    railRef.current
+      ?.querySelector(`[data-rail-id="${CSS.escape(activeSessionId)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
+  }, [collapsed, activeSessionId]);
   const [hovered, setHovered] = useState(false);
   const [suppressOverlay, setSuppressOverlay] = useState(false);
   // Closing the collapsed fly-out lags the mouse leaving by a moment, so a
@@ -602,6 +608,7 @@ export function SessionSidebar() {
             {chunk.map((s) => (
               <ActionTooltip key={s.id} label={s.name}>
                 <button
+                  data-rail-id={s.id}
                   onClick={() => setActiveSession(s.id)}
                   aria-label={s.name}
                   className={cn(
@@ -915,6 +922,13 @@ function SessionRow({
     void loadNote(session.id);
   }, [session.id, loadNote]);
 
+  // On mount too, so a row that appears because its group just unfolded
+  // still comes into view.
+  const rowRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (active) rowRef.current?.scrollIntoView({ block: "nearest" });
+  }, [active]);
+
   const hasNote = !!noteText?.trim();
   const listening = listensOnPorts(session);
   // Right-click and the 3-dot button open different Radix menus over the same
@@ -982,6 +996,7 @@ function SessionRow({
     <ContextMenu onOpenChange={onOpenChange}>
       <ContextMenuTrigger asChild>
     <div
+      ref={rowRef}
       data-row-id={session.id}
       onClick={onSelect}
       onDoubleClick={() => openSessionSettings(session.id)}
