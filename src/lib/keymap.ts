@@ -18,6 +18,7 @@ import {
   closeActiveSession,
   goToNextFinishedOrWorkingTerminal,
 } from "@/lib/actions";
+import { goToPreviousSession } from "@/lib/sessionHistory";
 
 export interface Combo {
   code: string; // KeyboardEvent.code, e.g. "KeyK", "BracketRight", "Tab"
@@ -280,6 +281,15 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyU", ctrl: true, alt: true },
     ),
     run: () => goToNextFinishedOrWorkingTerminal(),
+  },
+  {
+    id: "prev-visited-session",
+    description: "Previously visited session (hold to go further back)",
+    defaultCombo: def(
+      { code: "Minus", meta: true, alt: true },
+      { code: "Minus", ctrl: true, alt: true },
+    ),
+    run: () => goToPreviousSession(),
   },
   {
     id: "next-pane",

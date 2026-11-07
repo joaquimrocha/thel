@@ -11,6 +11,7 @@ import {
   zoomActiveTerminal,
   resetActiveTerminalZoom,
 } from "@/lib/actions";
+import { endSessionWalk } from "@/lib/sessionHistory";
 import { useKeybindings, effectiveCombo } from "@/store/keybindings";
 import { useUI } from "@/store/ui";
 
@@ -136,7 +137,18 @@ export function useGlobalShortcuts() {
         }
       }
     };
+    // Releasing any modifier ends a previous-session walk; so does losing
+    // focus, since the keyup then never arrives.
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (/^(Control|Alt|Meta|OS)/.test(e.code)) endSessionWalk();
+    };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", endSessionWalk);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("blur", endSessionWalk);
+    };
   }, []);
 }
