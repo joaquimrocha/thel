@@ -441,6 +441,22 @@ test("a group's + button opens a new session anchored to its repo root", async (
   await expect(page.getByPlaceholder("/path/to/folder")).toHaveValue("/work/thel/");
 });
 
+test("a group's menu closes all its sessions after one confirmation", async ({ page }) => {
+  await open(page, true);
+  await expect(rows(page)).toHaveCount(3);
+  await header(page).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "New session here" })).toBeVisible();
+  // One profile only: nowhere to move to.
+  await expect(page.getByRole("menuitem", { name: "Move to profile" })).toHaveCount(0);
+  await page.getByRole("menuitem", { name: "Close all sessions" }).click();
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Close all 2 sessions in “thel”?");
+  await dialog.getByRole("button", { name: "Close sessions" }).click();
+  await expect(rows(page)).toHaveCount(1);
+  await expect(rows(page)).toHaveText(/notes/);
+});
+
 test("the sidebar menu toggles grouping and collapses the panel", async ({
   page,
 }) => {

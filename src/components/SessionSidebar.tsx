@@ -21,7 +21,12 @@ import { useNotes } from "@/store/notes";
 import { usePrefs } from "@/store/prefs";
 import { useNotifications } from "@/store/notifications";
 import { useUI, SIDEBAR_MIN, SIDEBAR_MAX } from "@/store/ui";
-import { closeSessionConfirmed } from "@/lib/actions";
+import {
+  closeSessionConfirmed,
+  closeSessionsConfirmed,
+  moveSessionsToProfileToasted,
+} from "@/lib/actions";
+import { useProfiles, type Profile } from "@/store/profiles";
 import { abbreviatePath } from "@/lib/paths";
 import { shortcutLabel, useKeybindings } from "@/store/keybindings";
 import {
@@ -50,6 +55,9 @@ import {
   DropdownMenuItem,
   DropdownMenuCheckboxItem,
   DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubTrigger,
+  DropdownMenuSubContent,
 } from "@/components/ui/dropdown-menu";
 import {
   ContextMenu,
@@ -57,7 +65,58 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuShortcut,
+  ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubTrigger,
+  ContextMenuSubContent,
 } from "@/components/ui/context-menu";
+
+// A session row and a group header each open one menu two ways, right-click
+// and the 3-dot button, so their items are written once against either kit.
+const CONTEXT_KIT = {
+  Item: ContextMenuItem,
+  Separator: ContextMenuSeparator,
+  Sub: ContextMenuSub,
+  SubTrigger: ContextMenuSubTrigger,
+  SubContent: ContextMenuSubContent,
+};
+const DROPDOWN_KIT = {
+  Item: DropdownMenuItem,
+  Separator: DropdownMenuSeparator,
+  Sub: DropdownMenuSub,
+  SubTrigger: DropdownMenuSubTrigger,
+  SubContent: DropdownMenuSubContent,
+};
+type MenuKit = typeof CONTEXT_KIT | typeof DROPDOWN_KIT;
+
+function MoveToProfileSub({
+  kit,
+  onMove,
+}: {
+  kit: MenuKit;
+  onMove: (profile: Profile) => void;
+}) {
+  const profiles = useProfiles((s) => s.profiles);
+  const currentId = useProfiles((s) => s.currentId);
+  const others = profiles.filter((p) => p.id !== currentId);
+  if (others.length === 0) return null;
+  const { Item, Sub, SubTrigger, SubContent } = kit;
+  return (
+    <Sub>
+      <SubTrigger>Move to profile</SubTrigger>
+      <SubContent>
+        {others.map((p) => (
+          <Item key={p.id} className="justify-start" onSelect={() => onMove(p)}>
+            {p.color && (
+              <span className="size-2 rounded-full" style={{ backgroundColor: p.color }} />
+            )}
+            {p.name}
+          </Item>
+        ))}
+      </SubContent>
+    </Sub>
+  );
+}
 
 // Rail chunks: a group is one run of icons, and so is each stretch of loose
 // sessions between groups, so the separators line up with the list's own.
@@ -791,6 +850,48 @@ function RepoGroupRows({
   onItemDragOver: (e: React.DragEvent) => void;
 }) {
   const openNewSession = useUI((s) => s.openNewSession);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const ids = group.sessions.map((s) => s.id);
+  const n = ids.length;
+  // An item that opens a dialog keeps the menu's focus restore off it, as
+  // the session row's menu does.
+  const opened = useRef(false);
+  const onCloseAutoFocus = (e: Event) => {
+    if (opened.current) e.preventDefault();
+    opened.current = false;
+  };
+  const groupMenu = (kit: MenuKit) => (
+    <>
+      <kit.Item
+        onSelect={() => {
+          opened.current = true;
+          setTimeout(() => openNewSession(group.key), 0);
+        }}
+      >
+        New session here
+      </kit.Item>
+      <MoveToProfileSub
+        kit={kit}
+        onMove={(p) =>
+          moveSessionsToProfileToasted(
+            ids,
+            `${group.name} (${n} session${n === 1 ? "" : "s"})`,
+            p,
+          )
+        }
+      />
+      <kit.Separator />
+      <kit.Item
+        className="focus:bg-destructive focus:text-destructive-foreground"
+        onSelect={() => {
+          opened.current = true;
+          setTimeout(() => void closeSessionsConfirmed(ids, group.name), 0);
+        }}
+      >
+        Close all sessions
+      </kit.Item>
+    </>
+  );
   const Chevron = folded ? ChevronRight : ChevronDown;
   // A folded group still has to show that something inside wants you.
   const attention =
@@ -804,6 +905,8 @@ function RepoGroupRows({
       onDragOver={onItemDragOver}
       className={cn("group/repo space-y-0.5", dragging && "opacity-0")}
     >
+      <ContextMenu onOpenChange={setMenuOpen}>
+        <ContextMenuTrigger asChild>
       <div
         draggable
         onDragStart={onHeaderDragStart}
@@ -841,6 +944,26 @@ function RepoGroupRows({
             <Plus className="size-3.5" />
           </button>
         </ActionTooltip>
+        <DropdownMenu onOpenChange={setMenuOpen}>
+          <ActionTooltip label="Group options">
+            <DropdownMenuTrigger asChild>
+              <button
+                onClick={(e) => e.stopPropagation()}
+                className={cn(
+                  "flex shrink-0 items-center justify-center rounded hover:bg-background/60 focus-visible:opacity-100",
+                  menuOpen ? "bg-background/60 opacity-100" : "opacity-0",
+                  hoverArmed && "group-hover/repo:opacity-100",
+                )}
+                aria-label={`${group.name} options`}
+              >
+                <MoreVertical className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+          </ActionTooltip>
+          <DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>
+            {groupMenu(DROPDOWN_KIT)}
+          </DropdownMenuContent>
+        </DropdownMenu>
         {/* The count stands in for the chevron's collapsed state: once you can
             see the sessions, counting them is pointless. */}
         {folded && (
@@ -849,6 +972,11 @@ function RepoGroupRows({
           </span>
         )}
       </div>
+        </ContextMenuTrigger>
+        <ContextMenuContent onCloseAutoFocus={onCloseAutoFocus}>
+          {groupMenu(CONTEXT_KIT)}
+        </ContextMenuContent>
+      </ContextMenu>
       {!folded && (
         <div className="space-y-0.5 pl-2">
           {group.sessions.map((s) => renderRow(s, group.name))}
@@ -966,8 +1094,8 @@ function SessionRow({
   // own close so its exit animation doesn't race the dialog's pointer-events
   // lock.
   const selected = useRef(false);
-  const menuItem = (Item: typeof ContextMenuItem | typeof DropdownMenuItem) =>
-    items.map((it) => (
+  const renderItems = (Item: MenuKit["Item"], list: readonly (typeof items)[number][]) =>
+    list.map((it) => (
       <Item
         key={it.label}
         className={cn(
@@ -982,6 +1110,17 @@ function SessionRow({
         <ContextMenuShortcut>{shortcutLabel(it.shortcut)}</ContextMenuShortcut>
       </Item>
     ));
+  // Close stays last, below the move.
+  const menuItems = (kit: MenuKit) => (
+    <>
+      {renderItems(kit.Item, items.slice(0, -1))}
+      <MoveToProfileSub
+        kit={kit}
+        onMove={(p) => moveSessionsToProfileToasted([session.id], session.name, p)}
+      />
+      {renderItems(kit.Item, items.slice(-1))}
+    </>
+  );
 
   // After an item that opened a focus-taking surface, the menu's focus restore
   // lands a few hundred ms later and would pull focus back out of it. A plain
@@ -1080,7 +1219,7 @@ function SessionRow({
                 </DropdownMenuTrigger>
               </ActionTooltip>
               <DropdownMenuContent align="end" onCloseAutoFocus={onCloseAutoFocus}>
-                {menuItem(DropdownMenuItem)}
+                {menuItems(DROPDOWN_KIT)}
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -1103,7 +1242,7 @@ function SessionRow({
     </div>
       </ContextMenuTrigger>
       <ContextMenuContent onCloseAutoFocus={onCloseAutoFocus}>
-        {menuItem(ContextMenuItem)}
+        {menuItems(CONTEXT_KIT)}
       </ContextMenuContent>
     </ContextMenu>
   );

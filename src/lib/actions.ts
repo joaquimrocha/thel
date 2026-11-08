@@ -18,6 +18,7 @@ import {
   itemEdgeId,
 } from "@/lib/sessionGroups";
 import { toast } from "sonner";
+import { moveSessionsToProfile } from "@/lib/persistence";
 
 /** Close a terminal, confirming first if a command is running. */
 export async function closeTerminalConfirmed(terminalId: string) {
@@ -97,6 +98,49 @@ export async function closeSessionConfirmed(sessionId: string) {
       }
     },
   });
+}
+
+/**
+ * Close several sessions after one confirmation, e.g. a whole repo group
+ * named `what`. Unlike closing one session it never offers to delete a
+ * worktree: that choice is per checkout.
+ */
+export async function closeSessionsConfirmed(ids: string[], what: string) {
+  const { sessions, removeSession } = useSessions.getState();
+  const closing = sessions.filter((s) => ids.includes(s.id));
+  if (closing.length === 0) return;
+  const busy = (
+    await Promise.all(
+      closing
+        .flatMap(sessionTerminals)
+        .filter((t) => !t.exited)
+        .map((t) => terminalBusy(t.id).catch(() => false)),
+    )
+  ).some(Boolean);
+  const n = closing.length;
+  useUI.getState().requestConfirm({
+    title: `Close ${n === 1 ? "the session" : `all ${n} sessions`} in “${what}”?`,
+    description: [
+      busy && "A command is still running in one of them. Closing ends it.",
+      "Worktrees stay on disk.",
+    ]
+      .filter(Boolean)
+      .join(" "),
+    confirmLabel: n === 1 ? "Close session" : "Close sessions",
+    onConfirm: () => closing.forEach((s) => removeSession(s.id)),
+  });
+}
+
+/** Move sessions to another profile and toast the outcome, naming them `what`. */
+export function moveSessionsToProfileToasted(
+  ids: string[],
+  what: string,
+  profile: { id: string; name: string },
+) {
+  moveSessionsToProfile(ids, profile.id).then(
+    () => toast(`Moved ${what} to ${profile.name}`),
+    (e) => toast.error(`Could not move ${what} to ${profile.name}: ${e}`),
+  );
 }
 
 /** Close the active group's active terminal. */

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import { Ban, Plus, Trash2 } from "lucide-react";
-import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { SvgIcon } from "./SvgIcon";
 import { ActionTooltip } from "./ActionTooltip";
@@ -18,7 +17,7 @@ import { useSessions } from "@/store/sessions";
 import { useIconLibrary, DEFAULT_ICONS } from "@/store/icons";
 import { useProfiles } from "@/store/profiles";
 import { sessionNameForDir } from "@/lib/launch";
-import { moveSessionToProfile } from "@/lib/persistence";
+import { moveSessionsToProfileToasted } from "@/lib/actions";
 
 export function SessionSettingsDialog() {
   const sessionId = useUI((s) => s.sessionSettings);
@@ -157,10 +156,7 @@ export function SessionSettingsDialog() {
                     const moving = useSessions
                       .getState()
                       .sessions.find((x) => x.id === sessionId)?.name;
-                    moveSessionToProfile(sessionId, p.id).then(
-                      () => toast(`Moved ${moving} to ${p.name}`),
-                      (e) => toast.error(`Could not move the session to ${p.name}: ${e}`),
-                    );
+                    moveSessionsToProfileToasted([sessionId], moving ?? "the session", p);
                   }}
                 >
                   {p.color && (

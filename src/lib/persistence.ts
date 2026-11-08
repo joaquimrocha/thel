@@ -324,45 +324,50 @@ export async function copyLayoutToProfile(profileId: string): Promise<void> {
 const MOVE_EVENT = "thel-session-move";
 
 /**
- * Move a session, live terminals and all, to another profile. It goes into
- * that profile's layout file, and to its window too when one is open, since an
- * open window would otherwise overwrite the file with its own sessions.
- * Rejects when the session is not in this window, or, with the session
- * still here, when the file can't be written.
+ * Move sessions, live terminals and all, to another profile, in the given
+ * order. They go into that profile's layout file, and to its window too when
+ * one is open, since an open window would otherwise overwrite the file with
+ * its own sessions. Rejects when any of them is not in this window, or, with
+ * them all still here, when the file can't be written.
  */
-export async function moveSessionToProfile(
-  sessionId: string,
+export async function moveSessionsToProfile(
+  sessionIds: string[],
   profileId: string,
 ): Promise<void> {
-  const session = useSessions.getState().sessions.find((s) => s.id === sessionId);
-  if (!session) throw new Error("the session is gone");
-  const moved = persistSession(session);
-  // Written before the session leaves this window, so a failed write or a
-  // quit mid-move can't leave it in neither profile.
+  const all = useSessions.getState().sessions;
+  const sessions = sessionIds.map((id) => all.find((s) => s.id === id));
+  if (sessions.length === 0 || sessions.some((s) => !s)) throw new Error("the session is gone");
+  const live = sessions as Session[];
+  const moved = live.map(persistSession);
+  const movedIds = new Set(sessionIds);
+  // Written before the sessions leave this window, so a failed write or a
+  // quit mid-move can't leave them in neither profile.
   const store = await load(layoutFileFor(profileId), {
     autoSave: false,
     defaults: {},
   });
   const prev = (await store.get<PersistedLayout>(KEY)) ?? { sessions: [] };
   await store.set(KEY, {
-    sessions: [...prev.sessions.filter((s) => s.id !== moved.id), moved],
-    activeSessionId: prev.activeSessionId ?? moved.id,
+    sessions: [...prev.sessions.filter((s) => !movedIds.has(s.id)), ...moved],
+    activeSessionId: prev.activeSessionId ?? moved[0].id,
   });
   await store.save();
-  useSessions.getState().dropSession(sessionId);
-  await useNotes.getState().releaseNote(sessionId);
+  for (const id of sessionIds) useSessions.getState().dropSession(id);
+  await Promise.all(sessionIds.map((id) => useNotes.getState().releaseNote(id)));
   // Detached before the other window attaches, or this window's detach could
   // land after its attach and cut it off.
   await Promise.all(
-    sessionTerminals(session).map((t) =>
+    live.flatMap(sessionTerminals).map((t) =>
       handOffTerminal(t.id).catch((e) => console.error("failed to detach", t.id, e)),
     ),
   );
   const label = profileId === "default" ? "main" : `profile-${profileId}`;
-  // A closed window reads the session from the file when it opens.
-  await emitTo(label, MOVE_EVENT, moved).catch((e) =>
-    console.error("failed to hand the session to", label, e),
-  );
+  // A closed window reads the sessions from the file when it opens.
+  for (const m of moved) {
+    await emitTo(label, MOVE_EVENT, m).catch((e) =>
+      console.error("failed to hand the session to", label, e),
+    );
+  }
 }
 
 /**
