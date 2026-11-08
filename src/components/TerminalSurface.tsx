@@ -1,4 +1,4 @@
-import { memo, useRef, useState, useEffect } from "react";
+import { memo, useRef, useState, useEffect, useLayoutEffect } from "react";
 import { Loader2, TerminalSquare } from "lucide-react";
 import { cn } from "@/lib/utils";
 import {
@@ -86,6 +86,62 @@ function computeRects(node: LayoutNode, rect: Rect, out: Record<string, Rect>) {
   });
 }
 
+// Plays a FLIP transform from `from` (viewport px) to the element's current
+// box. A transform leaves the layout alone, so the terminal fits its new size
+// once instead of resizing the PTY on every frame.
+function animateFrom(el: Element | null, from: Rect) {
+  if (!el) return;
+  const to = el.getBoundingClientRect();
+  if (!to.width || !to.height) return;
+  const sx = from.width / to.width;
+  const sy = from.height / to.height;
+  const dx = from.left - to.left;
+  const dy = from.top - to.top;
+  el.animate(
+    [
+      {
+        transform: `translate(${dx}px, ${dy}px) scale(${sx}, ${sy})`,
+        transformOrigin: "0 0",
+        zIndex: 20,
+      },
+      { transform: "none", transformOrigin: "0 0", zIndex: 20 },
+    ],
+    { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+  );
+}
+
+// Animates the active pane between its split box and the full area when the
+// session is maximized or restored.
+function useMaximizeAnimation(session: Session | undefined) {
+  const prev = useRef<{ id?: string; maximized?: boolean }>({});
+  useLayoutEffect(() => {
+    const p = prev.current;
+    prev.current = { id: session?.id, maximized: session?.maximized };
+    if (!session || p.id !== session.id || !!p.maximized === !!session.maximized) return;
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const layer = document.querySelector(`[data-session-layer="${CSS.escape(session.id)}"]`);
+    const group = session.groups.find((g) => g.id === session.activeGroupId);
+    if (!layer || !group) return;
+    const area = layer.getBoundingClientRect();
+    const r = session.maximized
+      ? layoutRects(session.layout)[group.id]
+      : FULL_RECT;
+    if (!r) return;
+    const box: Rect = {
+      left: area.left + (r.left / 100) * area.width,
+      top: area.top + (r.top / 100) * area.height,
+      width: (r.width / 100) * area.width,
+      height: (r.height / 100) * area.height,
+    };
+    animateFrom(layer.querySelector(`[data-pane-group="${CSS.escape(group.id)}"]`), box);
+    if (group.activeTerminalId)
+      animateFrom(
+        layer.querySelector(`[data-terminal-pane="${CSS.escape(group.activeTerminalId)}"]`),
+        { ...box, top: box.top + STRIP_H, height: box.height - STRIP_H },
+      );
+  }, [session]);
+}
+
 export function TerminalArea() {
   // Only the active session: a change in another one renders nothing here.
   const active = useSessions((s) => s.sessions.find((x) => x.id === s.activeSessionId));
@@ -93,6 +149,7 @@ export function TerminalArea() {
   const hydrated = useSessions((s) => s.hydrated);
   const hasActive = active !== undefined;
   const setActiveGroup = useSessions((s) => s.setActiveGroup);
+  useMaximizeAnimation(active);
   // Append-only order of mounted pane ids, so a tab reorder or cross-pane move
   // (which only changes a pane's position, not the set) never reshuffles the DOM
   // nodes and detaches an xterm canvas.

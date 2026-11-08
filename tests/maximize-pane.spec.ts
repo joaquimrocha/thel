@@ -8,22 +8,40 @@ test("maximizing a pane hides the other panes until restored", async ({ page }) 
   const panes = page.locator("[data-terminal-pane]");
   await expect(groups).toHaveCount(2);
 
+  // Record what the toggle animates.
+  await page.evaluate(() => {
+    const w = window as never as { __animated: string[] };
+    w.__animated = [];
+    const orig = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      const el = this as HTMLElement;
+      w.__animated.push(el.dataset.paneGroup ? "group" : el.dataset.terminalPane ? "pane" : "");
+      return orig.apply(this, args);
+    };
+  });
+  const animated = () =>
+    page.evaluate(() => (window as never as { __animated: string[] }).__animated.splice(0));
+
   // The shortcut maximizes the active (new) pane.
   await page.keyboard.press("Control+Shift+Enter");
   await expect(groups).toHaveCount(1);
   await expect(panes).toHaveCount(1);
   await expect(panes.first()).not.toHaveAttribute("data-terminal-pane", first);
-  const box = (await groups.first().boundingBox())!;
   const area = (await page.locator("[data-session-layer]").boundingBox())!;
-  expect(box.width).toBeCloseTo(area.width, 0);
+  await expect
+    .poll(async () => Math.round((await groups.first().boundingBox())!.width))
+    .toBe(Math.round(area.width));
+  expect(await animated()).toEqual(["group", "pane"]);
 
   // Cycling panes keeps the area maximized and shows the other pane.
   await page.keyboard.press("Control+Tab");
   await expect(panes).toHaveCount(1);
   await expect(panes.first()).toHaveAttribute("data-terminal-pane", first);
 
+  await animated();
   await page.getByRole("button", { name: "Restore pane" }).first().click();
   await expect(groups).toHaveCount(2);
+  expect(await animated()).toEqual(["group", "pane"]);
 
   // The + menu maximizes the pane it belongs to; a split restores.
   await page
