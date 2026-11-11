@@ -25,3 +25,8 @@ export function expandPath(p: string): string {
   }
   return p;
 }
+
+/** A file:// URL for an absolute POSIX path, with each segment percent-encoded. */
+export function fileUrl(path: string): string {
+  return "file://" + path.split("/").map(encodeURIComponent).join("/");
+}

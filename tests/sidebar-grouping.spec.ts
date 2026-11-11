@@ -457,6 +457,23 @@ test("a group's menu closes all its sessions after one confirmation", async ({ p
   await expect(rows(page)).toHaveText(/notes/);
 });
 
+test("a session's menu copies its path and opens its folder", async ({ page }) => {
+  await open(page);
+  const notes = rows(page).filter({ hasText: "notes" });
+  await notes.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy path" }).click();
+  await expect(page.getByText("Copied path")).toBeVisible();
+  const mock = () =>
+    page.evaluate(
+      () => (window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__,
+    );
+  expect((await mock()).clipboard).toBe("/home/u/notes");
+
+  await notes.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open folder" }).click();
+  await expect.poll(async () => (await mock()).lastOpenedUrl).toBe("file:///home/u/notes");
+});
+
 test("the sidebar menu toggles grouping and collapses the panel", async ({
   page,
 }) => {

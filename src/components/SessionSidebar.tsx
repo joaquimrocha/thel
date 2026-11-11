@@ -28,6 +28,10 @@ import {
 } from "@/lib/actions";
 import { useProfiles, type Profile } from "@/store/profiles";
 import { abbreviatePath } from "@/lib/paths";
+import { copyText } from "@/lib/clipboard";
+import { openUrl } from "@/lib/pty";
+import { fileUrl } from "@/lib/paths";
+import { toast } from "sonner";
 import { shortcutLabel, useKeybindings } from "@/store/keybindings";
 import {
   dropAnchor,
@@ -1088,6 +1092,28 @@ function SessionRow({
         openSessionUsage(session.id);
       },
     },
+    ...(session.cwd
+      ? [
+          {
+            label: "Copy path",
+            shortcut: undefined,
+            run: () =>
+              copyText(session.cwd!).then(
+                () => toast("Copied path"),
+                (e) => toast.error(`Could not copy the path: ${e}`),
+              ),
+          },
+          {
+            label: "Open folder",
+            shortcut: undefined,
+            leavesFocus: true,
+            run: () =>
+              openUrl(fileUrl(session.cwd!)).catch((e) =>
+                toast.error(`Could not open the folder: ${e}`),
+              ),
+          },
+        ]
+      : []),
     { label: "Close", shortcut: "close-session", run: onClose, destructive: true },
   ] as const;
   // Most items open something that takes focus itself; defer past the menu's
@@ -1107,7 +1133,7 @@ function SessionRow({
         }}
       >
         {it.label}
-        <ContextMenuShortcut>{shortcutLabel(it.shortcut)}</ContextMenuShortcut>
+        {it.shortcut && <ContextMenuShortcut>{shortcutLabel(it.shortcut)}</ContextMenuShortcut>}
       </Item>
     ));
   // Close stays last, below the move.
