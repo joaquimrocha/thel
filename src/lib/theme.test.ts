@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { TERMINAL_BG, TERMINAL_THEME } from "./theme";
+import { TERMINAL_BG, TERMINAL_THEME, terminalFontFamily } from "./theme";
 
 type RGB = [number, number, number];
 
@@ -37,5 +37,11 @@ describe("terminal selection colours", () => {
   it("keep selected text readable", () => {
     const fg = parse(TERMINAL_THEME.selectionForeground!);
     expect(contrast(fg, sel)).toBeGreaterThanOrEqual(4.5);
+  });
+});
+
+describe("terminalFontFamily", () => {
+  it("quotes each family of a list, ahead of the fallbacks", () => {
+    expect(terminalFontFamily(` Fira Code , "Iosevka",`)).toMatch(/^"Fira Code", "Iosevka", /);
   });
 });

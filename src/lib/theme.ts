@@ -52,10 +52,6 @@ const DEFAULT_FONT: TermFont = { fontFamily: FALLBACK_STACK, fontSize: 14 };
 
 let cached: TermFont = DEFAULT_FONT;
 
-export function getTerminalFont(): TermFont {
-  return cached;
-}
-
 // Zoom is a px offset from the resolved system font size, applied per terminal.
 export const ZOOM_FONT_MIN = 6;
 export const ZOOM_FONT_MAX = 40;
@@ -69,6 +65,21 @@ export function clampZoomOffset(offset: number): number {
 /** Effective terminal font size (px) for a given zoom offset. */
 export function zoomedFontSize(offset: number): number {
   return Math.max(ZOOM_FONT_MIN, Math.min(ZOOM_FONT_MAX, cached.fontSize + offset));
+}
+
+/**
+ * The CSS font stack for a user-chosen family, or a comma-separated list of
+ * them, or the system font's stack when `family` is blank. The fallbacks stay
+ * behind it for missing glyphs.
+ */
+export function terminalFontFamily(family: string): string {
+  const names = family
+    .split(",")
+    .map((n) => n.trim().replace(/["']/g, ""))
+    .filter(Boolean);
+  return names.length
+    ? `${names.map((n) => `"${n}"`).join(", ")}, ${FALLBACK_STACK}`
+    : cached.fontFamily;
 }
 
 /** Resolve (and cache) the system monospace font. Safe to call repeatedly. */

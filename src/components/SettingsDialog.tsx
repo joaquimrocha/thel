@@ -26,7 +26,7 @@ import { usePrefs, type SessionsOnClose } from "@/store/prefs";
 import { zoomedFontSize } from "@/lib/theme";
 import { isMac, runsDaemon } from "@/lib/platform";
 import { openUrl } from "@/lib/pty";
-import { cn } from "@/lib/utils";
+import { cn, inputClass } from "@/lib/utils";
 import { Logo } from "@/components/Logo";
 
 // What a closing window does to the terminals it was showing. The hint below the
@@ -69,6 +69,8 @@ export function SettingsDialog() {
   const setCopyOnSelect = usePrefs((s) => s.setCopyOnSelect);
   const confirmMultilinePaste = usePrefs((s) => s.confirmMultilinePaste);
   const setConfirmMultilinePaste = usePrefs((s) => s.setConfirmMultilinePaste);
+  const fontFamily = usePrefs((s) => s.fontFamily);
+  const setFontFamily = usePrefs((s) => s.setFontFamily);
   const terminalZoom = usePrefs((s) => s.terminalZoom);
   const setTerminalZoom = usePrefs((s) => s.setTerminalZoom);
   const customTitlebar = usePrefs((s) => s.customTitlebar);
@@ -180,6 +182,23 @@ export function SettingsDialog() {
                   onCheckedChange={setConfirmMultilinePaste}
                 />
                 Ask before pasting lines a program could run
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <span>Font</span>
+                <input
+                  // Re-mounts on a change from another window, so the field
+                  // shows it; edits apply on Enter or leaving the field.
+                  key={fontFamily}
+                  defaultValue={fontFamily}
+                  placeholder="System monospace font"
+                  spellCheck={false}
+                  onBlur={(e) => setFontFamily(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") setFontFamily(e.currentTarget.value);
+                  }}
+                  aria-label="Terminal font"
+                  className={cn(inputClass, "w-56")}
+                />
               </label>
               <div className="flex items-center gap-2 text-sm">
                 <span>Default zoom</span>

@@ -58,8 +58,8 @@ import {
 } from "@/components/ui/context-menu";
 import {
   TERMINAL_THEME,
-  getTerminalFont,
   loadTerminalFont,
+  terminalFontFamily,
   zoomedFontSize,
 } from "@/lib/theme";
 import { hasVisibleOutput, progressFromOsc9 } from "@/lib/ansi";
@@ -168,7 +168,6 @@ function createXterm(
   zoom: number,
   onLinkHover: (uri: string | null) => void,
 ): { term: Terminal; fit: FitAddon; search: SearchAddon } {
-  const font = getTerminalFont();
   // Open links in the system browser; the webview's default window.open (what
   // WebLinksAddon uses otherwise) does nothing under WebKitGTK.
   //
@@ -190,7 +189,7 @@ function createXterm(
   const hover = (_e: MouseEvent, uri: string) => onLinkHover(uri);
   const leave = () => onLinkHover(null);
   const term = new Terminal({
-    fontFamily: font.fontFamily,
+    fontFamily: terminalFontFamily(usePrefs.getState().fontFamily),
     fontSize: zoomedFontSize(zoom),
     cursorBlink: true,
     allowProposedApi: true,
@@ -822,17 +821,20 @@ export const TerminalPane = memo(function TerminalPane({
   }, []);
 
   // Apply the system font once it resolves, in case this terminal was created
-  // before the cache warmed (the very first open after launch).
+  // before the cache warmed (the very first open after launch), and the
+  // chosen family whenever it changes.
+  const fontFamily = usePrefs((s) => s.fontFamily);
   useEffect(() => {
     let cancelled = false;
-    loadTerminalFont().then((font) => {
+    loadTerminalFont().then(() => {
       const term = termRef.current;
       if (cancelled || !term) return;
+      const family = terminalFontFamily(fontFamily);
       const size = zoomedFontSize(zoomRef.current);
-      if (term.options.fontFamily === font.fontFamily && term.options.fontSize === size) {
+      if (term.options.fontFamily === family && term.options.fontSize === size) {
         return;
       }
-      term.options.fontFamily = font.fontFamily;
+      term.options.fontFamily = family;
       term.options.fontSize = size;
       fitRef.current?.fit();
       sendSize(term);
@@ -841,7 +843,7 @@ export const TerminalPane = memo(function TerminalPane({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [fontFamily]);
 
   // Re-apply the font size when the zoom changes (Ctrl+± / Ctrl+0, or a change
   // to the default zoom for terminals following it).

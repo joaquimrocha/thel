@@ -22,6 +22,7 @@ const NOTIFY_FINISHED_KEY = "thel.notifyCommandFinished";
 const GROUP_BY_REPO_KEY = "thel.groupSessionsByRepo";
 const MARK_IDLE_KEY = "thel.markIdle";
 const SESSION_CLI_KEY = "thel.sessionCli";
+const FONT_FAMILY_KEY = "thel.fontFamily";
 
 // Prefs live in localStorage shared by every app window, but each window caches
 // them in its own store. We broadcast each change so the others update live
@@ -93,6 +94,10 @@ function readSessionsOnClose(): SessionsOnClose {
 }
 
 interface PrefsState {
+  // The terminal font family; empty means the system monospace font.
+  fontFamily: string;
+  setFontFamily: (value: string) => void;
+
   // Show an in-app toast when copying from a terminal.
   copyToasts: boolean;
   setCopyToasts: (value: boolean) => void;
@@ -146,6 +151,13 @@ interface PrefsState {
 }
 
 export const usePrefs = create<PrefsState>((set) => ({
+  fontFamily:
+    (typeof localStorage === "undefined" ? null : localStorage.getItem(FONT_FAMILY_KEY)) ?? "",
+  setFontFamily: (value) => {
+    const fontFamily = value.trim();
+    persistStr(FONT_FAMILY_KEY, fontFamily);
+    set({ fontFamily });
+  },
   copyToasts: readBool(COPY_TOASTS_KEY, true),
   setCopyToasts: (copyToasts) => {
     persistBool(COPY_TOASTS_KEY, copyToasts);
@@ -247,6 +259,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
     usePrefs.getState().setGroupSessionsByRepo(Boolean(v)),
   [MARK_IDLE_KEY]: (v) => usePrefs.getState().setMarkIdle(Boolean(v)),
   [SESSION_CLI_KEY]: (v) => usePrefs.getState().setSessionCli(Boolean(v)),
+  [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
 };
 
 /** Mirror preference changes made in other app windows. No-op outside Tauri. */
