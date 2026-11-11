@@ -260,6 +260,7 @@ export function TerminalArea() {
   const hydrated = useSessions((s) => s.hydrated);
   const hasActive = active !== undefined;
   const schemeBg = terminalScheme(usePrefs((s) => s.terminalScheme)).background;
+  const dimInactive = usePrefs((s) => s.dimInactivePanes);
   const setActiveGroup = useSessions((s) => s.setActiveGroup);
   useMaximizeAnimation(active);
   // Append-only order of mounted pane ids, so a tab reorder or cross-pane move
@@ -362,27 +363,32 @@ export function TerminalArea() {
                   d={d}
                 />
               ))}
-            {ordered.map(({ terminal, group, rect: r, visible, focused }) => (
-              <div
-                key={terminal.id}
-                data-terminal-pane={terminal.id}
-                // Clicking a pane focuses its group (the chrome underneath can't
-                // receive the click since the pane overlays it).
-                onMouseDown={() => {
-                  if (sessionActive && group.id !== session.activeGroupId)
-                    setActiveGroup(session.id, group.id);
-                }}
-                className="absolute p-2"
-                style={{
-                  left: `${r.left}%`,
-                  top: `calc(${r.top}% + ${STRIP_H}px)`,
-                  width: `${r.width}%`,
-                  height: `calc(${r.height}% - ${STRIP_H}px)`,
-                }}
-              >
-                <TerminalPane terminal={terminal} visible={visible} focused={focused} />
-              </div>
-            ))}
+            {ordered.map(({ terminal, group, rect: r, visible, focused }) => {
+              const dimmed = dimInactive && visible && !focused && !session.maximized;
+              return (
+                <div
+                  key={terminal.id}
+                  data-terminal-pane={terminal.id}
+                  data-dimmed={dimmed || undefined}
+                  // Clicking a pane focuses its group (the chrome underneath can't
+                  // receive the click since the pane overlays it).
+                  onMouseDown={() => {
+                    if (sessionActive && group.id !== session.activeGroupId)
+                      setActiveGroup(session.id, group.id);
+                  }}
+                  // Fades toward the scheme background drawn underneath.
+                  className={cn("absolute p-2 transition-opacity", dimmed && "opacity-70")}
+                  style={{
+                    left: `${r.left}%`,
+                    top: `calc(${r.top}% + ${STRIP_H}px)`,
+                    width: `${r.width}%`,
+                    height: `calc(${r.height}% - ${STRIP_H}px)`,
+                  }}
+                >
+                  <TerminalPane terminal={terminal} visible={visible} focused={focused} />
+                </div>
+              );
+            })}
           </div>
         );
       })}

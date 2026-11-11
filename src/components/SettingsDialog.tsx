@@ -92,6 +92,8 @@ export function SettingsDialog() {
   const setTerminalScheme = usePrefs((s) => s.setTerminalScheme);
   const fontFamily = usePrefs((s) => s.fontFamily);
   const setFontFamily = usePrefs((s) => s.setFontFamily);
+  const dimInactivePanes = usePrefs((s) => s.dimInactivePanes);
+  const setDimInactivePanes = usePrefs((s) => s.setDimInactivePanes);
   const terminalZoom = usePrefs((s) => s.terminalZoom);
   const setTerminalZoom = usePrefs((s) => s.setTerminalZoom);
   const customTitlebar = usePrefs((s) => s.customTitlebar);
@@ -248,6 +250,10 @@ export function SettingsDialog() {
                   aria-label="Terminal font"
                   className={cn(inputClass, "w-56")}
                 />
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <Switch checked={dimInactivePanes} onCheckedChange={setDimInactivePanes} />
+                Dim split panes without focus
               </label>
               <div className="flex items-center gap-2 text-sm">
                 <span>Default zoom</span>

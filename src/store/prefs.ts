@@ -27,6 +27,7 @@ const NOTIFY_FINISHED_KEY = "thel.notifyCommandFinished";
 const GROUP_BY_REPO_KEY = "thel.groupSessionsByRepo";
 const MARK_IDLE_KEY = "thel.markIdle";
 const SESSION_CLI_KEY = "thel.sessionCli";
+const DIM_PANES_KEY = "thel.dimInactivePanes";
 const FONT_FAMILY_KEY = "thel.fontFamily";
 const SCHEME_KEY = "thel.terminalScheme";
 
@@ -106,6 +107,9 @@ function readSessionsOnClose(): SessionsOnClose {
 }
 
 interface PrefsState {
+  // Fade the split panes that do not have focus.
+  dimInactivePanes: boolean;
+  setDimInactivePanes: (value: boolean) => void;
   // The terminal font family; empty means the system monospace font.
   fontFamily: string;
   setFontFamily: (value: string) => void;
@@ -165,6 +169,11 @@ interface PrefsState {
 }
 
 export const usePrefs = create<PrefsState>((set) => ({
+  dimInactivePanes: readBool(DIM_PANES_KEY, true),
+  setDimInactivePanes: (dimInactivePanes) => {
+    persistBool(DIM_PANES_KEY, dimInactivePanes);
+    set({ dimInactivePanes });
+  },
   fontFamily:
     (typeof localStorage === "undefined" ? null : localStorage.getItem(FONT_FAMILY_KEY)) ?? "",
   terminalScheme: toScheme(
@@ -280,6 +289,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
     usePrefs.getState().setGroupSessionsByRepo(Boolean(v)),
   [MARK_IDLE_KEY]: (v) => usePrefs.getState().setMarkIdle(Boolean(v)),
   [SESSION_CLI_KEY]: (v) => usePrefs.getState().setSessionCli(Boolean(v)),
+  [DIM_PANES_KEY]: (v) => usePrefs.getState().setDimInactivePanes(Boolean(v)),
   [SCHEME_KEY]: (v) => usePrefs.getState().setTerminalScheme(toScheme(v)),
   [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
 };

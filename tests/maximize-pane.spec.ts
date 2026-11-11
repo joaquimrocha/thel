@@ -151,6 +151,35 @@ test("dragging a split's divider resizes its panes, keeps the sizes, and double-
   await expect.poll(async () => Math.abs((await widths())[0] - even)).toBeLessThan(3);
 });
 
+test("split panes without focus are dimmed unless turned off", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const panes = page.locator("[data-terminal-pane]");
+  const dimmed = page.locator("[data-terminal-pane][data-dimmed]");
+  await expect(dimmed).toHaveCount(0);
+
+  await page
+    .getByRole("button", { name: "New terminal in this pane" })
+    .first()
+    .hover({ force: true });
+  await page.getByRole("button", { name: "Split right" }).click();
+  await expect(panes).toHaveCount(2);
+  await expect(dimmed).toHaveCount(1);
+  await expect(dimmed.locator(":focus")).toHaveCount(0);
+
+  // A maximized pane is alone on screen, so nothing is dimmed.
+  await page.keyboard.press("Control+Shift+Enter");
+  await expect(panes).toHaveCount(1);
+  await expect(dimmed).toHaveCount(0);
+  await page.keyboard.press("Control+Shift+Enter");
+  await expect(dimmed).toHaveCount(1);
+
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.getByText("Dim split panes without focus").click();
+  await expect(dimmed).toHaveCount(0);
+});
+
 // A pane that closed under a drag took the divider with it, and with it the
 // pointer-up that ends the drag, so terminals stopped taking new sizes.
 test("terminals still resize after a pane closes during a divider drag", async ({ page }) => {
