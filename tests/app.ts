@@ -26,6 +26,10 @@ export async function createSession(page: Page): Promise<string> {
   await create.click();
   const pane = page.locator("[data-terminal-pane]").first();
   await expect(pane.locator(".xterm")).toBeVisible();
+  // The dialog's overlay stays over the page while it fades out, after the
+  // dialog itself is gone, and takes clicks and hovers meant for what is under it.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator(".bg-black\\/50")).toHaveCount(0);
   return (await pane.getAttribute("data-terminal-pane")) ?? "";
 }
 
