@@ -24,6 +24,8 @@ import {
 } from "@/lib/ansi";
 import { createClipboardSink } from "@/lib/clipboard";
 import { TerminalPane } from "./TerminalPane";
+import { usePrefs } from "@/store/prefs";
+import { terminalScheme } from "@/lib/theme";
 import { TerminalTabs } from "./TerminalTabs";
 
 interface Rect {
@@ -257,6 +259,7 @@ export function TerminalArea() {
   const activeSessionId = active?.id;
   const hydrated = useSessions((s) => s.hydrated);
   const hasActive = active !== undefined;
+  const schemeBg = terminalScheme(usePrefs((s) => s.terminalScheme)).background;
   const setActiveGroup = useSessions((s) => s.setActiveGroup);
   useMaximizeAnimation(active);
   // Append-only order of mounted pane ids, so a tab reorder or cross-pane move
@@ -298,7 +301,7 @@ export function TerminalArea() {
   ];
 
   return (
-    <div className="relative h-full w-full bg-[#1e1e1e]">
+    <div className="relative h-full w-full" style={{ background: schemeBg }}>
       {/* Only the active session is mounted; switching away detaches its panes
           and switching back reattaches them by id, screen included. Panes render
           in one flat list per layer, positioned by the layout's computed rects,

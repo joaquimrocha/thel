@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { TERMINAL_BG, TERMINAL_THEME, terminalFontFamily } from "./theme";
+import {
+  DEFAULT_SCHEME,
+  TERMINAL_SCHEMES,
+  terminalFontFamily,
+  terminalScheme,
+} from "./theme";
 
 type RGB = [number, number, number];
 
@@ -25,23 +30,34 @@ function contrast(a: RGB, b: RGB): number {
   return (hi + 0.05) / (lo + 0.05);
 }
 
-describe("terminal selection colours", () => {
-  const bg = parse(TERMINAL_BG);
-  const sel = parse(TERMINAL_THEME.selectionBackground!, bg);
+describe.each(Object.entries(TERMINAL_SCHEMES))("%s", (_id, { theme }) => {
+  const bg = parse(theme.background!);
+  const sel = parse(theme.selectionBackground!, bg);
 
-  it("make the selection, and copy mode's one-cell cursor, stand out from the background", () => {
+  it("keeps plain text readable", () => {
+    expect(contrast(parse(theme.foreground!), bg)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("makes the selection, and copy mode's one-cell cursor, stand out from the background", () => {
     // WCAG 1.4.11 asks 3:1 for UI components.
     expect(contrast(sel, bg)).toBeGreaterThanOrEqual(3);
   });
 
-  it("keep selected text readable", () => {
-    const fg = parse(TERMINAL_THEME.selectionForeground!);
-    expect(contrast(fg, sel)).toBeGreaterThanOrEqual(4.5);
+  it("keeps selected text readable", () => {
+    expect(contrast(parse(theme.selectionForeground!), sel)).toBeGreaterThanOrEqual(4.5);
   });
 });
 
 describe("terminalFontFamily", () => {
   it("quotes each family of a list, ahead of the fallbacks", () => {
     expect(terminalFontFamily(` Fira Code , "Iosevka",`)).toMatch(/^"Fira Code", "Iosevka", /);
+  });
+});
+
+describe("terminalScheme with an id that is not a scheme", () => {
+  it("falls back to the default, even for an Object property name", () => {
+    for (const id of ["nope", "constructor", "toString"]) {
+      expect(terminalScheme(id)).toBe(TERMINAL_SCHEMES[DEFAULT_SCHEME].theme);
+    }
   });
 });

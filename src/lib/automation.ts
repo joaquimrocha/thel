@@ -34,6 +34,7 @@ if (terminals) {
           id,
           {
             font: t.options.fontFamily,
+            background: t.options.theme?.background,
           },
         ]),
       ),

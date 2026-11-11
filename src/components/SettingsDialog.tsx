@@ -10,7 +10,15 @@ import {
   Info,
   Bell,
   Sparkles,
+  Check,
+  ChevronDown,
 } from "lucide-react";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuCheckboxItem,
+} from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -23,7 +31,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { useUI } from "@/store/ui";
 import { useTheme } from "@/store/theme";
 import { usePrefs, type SessionsOnClose } from "@/store/prefs";
-import { zoomedFontSize } from "@/lib/theme";
+import { zoomedFontSize, TERMINAL_SCHEMES, type TerminalSchemeId } from "@/lib/theme";
 import { isMac, runsDaemon } from "@/lib/platform";
 import { openUrl } from "@/lib/pty";
 import { cn, inputClass } from "@/lib/utils";
@@ -54,6 +62,17 @@ const SESSIONS_ON_CLOSE: {
 ];
 import { ProfilesSettings } from "@/components/ProfilesSettings";
 
+// A terminal color scheme's background, as a small square.
+function Swatch({ id }: { id: TerminalSchemeId }) {
+  return (
+    <span
+      aria-hidden
+      className="size-3 shrink-0 rounded-sm border border-border"
+      style={{ background: TERMINAL_SCHEMES[id].theme.background }}
+    />
+  );
+}
+
 export function SettingsDialog() {
   const open = useUI((s) => s.settingsOpen);
   const settingsTab = useUI((s) => s.settingsTab);
@@ -69,6 +88,8 @@ export function SettingsDialog() {
   const setCopyOnSelect = usePrefs((s) => s.setCopyOnSelect);
   const confirmMultilinePaste = usePrefs((s) => s.confirmMultilinePaste);
   const setConfirmMultilinePaste = usePrefs((s) => s.setConfirmMultilinePaste);
+  const terminalScheme = usePrefs((s) => s.terminalScheme);
+  const setTerminalScheme = usePrefs((s) => s.setTerminalScheme);
   const fontFamily = usePrefs((s) => s.fontFamily);
   const setFontFamily = usePrefs((s) => s.setFontFamily);
   const terminalZoom = usePrefs((s) => s.terminalZoom);
@@ -183,6 +204,34 @@ export function SettingsDialog() {
                 />
                 Ask before pasting lines a program could run
               </label>
+              <div className="flex items-center gap-2 text-sm">
+                <span>Colors</span>
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="outline" size="sm" aria-label={`Terminal colors: ${TERMINAL_SCHEMES[terminalScheme].name}`}
+                      className="w-56 justify-start text-sm font-normal">
+                      <Swatch id={terminalScheme} />
+                      {TERMINAL_SCHEMES[terminalScheme].name}
+                      <ChevronDown className="ml-auto size-4 opacity-60" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="w-56">
+                    {(Object.keys(TERMINAL_SCHEMES) as TerminalSchemeId[]).map((id) => (
+                      <DropdownMenuCheckboxItem
+                        key={id}
+                        checked={terminalScheme === id}
+                        onSelect={() => setTerminalScheme(id)}
+                      >
+                        <Swatch id={id} />
+                        {TERMINAL_SCHEMES[id].name}
+                        <Check
+                          className={cn("ml-auto size-4", terminalScheme !== id && "opacity-0")}
+                        />
+                      </DropdownMenuCheckboxItem>
+                    ))}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
               <label className="flex items-center gap-2 text-sm">
                 <span>Font</span>
                 <input

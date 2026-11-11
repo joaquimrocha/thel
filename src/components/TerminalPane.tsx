@@ -58,7 +58,7 @@ import {
   ContextMenuShortcut,
 } from "@/components/ui/context-menu";
 import {
-  TERMINAL_THEME,
+  terminalScheme,
   loadTerminalFont,
   terminalFontFamily,
   zoomedFontSize,
@@ -197,7 +197,7 @@ function createXterm(
     // Matches a common default history limit. Kept modest to bound per-terminal
     // memory (each line costs cells + WebGL textures); make configurable later.
     scrollback: 2000,
-    theme: TERMINAL_THEME,
+    theme: terminalScheme(usePrefs.getState().terminalScheme),
     // OSC 8 hyperlinks, which is what `ls --hyperlink` emits. xterm parses them
     // either way but drops them on the floor without a handler, and skips every
     // non-http scheme unless asked not to, which is exactly the file:// URLs a
@@ -848,6 +848,12 @@ export const TerminalPane = memo(function TerminalPane({
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fontFamily]);
+
+  const schemeId = usePrefs((s) => s.terminalScheme);
+  useEffect(() => {
+    const term = termRef.current;
+    if (term) term.options.theme = terminalScheme(schemeId);
+  }, [schemeId]);
 
   // Re-apply the font size when the zoom changes (Ctrl+± / Ctrl+0, or a change
   // to the default zoom for terminals following it).

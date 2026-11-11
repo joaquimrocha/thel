@@ -1,6 +1,11 @@
 import { create } from "zustand";
 import { emit, listen } from "@tauri-apps/api/event";
-import { clampZoomOffset } from "@/lib/theme";
+import {
+  clampZoomOffset,
+  DEFAULT_SCHEME,
+  TERMINAL_SCHEMES,
+  type TerminalSchemeId,
+} from "@/lib/theme";
 import { isMac, runsDaemon } from "@/lib/platform";
 
 // Small persisted UI preferences (localStorage, like the theme).
@@ -23,6 +28,13 @@ const GROUP_BY_REPO_KEY = "thel.groupSessionsByRepo";
 const MARK_IDLE_KEY = "thel.markIdle";
 const SESSION_CLI_KEY = "thel.sessionCli";
 const FONT_FAMILY_KEY = "thel.fontFamily";
+const SCHEME_KEY = "thel.terminalScheme";
+
+function toScheme(v: unknown): TerminalSchemeId {
+  return typeof v === "string" && Object.prototype.hasOwnProperty.call(TERMINAL_SCHEMES, v)
+    ? (v as TerminalSchemeId)
+    : DEFAULT_SCHEME;
+}
 
 // Prefs live in localStorage shared by every app window, but each window caches
 // them in its own store. We broadcast each change so the others update live
@@ -97,6 +109,8 @@ interface PrefsState {
   // The terminal font family; empty means the system monospace font.
   fontFamily: string;
   setFontFamily: (value: string) => void;
+  terminalScheme: TerminalSchemeId;
+  setTerminalScheme: (value: TerminalSchemeId) => void;
 
   // Show an in-app toast when copying from a terminal.
   copyToasts: boolean;
@@ -153,6 +167,13 @@ interface PrefsState {
 export const usePrefs = create<PrefsState>((set) => ({
   fontFamily:
     (typeof localStorage === "undefined" ? null : localStorage.getItem(FONT_FAMILY_KEY)) ?? "",
+  terminalScheme: toScheme(
+    typeof localStorage === "undefined" ? null : localStorage.getItem(SCHEME_KEY),
+  ),
+  setTerminalScheme: (terminalScheme) => {
+    persistStr(SCHEME_KEY, terminalScheme);
+    set({ terminalScheme });
+  },
   setFontFamily: (value) => {
     const fontFamily = value.trim();
     persistStr(FONT_FAMILY_KEY, fontFamily);
@@ -259,6 +280,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
     usePrefs.getState().setGroupSessionsByRepo(Boolean(v)),
   [MARK_IDLE_KEY]: (v) => usePrefs.getState().setMarkIdle(Boolean(v)),
   [SESSION_CLI_KEY]: (v) => usePrefs.getState().setSessionCli(Boolean(v)),
+  [SCHEME_KEY]: (v) => usePrefs.getState().setTerminalScheme(toScheme(v)),
   [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
 };
 
