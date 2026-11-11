@@ -97,6 +97,63 @@ test("find can match case and use a regular expression", async ({ page }) => {
   await expect(findInput(page)).toHaveClass(miss);
 });
 
+test("find counts the matches and highlights each one", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const id = await activeTerminalId(page);
+  await emitTerminal(page, id, "pin one, pin two, pin three\r\n");
+  await page.locator(".xterm").first().click();
+  await page.keyboard.press("Control+Shift+F");
+  const bar = findInput(page).locator("..");
+
+  await findInput(page).fill("pin");
+  await expect(bar.getByText(/^\d\/3$/)).toBeVisible();
+  // Three highlights, plus the current match's own outline on top of one.
+  await expect(page.locator(".xterm-find-result-decoration")).toHaveCount(4);
+  const first = await bar.getByText(/^\d\/3$/).textContent();
+  await findInput(page).press("Enter");
+  await expect(bar.getByText(/^\d\/3$/)).not.toHaveText(first!);
+
+  await findInput(page).fill("pinned");
+  await expect(bar.getByText("0/0")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".xterm-find-result-decoration")).toHaveCount(0);
+});
+
+// The search addon kept the last query's highlights and count when only
+// the options changed.
+test("toggling a find option recounts the matches", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const id = await activeTerminalId(page);
+  await emitTerminal(page, id, "pin one, pan two, PIN three\r\n");
+  await page.locator(".xterm").first().click();
+  await page.keyboard.press("Control+Shift+F");
+  const bar = findInput(page).locator("..");
+
+  await findInput(page).fill("p.n");
+  await expect(bar.getByText("0/0")).toBeVisible();
+  await findInput(page).press("Alt+KeyR");
+  await expect(bar.getByText(/^\d\/3$/)).toBeVisible();
+  await expect(page.locator(".xterm-find-result-decoration")).toHaveCount(4);
+  await findInput(page).press("Alt+KeyC");
+  await expect(bar.getByText(/^\d\/2$/)).toBeVisible();
+  await expect(page.locator(".xterm-find-result-decoration")).toHaveCount(3);
+});
+
+test("find says 1000+ past the matches it counts", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const id = await activeTerminalId(page);
+  await emitTerminal(page, id, "pin\r\n".repeat(1100));
+  await page.locator(".xterm").first().click();
+  await page.keyboard.press("Control+Shift+F");
+  const bar = findInput(page).locator("..");
+
+  await findInput(page).fill("pin");
+  await expect(bar.getByText(/^(\d+\/)?1000\+$/)).toBeVisible();
+});
+
 test("a tab can be muted and unmuted from its own bell button", async ({
   page,
 }) => {

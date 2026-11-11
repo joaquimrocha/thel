@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_SCHEME,
+  findDecorations,
   TERMINAL_SCHEMES,
   terminalFontFamily,
   terminalScheme,
@@ -50,6 +51,13 @@ describe.each(Object.entries(TERMINAL_SCHEMES))("%s", (_id, { theme }) => {
   it("keeps selected text readable in a pane without focus", () => {
     const inactive = parse(theme.selectionInactiveBackground!, bg);
     expect(contrast(parse(theme.selectionForeground!), inactive)).toBeGreaterThanOrEqual(4.5);
+  });
+
+  it("keeps text readable on a find match, and its border visible", () => {
+    const d = findDecorations(theme);
+    expect(d.matchBackground).toMatch(/^#[0-9a-f]{6}$/);
+    expect(contrast(parse(theme.foreground!), parse(d.matchBackground))).toBeGreaterThanOrEqual(4.5);
+    expect(contrast(parse(d.matchBorder), bg)).toBeGreaterThanOrEqual(3);
   });
 });
 

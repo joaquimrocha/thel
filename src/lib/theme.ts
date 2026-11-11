@@ -144,6 +144,58 @@ export function terminalScheme(id: string): ITheme {
   return TERMINAL_SCHEMES[known].theme;
 }
 
+/** `a` laid over `b` at `amount` (0 to 1). Both and the result are "#rrggbb". */
+function mix(a: string, b: string, amount: number): string {
+  const ch = (hex: string, i: number) => parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
+  return (
+    "#" +
+    [0, 1, 2]
+      .map((i) => Math.round(ch(a, i) * amount + ch(b, i) * (1 - amount)))
+      .map((v) => v.toString(16).padStart(2, "0"))
+      .join("")
+  );
+}
+
+function luminance(hex: string): number {
+  const [r, g, b] = [0, 1, 2].map((i) => {
+    const v = parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16) / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** WCAG 2 contrast ratio of two "#rrggbb" colors. */
+function contrast(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+/** Find's match highlights in `theme`'s own colors: every match a yellow
+ * box, the current one the selection's color. The search addon only takes
+ * opaque "#rrggbb" colors. */
+export function findDecorations(theme: ITheme) {
+  const bg = theme.background ?? "#000000";
+  const fg = theme.foreground ?? "#ffffff";
+  const yellow = theme.yellow ?? "#f5c211";
+  const active = theme.selectionBackground ?? "#1c71d8";
+  // The strongest yellow tint that keeps the scheme's text at 4.5:1. Low
+  // contrast schemes like Solarized get none, and only the border.
+  const tint = [0.3, 0.25, 0.2, 0.15, 0.1]
+    .map((a) => mix(yellow, bg, a))
+    .find((c) => contrast(fg, c) >= 4.5);
+  // Yellow, pulled toward the text color until it shows at 3:1.
+  const border =
+    [1, 0.75, 0.5].map((a) => mix(yellow, fg, a)).find((c) => contrast(c, bg) >= 3) ?? fg;
+  return {
+    matchBackground: tint ?? bg,
+    matchBorder: border,
+    matchOverviewRuler: border,
+    activeMatchBackground: active,
+    activeMatchBorder: fg,
+    activeMatchColorOverviewRuler: active,
+  };
+}
+
 export interface TermFont {
   fontFamily: string;
   fontSize: number;

@@ -61,6 +61,7 @@ import {
 } from "@/components/ui/context-menu";
 import {
   contrastRatio,
+  findDecorations,
   terminalScheme,
   loadTerminalFont,
   terminalFontFamily,
@@ -80,6 +81,16 @@ type CopyMode = "raw" | "dedent" | "paragraph";
 // click opens it, which is exactly what it no longer does.
 const OPEN_LINK_HINT = isMac ? "⌘-click to open" : "Ctrl+click to open";
 const FIND_ALT = isMac ? "⌥" : "Alt+";
+// Matches the search addon highlights and counts. It stops counting there,
+// so the bar shows "1000+".
+const FIND_LIMIT = 1000;
+
+/** The find bar's "3/12", or "3/1000+" past the count limit. */
+function findCounter(index: number, count: number): string {
+  if (count === 0) return "0/0";
+  const total = count >= FIND_LIMIT ? `${FIND_LIMIT}+` : String(count);
+  return index < 0 ? total : `${index + 1}/${total}`;
+}
 
 const COPY_TOAST: Record<CopyMode, string> = {
   raw: "Copied",
@@ -213,7 +224,7 @@ function createXterm(
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
-  const search = new SearchAddon();
+  const search = new SearchAddon({ highlightLimit: FIND_LIMIT });
   term.loadAddon(search);
   term.loadAddon(new WebLinksAddon(openLink, { hover, leave }));
   // Use Unicode 11 width tables so emoji and other wide glyphs occupy two cells;
@@ -275,6 +286,9 @@ export const TerminalPane = memo(function TerminalPane({
   // Whether the current query matched. Local, since it describes this
   // terminal instance's scrollback, which a remount rebuilds anyway.
   const [noMatch, setNoMatch] = useState(false);
+  // Where the current match is among all of them, for "3/12" in the bar.
+  // index is -1 when the current match is past the addon's count limit.
+  const [results, setResults] = useState<{ index: number; count: number } | null>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
   // Drives the enabled state of the right-click Copy items.
   const [hasSelection, setHasSelection] = useState(false);
@@ -358,6 +372,9 @@ export const TerminalPane = memo(function TerminalPane({
     fitRef.current = fit;
     sentSize.current = "";
     searchRef.current = search;
+    const resultsDisp = search.onDidChangeResults(({ resultIndex, resultCount }) =>
+      setResults({ index: resultIndex, count: resultCount }),
+    );
     registerTerminal(tab.id, term);
 
     // Clipboard, handled here (not the global shortcut handler) because it needs
@@ -803,6 +820,7 @@ export const TerminalPane = memo(function TerminalPane({
       activity.dispose();
       ro.disconnect();
       offSplitDrag();
+      resultsDisp.dispose();
       onDataDisp.dispose();
       onBellDisp.dispose();
       osc9Disp.dispose();
@@ -941,26 +959,38 @@ export const TerminalPane = memo(function TerminalPane({
     const search = searchRef.current;
     if (!search || !q) {
       setNoMatch(false);
+      setResults(null);
+      search?.clearDecorations();
       return;
     }
-    const opts = { incremental, caseSensitive: f.findCase, regex: f.findRegex };
+    const opts = {
+      incremental,
+      caseSensitive: f.findCase,
+      regex: f.findRegex,
+      decorations: findDecorations(termRef.current?.options.theme ?? {}),
+    };
     try {
       setNoMatch(!(dir === "next" ? search.findNext(q, opts) : search.findPrevious(q, opts)));
     } catch {
       // A regex still being typed, like "foo(", does not compile yet.
       setNoMatch(true);
+      setResults(null);
     }
   };
 
   const toggleFlag = (key: keyof FindFlags) => {
     const next = { ...flags, [key]: !flags[key] };
     setFindFlags(tab.id, next);
+    // The addon redraws the highlights only for a new query, not new options.
+    searchRef.current?.clearDecorations();
     find("next", query, true, next);
   };
 
   const closeFind = (keepSelection = false) => {
     setFindOpen(tab.id, false);
     setNoMatch(false);
+    setResults(null);
+    searchRef.current?.clearDecorations();
     if (!keepSelection) termRef.current?.clearSelection();
     termRef.current?.focus();
   };
@@ -1042,6 +1072,11 @@ export const TerminalPane = memo(function TerminalPane({
                   noMatch && "text-destructive",
                 )}
               />
+              {results && query && (
+                <span className="text-xs tabular-nums text-muted-foreground" aria-live="polite">
+                  {findCounter(results.index, results.count)}
+                </span>
+              )}
               {(
                 [
                   ["findCase", "Match case", "C", CaseSensitive],
