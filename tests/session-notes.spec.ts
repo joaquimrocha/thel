@@ -9,6 +9,20 @@ async function openNotes(page: Page, row: ReturnType<typeof rows>) {
   await page.getByRole("menuitem", { name: "Notes" }).click();
 }
 
+// Typing saves after a debounce and "Save" only leaves the editor, so a
+// reload right after it can beat the write. Wait for it to reach the mock disk.
+async function noteOnDisk(page: Page, text: string) {
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        Object.keys(localStorage)
+          .filter((k) => k.startsWith("__note__"))
+          .map((k) => localStorage.getItem(k)),
+      ),
+    )
+    .toContain(text);
+}
+
 test("a saved note marks the row, and the mark opens the panel", async ({ page }) => {
   await gotoApp(page);
   await createSession(page);
@@ -26,6 +40,7 @@ test("a saved note marks the row, and the mark opens the panel", async ({ page }
   await mark.click();
   await expect(panel.getByText("remember this")).toBeVisible();
 
+  await noteOnDisk(page, "remember this");
   await page.reload();
   await expect(rows(page).first().getByTestId("notes-indicator")).toBeVisible();
 });
@@ -117,6 +132,7 @@ test("notes survive closing and reopening the panel", async ({ page }) => {
   await expect(panel.getByRole("textbox")).toBeFocused();
 
   // Nothing is kept in memory across a restart: this comes back off disk.
+  await noteOnDisk(page, "remember this");
   await page.reload();
   await openNotes(page, rows(page).first());
   await expect(panel.getByText("remember this")).toBeVisible();
