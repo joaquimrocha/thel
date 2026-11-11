@@ -111,3 +111,45 @@ test("the preference pins new terminals to the session's folder", async ({
 
   await expect.poll(() => newestSpawnCwd(page)).toBe("/home/test");
 });
+
+test("a closed terminal reopens in the folder it had got to", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const tabs = page.getByTestId("terminal-tab");
+  await page.keyboard.press("Control+Shift+T");
+  await expect(tabs).toHaveCount(2);
+  await shellMovesTo(page, "/home/test/deep/down");
+
+  await page.keyboard.press("Control+Shift+W");
+  await expect(tabs).toHaveCount(1);
+  await page.keyboard.press("Control+Shift+Alt+T");
+  await expect(tabs).toHaveCount(2);
+  expect(await newestSpawnCwd(page)).toBe("/home/test/deep/down");
+
+  // Only what was closed comes back.
+  await page.keyboard.press("Control+Shift+Alt+T");
+  await expect(tabs).toHaveCount(2);
+});
+
+// Each close remembered the terminal while the first waited on its folder,
+// so it came back twice.
+test("a terminal closed twice in a row reopens once", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const tabs = page.getByTestId("terminal-tab");
+  await page.keyboard.press("Control+Shift+T");
+  await expect(tabs).toHaveCount(2);
+  await page.evaluate(() => {
+    (window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__.cwdDelayMs = 300;
+  });
+
+  const close = page.getByRole("button", { name: "Close terminal" }).last();
+  await close.click({ force: true });
+  await close.click({ force: true });
+  await expect(tabs).toHaveCount(1);
+  await page.keyboard.press("Control+Shift+Alt+T");
+  await expect(tabs).toHaveCount(2);
+  await page.keyboard.press("Control+Shift+Alt+T");
+  await page.waitForTimeout(300);
+  await expect(tabs).toHaveCount(2);
+});

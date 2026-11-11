@@ -6,6 +6,7 @@ import {
   closeAllTerminals,
   swapActivePane,
   evenActiveSplits,
+  reopenClosedTerminal,
   cycleTerminal,
   cycleSession,
   cyclePane,
@@ -129,6 +130,16 @@ export const SHORTCUTS: Shortcut[] = [
     ),
     run: () => closeActiveTerminal(),
     repeatThrottleMs: 500,
+  },
+  {
+    id: "reopen-terminal",
+    description: "Reopen closed terminal",
+    // A browser's reopen-tab key; Ctrl+Shift+T is already New terminal.
+    defaultCombo: def(
+      { code: "KeyT", meta: true, shift: true },
+      { code: "KeyT", ctrl: true, shift: true, alt: true },
+    ),
+    run: () => reopenClosedTerminal(),
   },
   {
     id: "close-all-terminals",

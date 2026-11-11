@@ -291,13 +291,13 @@ function install(config: MockConfig) {
         return null;
       // Where a terminal's shell is, per terminal id, as the OS would report it.
       // A test sets these through __MOCK__.terminalCwds.
-      case "terminal_cwd":
-        return (
-          ((w.__MOCK__ as Record<string, unknown>).terminalCwds as Record<
-            string,
-            string
-          >)?.[String(args.id)] ?? null
-        );
+      // __MOCK__.cwdDelayMs makes the answer slow, as from a busy daemon.
+      case "terminal_cwd": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        const cwd = (store.terminalCwds as Record<string, string> | undefined)?.[String(args.id)] ?? null;
+        const delay = Number(store.cwdDelayMs) || 0;
+        return delay ? new Promise((done) => setTimeout(() => done(cwd), delay)) : cwd;
+      }
       case "spawn_detached":
         (w.__MOCK__ as Record<string, unknown>).lastDetached = args;
         return null;

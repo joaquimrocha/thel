@@ -44,7 +44,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   drag the line between panes to resize them, or even them all out with a
   shortcut. Panes without focus are dimmed (a setting turns it off). Maximize a
   pane to see it alone, swap a pane with the next one, or close the terminals to
-  a tab's right from its menu. A new terminal opens wherever the one you were
+  a tab's right from its menu. A shortcut reopens the last terminal you closed,
+  in the folder it had got to. A new terminal opens wherever the one you were
   last in had got to; a setting pins them to the session's own folder instead.
 - **Status and notifications.** A live "working" dot while a command runs, and
   auto-detected attention: a finished command, a bell, a coding agent that's
