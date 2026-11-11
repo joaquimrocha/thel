@@ -40,9 +40,10 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Worktree-aware sessions.** Anchor a session to a folder or git worktree, or
   create a new worktree right from the New Session dialog.
 - **Splits and tabs.** Divide a session into split panes, each with its own tab
-  strip of terminals. Drag tabs to reorder them or move them between panes. A
-  new terminal opens wherever the one you were last in had got to; a setting
-  pins them to the session's own folder instead.
+  strip of terminals. Drag tabs to reorder them or move them between panes.
+  Maximize a pane to see it alone. A new terminal opens wherever the one you
+  were last in had got to; a setting pins them to the session's own folder
+  instead.
 - **Status and notifications.** A live "working" dot while a command runs, and
   auto-detected attention: a finished command, a bell, a coding agent that's done
   and waiting, or an exit. Raises an in-app dot plus an OS banner when the window
@@ -55,7 +56,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   a shortcut, when your shell marks its prompts with OSC 133.
 - **Keyboard-friendly.** Every major action is reachable from the keyboard,
   through a fuzzy command palette with quick filters or direct shortcuts, and the
-  keymap is fully rebindable and persisted.
+  keymap is fully rebindable and persisted. The palette runs actions too, and a
+  shortcut jumps back to the session you were in before.
 - **Copy mode.** Select and copy scrollback without touching the mouse: vi-style
   motions (`hjkl`, `w`/`b`, `0`/`$`, `g`/`G`), Space to start the selection, `y`
   to copy. Entered from a find match, it starts with that match selected.
@@ -66,6 +68,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Safe paste.** Pasting text with line breaks asks first when the program
   could run it line by line. Programs using bracketed paste are not affected.
   Turn it off in Settings.
+- **Session menu.** Copy a session's path, open its folder in the file
+  manager, or move it to another profile.
 - **Session icons.** Assign custom icons to your sessions to quickly identify
   them at a glance in the sidebar.
 - **Repo grouping.** Optionally group the sidebar by git repo: every worktree of
