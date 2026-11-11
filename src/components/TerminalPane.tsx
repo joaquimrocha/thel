@@ -22,6 +22,7 @@ import {
   type Terminal as TerminalTab,
 } from "@/store/sessions";
 import { useUI } from "@/store/ui";
+import { onSplitDragEnd, splitDragging } from "@/lib/splitDrag";
 import { notify, useNotifications } from "@/store/notifications";
 import { markInput, clearActivity } from "@/lib/activity";
 import {
@@ -769,16 +770,18 @@ export const TerminalPane = memo(function TerminalPane({
     });
 
     let raf = 0;
+    const refit = () => {
+      fit.fit();
+      // The resize makes programs redraw; don't treat that as activity.
+      if (sendSize(term)) activity.noteResize();
+    };
     const ro = new ResizeObserver(() => {
       // Coalesce bursts of resize events into one fit per frame.
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        fit.fit();
-        // The resize makes programs redraw; don't treat that as activity.
-        if (sendSize(term)) activity.noteResize();
-      });
+      if (!splitDragging()) raf = requestAnimationFrame(refit);
     });
     ro.observe(containerRef.current!);
+    const offSplitDrag = onSplitDragEnd(refit);
 
     // Poll the screen once a second for the working -> waiting transition.
     lastScreen.current = screenText();
@@ -791,6 +794,7 @@ export const TerminalPane = memo(function TerminalPane({
       window.clearInterval(agentCheck.current);
       activity.dispose();
       ro.disconnect();
+      offSplitDrag();
       onDataDisp.dispose();
       onBellDisp.dispose();
       osc9Disp.dispose();

@@ -95,3 +95,99 @@ test("the swap shortcut moves the active pane to the next pane's place", async (
     })
     .toBe(true);
 });
+
+test("dragging a split's divider resizes its panes, keeps the sizes, and double-click evens them", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  await createSession(page);
+  await page
+    .getByRole("button", { name: "New terminal in this pane" })
+    .first()
+    .hover({ force: true });
+  await page.getByRole("button", { name: "Split right" }).click();
+  const panes = page.locator("[data-pane-group]");
+  await expect(panes).toHaveCount(2);
+  const widths = async () =>
+    (await Promise.all((await panes.all()).map(async (p) => (await p.boundingBox())!)))
+      .sort((a, b) => a.x - b.x)
+      .map((b) => Math.round(b.width));
+
+  const [even] = await widths();
+  const handle = page.getByRole("separator", { name: "Resize panes" });
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await expect(page.locator(".xterm")).toHaveCount(2);
+  // Each terminal tells its program the new size once, when the drag ends.
+  await page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const m = w.__TAURI_INTERNALS__ as { invoke: (c: string, a: unknown, o: unknown) => unknown };
+    const resizes: unknown[] = (w.__resizes = []);
+    const invoke = m.invoke;
+    m.invoke = (c, a, o) => {
+      if (c === "resize_session") resizes.push(a);
+      return invoke(c, a, o);
+    };
+  });
+  const resizes = () => page.evaluate(() => (window as unknown as { __resizes: unknown[] }).__resizes.length);
+  await page.mouse.down();
+  for (let x = 6; x <= 120; x += 6) {
+    await page.mouse.move(box.x + box.width / 2 + x, box.y + box.height / 2);
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+  }
+  expect(await resizes()).toBe(0);
+  await page.mouse.up();
+  await expect.poll(async () => (await widths())[0]).toBeGreaterThan(even + 100);
+  await expect.poll(resizes).toBe(2);
+
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem("__store__thel-layout.json") ?? ""))
+    .toContain('"sizes"');
+  await page.reload();
+  await expect(panes).toHaveCount(2);
+  await expect.poll(async () => (await widths())[0]).toBeGreaterThan(even + 100);
+
+  await handle.dblclick();
+  await expect.poll(async () => Math.abs((await widths())[0] - even)).toBeLessThan(3);
+});
+
+// A pane that closed under a drag took the divider with it, and with it the
+// pointer-up that ends the drag, so terminals stopped taking new sizes.
+test("terminals still resize after a pane closes during a divider drag", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await page
+    .getByRole("button", { name: "New terminal in this pane" })
+    .first()
+    .hover({ force: true });
+  await page.getByRole("button", { name: "Split right" }).click();
+  await expect(page.locator(".xterm")).toHaveCount(2);
+  const handle = page.getByRole("separator", { name: "Resize panes" });
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x - 40, box.y + box.height / 2, { steps: 4 });
+
+  await page.evaluate(() =>
+    (window as unknown as { __TAURI_INTERNALS__: { __exitTerminal(i: number, c: number): void } })
+      .__TAURI_INTERNALS__.__exitTerminal(1, 0),
+  );
+  await expect(handle).toHaveCount(0);
+  await page.mouse.up();
+
+  await page.evaluate(() => {
+    const w = window as unknown as Record<string, unknown>;
+    const m = w.__TAURI_INTERNALS__ as { invoke: (c: string, a: unknown, o: unknown) => unknown };
+    const resizes: unknown[] = (w.__resizes = []);
+    const invoke = m.invoke;
+    m.invoke = (c, a, o) => {
+      if (c === "resize_session") resizes.push(a);
+      return invoke(c, a, o);
+    };
+  });
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: size.width - 200, height: size.height });
+  await expect
+    .poll(() => page.evaluate(() => ((window as unknown as { __resizes: unknown[] }).__resizes).length))
+    .toBeGreaterThan(0);
+});

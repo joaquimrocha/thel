@@ -1,8 +1,11 @@
 import { memo, useRef, useState, useEffect, useLayoutEffect } from "react";
 import { Loader2, TerminalSquare } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { setSplitDragging } from "@/lib/splitDrag";
 import {
   useSessions,
+  splitShares,
+  dividerShare,
   type Session,
   type PaneGroup,
   type LayoutNode,
@@ -59,31 +62,137 @@ function layoutRects(layout: LayoutNode): Record<string, Rect> {
   return rects;
 }
 
+// The boundary between children `index` and `index + 1` of the split at
+// `path`, which a drag handle sits on.
+interface Divider {
+  path: number[];
+  index: number;
+  dir: "row" | "col";
+  // The whole split's rect, which the drag measures against.
+  rect: Rect;
+  shares: number[];
+  // Where along the split the boundary is, as a fraction.
+  at: number;
+}
+
+const dividersCache = new WeakMap<LayoutNode, Divider[]>();
+
+function layoutDividers(layout: LayoutNode): Divider[] {
+  let d = dividersCache.get(layout);
+  if (!d) {
+    d = [];
+    computeRects(layout, FULL_RECT, {}, d);
+    dividersCache.set(layout, d);
+  }
+  return d;
+}
+
 // Walk the split tree, assigning each pane a percentage rectangle. Splits divide
-// their rect equally among children along their direction.
-function computeRects(node: LayoutNode, rect: Rect, out: Record<string, Rect>) {
+// their rect among children by their shares, along their direction.
+function computeRects(
+  node: LayoutNode,
+  rect: Rect,
+  out: Record<string, Rect>,
+  dividers?: Divider[],
+  path: number[] = [],
+) {
   if (node.t === "leaf") {
     out[node.group] = rect;
     return;
   }
-  const n = node.children.length;
+  const shares = splitShares(node);
+  let at = 0;
   node.children.forEach((child, i) => {
     const childRect: Rect =
       node.dir === "row"
         ? {
-            left: rect.left + (rect.width * i) / n,
+            left: rect.left + rect.width * at,
             top: rect.top,
-            width: rect.width / n,
+            width: rect.width * shares[i],
             height: rect.height,
           }
         : {
             left: rect.left,
-            top: rect.top + (rect.height * i) / n,
+            top: rect.top + rect.height * at,
             width: rect.width,
-            height: rect.height / n,
+            height: rect.height * shares[i],
           };
-    computeRects(child, childRect, out);
+    at += shares[i];
+    if (dividers && i < shares.length - 1)
+      dividers.push({ path, index: i, dir: node.dir, rect, shares, at });
+    computeRects(child, childRect, out, dividers, [...path, i]);
   });
+}
+
+// A drag handle on one split boundary. Dragging moves only the two panes on
+// either side; double-click makes the split even again.
+function SplitHandle({ sessionId, d }: { sessionId: string; d: Divider }) {
+  const resizeSplit = useSessions((s) => s.resizeSplit);
+  const row = d.dir === "row";
+  // The drag in progress. A handle that unmounts mid-drag, as when a pane
+  // closes under it, never sees the pointer go up, so it ends the drag here.
+  const endDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => endDrag.current?.(), []);
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const handle = e.currentTarget;
+    handle.setPointerCapture(e.pointerId);
+    setSplitDragging(true);
+    const layer = handle.parentElement!.getBoundingClientRect();
+    // The split's own box in px, from its percentage rect.
+    const start = row
+      ? layer.left + (layer.width * d.rect.left) / 100
+      : layer.top + (layer.height * d.rect.top) / 100;
+    const length = row
+      ? (layer.width * d.rect.width) / 100
+      : (layer.height * d.rect.height) / 100;
+    const before = d.shares.slice(0, d.index).reduce((a, b) => a + b, 0);
+    const pair = d.shares[d.index] + d.shares[d.index + 1];
+    const move = (ev: PointerEvent) => {
+      const pos = ((row ? ev.clientX : ev.clientY) - start) / length;
+      const first = dividerShare(pair, pos - before);
+      const sizes = [...d.shares];
+      sizes[d.index] = first;
+      sizes[d.index + 1] = pair - first;
+      resizeSplit(sessionId, d.path, sizes);
+    };
+    const up = () => {
+      endDrag.current = null;
+      setSplitDragging(false);
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      handle.removeEventListener("lostpointercapture", up);
+    };
+    endDrag.current = up;
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+    handle.addEventListener("lostpointercapture", up);
+  };
+  const pos = row
+    ? d.rect.left + d.rect.width * d.at
+    : d.rect.top + d.rect.height * d.at;
+  return (
+    <div
+      role="separator"
+      aria-orientation={row ? "vertical" : "horizontal"}
+      aria-label="Resize panes"
+      data-split-handle
+      onPointerDown={onPointerDown}
+      onDoubleClick={() => resizeSplit(sessionId, d.path, undefined)}
+      className={cn(
+        "absolute z-20 transition-colors hover:bg-primary/40",
+        row ? "w-2 -translate-x-1/2 cursor-col-resize" : "h-2 -translate-y-1/2 cursor-row-resize",
+      )}
+      style={
+        row
+          ? { left: `${pos}%`, top: `${d.rect.top}%`, height: `${d.rect.height}%` }
+          : { top: `${pos}%`, left: `${d.rect.left}%`, width: `${d.rect.width}%` }
+      }
+    />
+  );
 }
 
 // Plays a FLIP transform from `from` (viewport px) to the element's current
@@ -241,6 +350,15 @@ export function TerminalArea() {
                 />
               );
             })}
+            {sessionActive &&
+              !session.maximized &&
+              layoutDividers(session.layout).map((d) => (
+                <SplitHandle
+                  key={`${d.path.join(".")}:${d.index}`}
+                  sessionId={session.id}
+                  d={d}
+                />
+              ))}
             {ordered.map(({ terminal, group, rect: r, visible, focused }) => (
               <div
                 key={terminal.id}

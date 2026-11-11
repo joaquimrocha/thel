@@ -1,5 +1,13 @@
 import { test, expect, describe, beforeEach, vi } from "vitest";
-import { swapLeaves, useSessions, type Session, type Terminal } from "./sessions";
+import {
+  resizeSplitAt,
+  splitShares,
+  dividerShare,
+  swapLeaves,
+  useSessions,
+  type Session,
+  type Terminal,
+} from "./sessions";
 
 const term = (id: string, extra: Partial<Terminal> = {}): Terminal => ({
   id,
@@ -210,4 +218,71 @@ test("swapLeaves trades two panes' places across nested splits", () => {
     ...tree,
     children: [leaf("c"), { t: "split", dir: "col", children: [leaf("b"), leaf("a")] }],
   });
+});
+
+describe("split sizes", () => {
+  const leaf = (group: string) => ({ t: "leaf" as const, group });
+  const split = (children: ReturnType<typeof leaf>[], sizes?: number[]) => ({
+    t: "split" as const,
+    dir: "row" as const,
+    children,
+    ...(sizes ? { sizes } : {}),
+  });
+
+  test("shares are even unless the sizes fit the children", () => {
+    expect(splitShares(split([leaf("a"), leaf("b")]))).toEqual([0.5, 0.5]);
+    expect(splitShares(split([leaf("a"), leaf("b")], [3, 1]))).toEqual([0.75, 0.25]);
+    expect(splitShares(split([leaf("a"), leaf("b")], [1]))).toEqual([0.5, 0.5]);
+    expect(splitShares(split([leaf("a"), leaf("b")], [1, -1]))).toEqual([0.5, 0.5]);
+  });
+
+  test("resizeSplitAt sets and clears a nested split's sizes", () => {
+    const tree = {
+      t: "split" as const,
+      dir: "row" as const,
+      children: [leaf("a"), split([leaf("b"), leaf("c")])],
+    };
+    const resized = resizeSplitAt(tree, [1], [0.3, 0.7]);
+    expect(resized).toEqual({
+      ...tree,
+      children: [leaf("a"), split([leaf("b"), leaf("c")], [0.3, 0.7])],
+    });
+    expect(resizeSplitAt(resized, [1], undefined)).toEqual(tree);
+    expect(resizeSplitAt(tree, [0], [1])).toBe(tree);
+  });
+});
+
+describe("split sizes through the store", () => {
+  beforeEach(() => useSessions.setState({ sessions: [], activeSessionId: undefined }));
+
+  test("a new pane halves the one it split from, and a closed one gives its share back", () => {
+    const store = useSessions.getState();
+    const s = store.addSession({ name: "x" });
+    store.addTerminal(s.id, term("t1"));
+    store.splitGroup(s.id, term("t2"), "row");
+    const g1 = useSessions.getState().sessions[0].groups[0].id;
+    useSessions.getState().resizeSplit(s.id, [], [0.8, 0.2]);
+    useSessions.getState().splitGroup(s.id, term("t3"), "row", g1);
+    const layout = useSessions.getState().sessions[0].layout;
+    expect(layout.t === "split" && splitShares(layout)).toEqual([0.4, 0.4, 0.2]);
+
+    useSessions.getState().closeTerminal("t3");
+    const after = useSessions.getState().sessions[0].layout;
+    expect(after.t === "split" && splitShares(after).map((x) => +x.toFixed(3))).toEqual([
+      0.667, 0.333,
+    ]);
+  });
+});
+
+test("a divider drag keeps both panes above zero, even in a small pair", () => {
+  expect(dividerShare(1, 0.5)).toBe(0.5);
+  expect(dividerShare(1, 0)).toBe(0.1);
+  expect(dividerShare(1, 1)).toBe(0.9);
+  for (const pair of [0.2, 0.08, 0.01]) {
+    for (const want of [-1, 0, pair / 2, pair, 2]) {
+      const first = dividerShare(pair, want);
+      expect(first).toBeGreaterThan(0);
+      expect(pair - first).toBeGreaterThan(0);
+    }
+  }
 });

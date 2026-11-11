@@ -69,7 +69,62 @@ export type SplitDir = "row" | "col";
 // holds children laid out in its direction.
 export type LayoutNode =
   | { t: "leaf"; group: string }
-  | { t: "split"; dir: SplitDir; children: LayoutNode[] };
+  | {
+      t: "split";
+      dir: SplitDir;
+      children: LayoutNode[];
+      // Each child's share of the split, in any positive scale. Missing or
+      // malformed (wrong length, non-positive) means even shares.
+      sizes?: number[];
+    };
+
+/** A split's child shares as fractions summing to 1, even unless resized. */
+export function splitShares(node: Extract<LayoutNode, { t: "split" }>): number[] {
+  const n = node.children.length;
+  const s = node.sizes;
+  const valid =
+    s?.length === n && s.every((x) => Number.isFinite(x) && x > 0);
+  if (!valid) return node.children.map(() => 1 / n);
+  const total = s.reduce((a, b) => a + b, 0);
+  return s.map((x) => x / total);
+}
+
+// Neither pane of a drag gets smaller than this share of the whole split.
+const MIN_SHARE = 0.1;
+
+/**
+ * The share of the first of two panes whose shares add up to `pair`, for a
+ * divider dragged to `want`. Each pane keeps MIN_SHARE, or a quarter of the
+ * pair when the two are already smaller, so neither ever reaches zero.
+ */
+export function dividerShare(pair: number, want: number): number {
+  const min = Math.min(MIN_SHARE, pair / 4);
+  return Math.min(pair - min, Math.max(min, want));
+}
+
+/**
+ * Set the shares of the split found by following `path` (child indices) from
+ * `node`. Returns `node` unchanged when the path does not lead to a split.
+ */
+export function resizeSplitAt(
+  node: LayoutNode,
+  path: number[],
+  sizes: number[] | undefined,
+): LayoutNode {
+  if (node.t === "leaf") return node;
+  if (path.length === 0) {
+    const { sizes: _old, ...rest } = node;
+    return sizes ? { ...rest, sizes } : rest;
+  }
+  const [i, ...more] = path;
+  const child = node.children[i];
+  if (!child) return node;
+  const next = resizeSplitAt(child, more, sizes);
+  if (next === child) return node;
+  const children = [...node.children];
+  children[i] = next;
+  return { ...node, children };
+}
 
 export interface Session {
   id: string;
@@ -174,7 +229,11 @@ function splitLeaf(
     if (idx >= 0) {
       const children = [...node.children];
       children.splice(idx + 1, 0, { t: "leaf", group: newId });
-      return { ...node, children };
+      if (!node.sizes) return { ...node, children };
+      // The new pane takes half of the one it split off; the rest keep theirs.
+      const sizes = splitShares(node);
+      sizes.splice(idx, 1, sizes[idx] / 2, sizes[idx] / 2);
+      return { ...node, children, sizes };
     }
   }
   return {
@@ -186,12 +245,17 @@ function splitLeaf(
 // Remove a leaf and collapse any split left with a single child.
 function removeLeaf(node: LayoutNode, groupId: string): LayoutNode | null {
   if (node.t === "leaf") return node.group === groupId ? null : node;
-  const children = node.children
-    .map((c) => removeLeaf(c, groupId))
-    .filter((c): c is LayoutNode => c !== null);
-  if (children.length === 0) return null;
-  if (children.length === 1) return children[0];
-  return { ...node, children };
+  const shares = splitShares(node);
+  const kept = node.children
+    .map((c, i) => ({ child: removeLeaf(c, groupId), share: shares[i] }))
+    .filter((k): k is { child: LayoutNode; share: number } => k.child !== null);
+  if (kept.length === 0) return null;
+  if (kept.length === 1) return kept[0].child;
+  const children = kept.map((k) => k.child);
+  // The remaining panes keep their proportions and share the freed space.
+  return node.sizes
+    ? { ...node, children, sizes: kept.map((k) => k.share) }
+    : { ...node, children };
 }
 
 export interface SessionState {
@@ -248,6 +312,9 @@ export interface SessionState {
   // Swap the active pane with the next one in visual order, wrapping around.
   // Focus stays on the pane, now in its new place.
   swapPaneWithNext: (sessionId: string) => void;
+  // Set the shares of the split at `path` in a session's layout; undefined
+  // makes them even again.
+  resizeSplit: (sessionId: string, path: number[], sizes: number[] | undefined) => void;
   // Reorder a session in the sidebar / a terminal within its pane. toIndex is
   // clamped; used by drag-and-drop and the move shortcuts.
   reorderSession: (id: string, toIndex: number) => void;
@@ -633,6 +700,15 @@ export const useSessions = create<SessionState>((set, get) => ({
       ),
     })),
 
+
+  resizeSplit: (sessionId, path, sizes) =>
+    set((s) => ({
+      sessions: s.sessions.map((ss) =>
+        ss.id === sessionId
+          ? { ...ss, layout: resizeSplitAt(ss.layout, path, sizes) }
+          : ss,
+      ),
+    })),
 
   swapPaneWithNext: (sessionId) =>
     set((s) => ({
