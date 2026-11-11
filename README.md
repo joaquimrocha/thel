@@ -41,9 +41,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   create a new worktree right from the New Session dialog.
 - **Splits and tabs.** Divide a session into split panes, each with its own tab
   strip of terminals. Drag tabs to reorder them or move them between panes.
-  Maximize a pane to see it alone. A new terminal opens wherever the one you
-  were last in had got to; a setting pins them to the session's own folder
-  instead.
+  Maximize a pane to see it alone, or swap a pane with the next one. A new
+  terminal opens wherever the one you were last in had got to; a setting pins
+  them to the session's own folder instead.
 - **Status and notifications.** A live "working" dot while a command runs, and
   auto-detected attention: a finished command, a bell, a coding agent that's done
   and waiting, or an exit. Raises an in-app dot plus an OS banner when the window
@@ -70,6 +70,7 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   Turn it off in Settings.
 - **Session menu.** Copy a session's path, open its folder in the file
   manager, or move it to another profile.
+- **Font.** Pick the terminal font family.
 - **Session icons.** Assign custom icons to your sessions to quickly identify
   them at a glance in the sidebar.
 - **Repo grouping.** Optionally group the sidebar by git repo: every worktree of
