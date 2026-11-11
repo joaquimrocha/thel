@@ -131,6 +131,15 @@ export function resizeSplitAt(
   return { ...node, children };
 }
 
+/** The layout with every split even. Returns `node` itself when nothing changes. */
+export function evenLayout(node: LayoutNode): LayoutNode {
+  if (node.t === "leaf") return node;
+  const children = node.children.map(evenLayout);
+  if (!node.sizes && children.every((c, i) => c === node.children[i])) return node;
+  const { sizes: _old, ...rest } = node;
+  return { ...rest, children };
+}
+
 export interface Session {
   id: string;
   name: string;
@@ -320,6 +329,8 @@ export interface SessionState {
   // Set the shares of the split at `path` in a session's layout; undefined
   // makes them even again.
   resizeSplit: (sessionId: string, path: number[], sizes: number[] | undefined) => void;
+  /** Make every split in the session even. */
+  evenSplits: (sessionId: string) => void;
   // Reorder a session in the sidebar / a terminal within its pane. toIndex is
   // clamped; used by drag-and-drop and the move shortcuts.
   reorderSession: (id: string, toIndex: number) => void;
@@ -713,6 +724,13 @@ export const useSessions = create<SessionState>((set, get) => ({
         ss.id === sessionId
           ? { ...ss, layout: resizeSplitAt(ss.layout, path, sizes) }
           : ss,
+      ),
+    })),
+
+  evenSplits: (sessionId) =>
+    set((s) => ({
+      sessions: s.sessions.map((ss) =>
+        ss.id === sessionId ? { ...ss, layout: evenLayout(ss.layout) } : ss,
       ),
     })),
 

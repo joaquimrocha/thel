@@ -1,10 +1,12 @@
 import { test, expect, describe, beforeEach, vi } from "vitest";
 import {
   resizeSplitAt,
+  evenLayout,
   splitShares,
   dividerShare,
   swapLeaves,
   useSessions,
+  type LayoutNode,
   type Session,
   type Terminal,
 } from "./sessions";
@@ -271,6 +273,23 @@ describe("split sizes through the store", () => {
     expect(after.t === "split" && splitShares(after).map((x) => +x.toFixed(3))).toEqual([
       0.667, 0.333,
     ]);
+  });
+});
+
+test("evenLayout drops every split's sizes and keeps an even layout as is", () => {
+  const leaf = (group: string): LayoutNode => ({ t: "leaf", group });
+  const even: LayoutNode = { t: "split", dir: "row", children: [leaf("a"), leaf("b")] };
+  expect(evenLayout(even)).toBe(even);
+  const uneven: LayoutNode = {
+    t: "split",
+    dir: "row",
+    sizes: [3, 1],
+    children: [leaf("a"), { t: "split", dir: "col", sizes: [1, 4], children: [leaf("b"), leaf("c")] }],
+  };
+  expect(evenLayout(uneven)).toEqual({
+    t: "split",
+    dir: "row",
+    children: [leaf("a"), { t: "split", dir: "col", children: [leaf("b"), leaf("c")] }],
   });
 });
 

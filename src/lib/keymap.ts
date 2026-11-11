@@ -5,6 +5,7 @@ import {
   closeActiveTerminal,
   closeAllTerminals,
   swapActivePane,
+  evenActiveSplits,
   cycleTerminal,
   cycleSession,
   cyclePane,
@@ -327,6 +328,16 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyS", ctrl: true, alt: true },
     ),
     run: () => swapActivePane(),
+  },
+  {
+    id: "even-splits",
+    description: "Make all splits even",
+    // Ctrl+= alone is zoom in; Alt keeps them apart.
+    defaultCombo: def(
+      { code: "Equal", meta: true, alt: true },
+      { code: "Equal", ctrl: true, alt: true },
+    ),
+    run: () => evenActiveSplits(),
   },
   {
     id: "move-terminal-right",

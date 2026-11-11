@@ -222,6 +222,12 @@ export function toggleMaximizePane(groupId?: string) {
   setMaximized(s.id, true);
 }
 
+/** Make every split in the active session even. */
+export function evenActiveSplits() {
+  const { activeSessionId, evenSplits } = useSessions.getState();
+  if (activeSessionId) evenSplits(activeSessionId);
+}
+
 /** Swap the active pane with the next one. */
 export function swapActivePane() {
   const { activeSessionId, swapPaneWithNext } = useSessions.getState();
