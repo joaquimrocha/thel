@@ -34,6 +34,7 @@ if (terminals) {
           id,
           {
             font: t.options.fontFamily,
+            optionIsMeta: t.options.macOptionIsMeta,
             background: t.options.theme?.background,
           },
         ]),

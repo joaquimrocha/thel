@@ -73,7 +73,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Session menu.** Copy a session's path, open its folder in the file
   manager, or move it to another profile.
 - **Colors and font.** Pick a color scheme (Adwaita or Solarized, light or dark,
-  Gruvbox, Nord, Dracula or Tokyo Night), the terminal font family.
+  Gruvbox, Nord, Dracula or Tokyo Night), the terminal font family. On macOS,
+  Option can send Meta for shell and editor keys.
 - **Session icons.** Assign custom icons to your sessions to quickly identify
   them at a glance in the sidebar.
 - **Repo grouping.** Optionally group the sidebar by git repo: every worktree of

@@ -195,6 +195,7 @@ function createXterm(
   const term = new Terminal({
     fontFamily: terminalFontFamily(usePrefs.getState().fontFamily),
     fontSize: zoomedFontSize(zoom),
+    macOptionIsMeta: usePrefs.getState().optionAsMeta,
     cursorBlink: true,
     allowProposedApi: true,
     // Matches a common default history limit. Kept modest to bound per-terminal
@@ -859,6 +860,11 @@ export const TerminalPane = memo(function TerminalPane({
     const term = termRef.current;
     if (term) term.options.theme = terminalScheme(schemeId);
   }, [schemeId]);
+
+  const optionAsMeta = usePrefs((s) => s.optionAsMeta);
+  useEffect(() => {
+    if (termRef.current) termRef.current.options.macOptionIsMeta = optionAsMeta;
+  }, [optionAsMeta]);
 
   // Re-apply the font size when the zoom changes (Ctrl+± / Ctrl+0, or a change
   // to the default zoom for terminals following it).

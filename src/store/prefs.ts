@@ -28,6 +28,7 @@ const GROUP_BY_REPO_KEY = "thel.groupSessionsByRepo";
 const MARK_IDLE_KEY = "thel.markIdle";
 const SESSION_CLI_KEY = "thel.sessionCli";
 const DIM_PANES_KEY = "thel.dimInactivePanes";
+const OPTION_META_KEY = "thel.optionAsMeta";
 const FONT_FAMILY_KEY = "thel.fontFamily";
 const SCHEME_KEY = "thel.terminalScheme";
 
@@ -110,6 +111,10 @@ interface PrefsState {
   // Fade the split panes that do not have focus.
   dimInactivePanes: boolean;
   setDimInactivePanes: (value: boolean) => void;
+  // macOS: Option sends Meta (ESC prefix) instead of typing its special
+  // characters.
+  optionAsMeta: boolean;
+  setOptionAsMeta: (value: boolean) => void;
   // The terminal font family; empty means the system monospace font.
   fontFamily: string;
   setFontFamily: (value: string) => void;
@@ -169,6 +174,11 @@ interface PrefsState {
 }
 
 export const usePrefs = create<PrefsState>((set) => ({
+  optionAsMeta: readBool(OPTION_META_KEY, false),
+  setOptionAsMeta: (optionAsMeta) => {
+    persistBool(OPTION_META_KEY, optionAsMeta);
+    set({ optionAsMeta });
+  },
   dimInactivePanes: readBool(DIM_PANES_KEY, true),
   setDimInactivePanes: (dimInactivePanes) => {
     persistBool(DIM_PANES_KEY, dimInactivePanes);
@@ -290,6 +300,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [MARK_IDLE_KEY]: (v) => usePrefs.getState().setMarkIdle(Boolean(v)),
   [SESSION_CLI_KEY]: (v) => usePrefs.getState().setSessionCli(Boolean(v)),
   [DIM_PANES_KEY]: (v) => usePrefs.getState().setDimInactivePanes(Boolean(v)),
+  [OPTION_META_KEY]: (v) => usePrefs.getState().setOptionAsMeta(Boolean(v)),
   [SCHEME_KEY]: (v) => usePrefs.getState().setTerminalScheme(toScheme(v)),
   [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
 };

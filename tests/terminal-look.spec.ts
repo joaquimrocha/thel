@@ -4,7 +4,7 @@ interface MockWindow {
   __AUTOMATION__: {
     termOptions(): Record<
       string,
-      { font: string; background: string }
+      { font: string; optionIsMeta: boolean; background: string }
     >;
   };
 }
@@ -62,4 +62,34 @@ test("a color scheme recolors open terminals and the space around them", async (
 
   await page.reload();
   await expect.poll(background).toBe("#fdf6e3");
+});
+
+test("on macOS, Option can be made to send Meta", async ({ page }) => {
+  await page.addInitScript(() =>
+    Object.defineProperty(navigator, "platform", { get: () => "MacIntel" }),
+  );
+  await gotoApp(page);
+  await page.keyboard.press("Meta+KeyN");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+  const meta = () =>
+    page.evaluate(
+      () =>
+        Object.values((window as never as MockWindow).__AUTOMATION__.termOptions())[0]
+          .optionIsMeta,
+    );
+  await expect.poll(meta).toBe(false);
+
+  await page.keyboard.press("Meta+Comma");
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.getByText("Use Option as Meta").click();
+  await expect.poll(meta).toBe(true);
+});
+
+test("the Option setting is not offered off macOS", async ({ page }) => {
+  await gotoApp(page);
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await expect(page.getByText("Copy text when you select it with the mouse")).toBeVisible();
+  await expect(page.getByText("Use Option as Meta")).toHaveCount(0);
 });

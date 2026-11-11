@@ -93,6 +93,8 @@ export function SettingsDialog() {
   const fontFamily = usePrefs((s) => s.fontFamily);
   const setFontFamily = usePrefs((s) => s.setFontFamily);
   const dimInactivePanes = usePrefs((s) => s.dimInactivePanes);
+  const optionAsMeta = usePrefs((s) => s.optionAsMeta);
+  const setOptionAsMeta = usePrefs((s) => s.setOptionAsMeta);
   const setDimInactivePanes = usePrefs((s) => s.setDimInactivePanes);
   const terminalZoom = usePrefs((s) => s.terminalZoom);
   const setTerminalZoom = usePrefs((s) => s.setTerminalZoom);
@@ -255,6 +257,12 @@ export function SettingsDialog() {
                 <Switch checked={dimInactivePanes} onCheckedChange={setDimInactivePanes} />
                 Dim split panes without focus
               </label>
+              {isMac && (
+                <label className="flex items-center gap-2 text-sm">
+                  <Switch checked={optionAsMeta} onCheckedChange={setOptionAsMeta} />
+                  Use Option as Meta
+                </label>
+              )}
               <div className="flex items-center gap-2 text-sm">
                 <span>Default zoom</span>
                 <Button
