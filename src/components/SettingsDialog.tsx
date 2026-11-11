@@ -94,6 +94,8 @@ export function SettingsDialog() {
   const setFontFamily = usePrefs((s) => s.setFontFamily);
   const dimInactivePanes = usePrefs((s) => s.dimInactivePanes);
   const optionAsMeta = usePrefs((s) => s.optionAsMeta);
+  const minimumContrast = usePrefs((s) => s.minimumContrast);
+  const setMinimumContrast = usePrefs((s) => s.setMinimumContrast);
   const setOptionAsMeta = usePrefs((s) => s.setOptionAsMeta);
   const setDimInactivePanes = usePrefs((s) => s.setDimInactivePanes);
   const terminalZoom = usePrefs((s) => s.terminalZoom);
@@ -256,6 +258,10 @@ export function SettingsDialog() {
               <label className="flex items-center gap-2 text-sm">
                 <Switch checked={dimInactivePanes} onCheckedChange={setDimInactivePanes} />
                 Dim split panes without focus
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <Switch checked={minimumContrast} onCheckedChange={setMinimumContrast} />
+                Adjust text colors that are hard to read
               </label>
               {isMac && (
                 <label className="flex items-center gap-2 text-sm">

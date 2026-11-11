@@ -35,6 +35,7 @@ if (terminals) {
           {
             font: t.options.fontFamily,
             optionIsMeta: t.options.macOptionIsMeta,
+            minContrast: t.options.minimumContrastRatio,
             background: t.options.theme?.background,
           },
         ]),

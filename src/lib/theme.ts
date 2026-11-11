@@ -172,6 +172,12 @@ export function clampZoomOffset(offset: number): number {
   return Math.max(ZOOM_FONT_MIN - base, Math.min(ZOOM_FONT_MAX - base, offset));
 }
 
+/**
+ * xterm's minimum contrast ratio for the setting: WCAG's 4.5:1 for body text
+ * when on, 1 (no adjustment) when off.
+ */
+export const contrastRatio = (on: boolean) => (on ? 4.5 : 1);
+
 /** Effective terminal font size (px) for a given zoom offset. */
 export function zoomedFontSize(offset: number): number {
   return Math.max(ZOOM_FONT_MIN, Math.min(ZOOM_FONT_MAX, cached.fontSize + offset));

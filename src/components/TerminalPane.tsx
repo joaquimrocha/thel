@@ -60,6 +60,7 @@ import {
   ContextMenuShortcut,
 } from "@/components/ui/context-menu";
 import {
+  contrastRatio,
   terminalScheme,
   loadTerminalFont,
   terminalFontFamily,
@@ -196,6 +197,7 @@ function createXterm(
     fontFamily: terminalFontFamily(usePrefs.getState().fontFamily),
     fontSize: zoomedFontSize(zoom),
     macOptionIsMeta: usePrefs.getState().optionAsMeta,
+    minimumContrastRatio: contrastRatio(usePrefs.getState().minimumContrast),
     cursorBlink: true,
     allowProposedApi: true,
     // Matches a common default history limit. Kept modest to bound per-terminal
@@ -860,6 +862,12 @@ export const TerminalPane = memo(function TerminalPane({
     const term = termRef.current;
     if (term) term.options.theme = terminalScheme(schemeId);
   }, [schemeId]);
+
+  const minimumContrast = usePrefs((s) => s.minimumContrast);
+  useEffect(() => {
+    const term = termRef.current;
+    if (term) term.options.minimumContrastRatio = contrastRatio(minimumContrast);
+  }, [minimumContrast]);
 
   const optionAsMeta = usePrefs((s) => s.optionAsMeta);
   useEffect(() => {

@@ -1,10 +1,15 @@
-import { test, gotoApp, expect } from "./app";
+import { test, gotoApp, expect, createSession } from "./app";
 
 interface MockWindow {
   __AUTOMATION__: {
     termOptions(): Record<
       string,
-      { font: string; optionIsMeta: boolean; background: string }
+      {
+        font: string;
+        optionIsMeta: boolean;
+        minContrast: number;
+        background: string;
+      }
     >;
   };
 }
@@ -92,4 +97,20 @@ test("the Option setting is not offered off macOS", async ({ page }) => {
   await page.getByRole("tab", { name: "Terminal" }).click();
   await expect(page.getByText("Copy text when you select it with the mouse")).toBeVisible();
   await expect(page.getByText("Use Option as Meta")).toHaveCount(0);
+});
+
+test("the contrast setting makes xterm adjust hard-to-read colors", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const ratio = () =>
+    page.evaluate(
+      () =>
+        Object.values((window as never as MockWindow).__AUTOMATION__.termOptions())[0]
+          .minContrast,
+    );
+  await expect.poll(ratio).toBe(4.5);
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.getByText("Adjust text colors that are hard to read").click();
+  await expect.poll(ratio).toBe(1);
 });

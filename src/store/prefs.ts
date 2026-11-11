@@ -29,6 +29,7 @@ const MARK_IDLE_KEY = "thel.markIdle";
 const SESSION_CLI_KEY = "thel.sessionCli";
 const DIM_PANES_KEY = "thel.dimInactivePanes";
 const OPTION_META_KEY = "thel.optionAsMeta";
+const MIN_CONTRAST_KEY = "thel.minimumContrast";
 const FONT_FAMILY_KEY = "thel.fontFamily";
 const SCHEME_KEY = "thel.terminalScheme";
 
@@ -115,6 +116,9 @@ interface PrefsState {
   // characters.
   optionAsMeta: boolean;
   setOptionAsMeta: (value: boolean) => void;
+  // Lighten or darken text whose colour is too close to its background.
+  minimumContrast: boolean;
+  setMinimumContrast: (value: boolean) => void;
   // The terminal font family; empty means the system monospace font.
   fontFamily: string;
   setFontFamily: (value: string) => void;
@@ -174,6 +178,11 @@ interface PrefsState {
 }
 
 export const usePrefs = create<PrefsState>((set) => ({
+  minimumContrast: readBool(MIN_CONTRAST_KEY, true),
+  setMinimumContrast: (minimumContrast) => {
+    persistBool(MIN_CONTRAST_KEY, minimumContrast);
+    set({ minimumContrast });
+  },
   optionAsMeta: readBool(OPTION_META_KEY, false),
   setOptionAsMeta: (optionAsMeta) => {
     persistBool(OPTION_META_KEY, optionAsMeta);
@@ -301,6 +310,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [SESSION_CLI_KEY]: (v) => usePrefs.getState().setSessionCli(Boolean(v)),
   [DIM_PANES_KEY]: (v) => usePrefs.getState().setDimInactivePanes(Boolean(v)),
   [OPTION_META_KEY]: (v) => usePrefs.getState().setOptionAsMeta(Boolean(v)),
+  [MIN_CONTRAST_KEY]: (v) => usePrefs.getState().setMinimumContrast(Boolean(v)),
   [SCHEME_KEY]: (v) => usePrefs.getState().setTerminalScheme(toScheme(v)),
   [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
 };
