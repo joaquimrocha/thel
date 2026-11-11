@@ -535,6 +535,12 @@ export const TerminalPane = memo(function TerminalPane({
         enterCopy();
         return false;
       }
+      if (matches(e, "terminal-scroll-top") || matches(e, "terminal-scroll-bottom")) {
+        e.preventDefault();
+        if (matches(e, "terminal-scroll-top")) term.scrollToTop();
+        else term.scrollToBottom();
+        return false;
+      }
       if (matches(e, "terminal-paste")) {
         e.preventDefault();
         pasteIntoTerm(term);

@@ -62,3 +62,15 @@ test("the shortcuts do nothing without prompt marks", async ({ page }) => {
   await page.keyboard.press("Control+Shift+ArrowUp");
   expect(await topLine(page)).toBe(before);
 });
+
+test("Home and End shortcuts jump to the ends of the scrollback", async ({ page }) => {
+  await terminalWithPrompts(page, "start\r\n" + lines("a"));
+  const bottom = await topLine(page);
+  // The mock shell's prompt comes first, so the top line ends with it.
+  expect(bottom).not.toMatch(/start$/);
+
+  await page.keyboard.press("Control+Shift+Home");
+  await expect.poll(() => topLine(page)).toMatch(/start$/);
+  await page.keyboard.press("Control+Shift+End");
+  await expect.poll(() => topLine(page)).toBe(bottom);
+});

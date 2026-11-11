@@ -56,7 +56,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   like. Every match is highlighted and the bar counts them. The bar belongs to
   its tab and is still there, query included, when you come back to it.
 - **Jump between prompts.** Scroll to the previous or next shell prompt with
-  a shortcut, when your shell marks its prompts with OSC 133.
+  a shortcut, when your shell marks its prompts with OSC 133. Other shortcuts
+  jump to the top or bottom of the scrollback.
 - **Keyboard-friendly.** Every major action is reachable from the keyboard,
   through a fuzzy command palette with quick filters or direct shortcuts, and the
   keymap is fully rebindable and persisted. The palette runs actions too, and a

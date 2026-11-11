@@ -217,6 +217,26 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => {},
   },
   {
+    id: "terminal-scroll-top",
+    description: "Scroll to the top of the output",
+    terminalOnly: true,
+    defaultCombo: def(
+      { code: "Home", meta: true },
+      { code: "Home", ctrl: true, shift: true },
+    ),
+    run: () => {},
+  },
+  {
+    id: "terminal-scroll-bottom",
+    description: "Scroll to the bottom of the output",
+    terminalOnly: true,
+    defaultCombo: def(
+      { code: "End", meta: true },
+      { code: "End", ctrl: true, shift: true },
+    ),
+    run: () => {},
+  },
+  {
     id: "terminal-copy-mode",
     description: "Copy mode (select with the keyboard)",
     terminalOnly: true,
