@@ -1,5 +1,5 @@
 import { test, expect, describe, beforeEach, vi } from "vitest";
-import { useSessions, type Session, type Terminal } from "./sessions";
+import { swapLeaves, useSessions, type Session, type Terminal } from "./sessions";
 
 const term = (id: string, extra: Partial<Terminal> = {}): Terminal => ({
   id,
@@ -193,5 +193,21 @@ describe("runtime setters that change nothing", () => {
     setSessionGit("s1", "main", false, "/repo");
     unsubscribe();
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+test("swapLeaves trades two panes' places across nested splits", () => {
+  const leaf = (group: string) => ({ t: "leaf" as const, group });
+  const tree = {
+    t: "split" as const,
+    dir: "row" as const,
+    children: [
+      leaf("a"),
+      { t: "split" as const, dir: "col" as const, children: [leaf("b"), leaf("c")] },
+    ],
+  };
+  expect(swapLeaves(tree, "a", "c")).toEqual({
+    ...tree,
+    children: [leaf("c"), { t: "split", dir: "col", children: [leaf("b"), leaf("a")] }],
   });
 });

@@ -143,6 +143,16 @@ export function layoutLeafIds(node: LayoutNode): string[] {
   return node.t === "leaf" ? [node.group] : node.children.flatMap(layoutLeafIds);
 }
 
+/** Swap the places of panes `a` and `b` in the tree. */
+export function swapLeaves(node: LayoutNode, a: string, b: string): LayoutNode {
+  if (node.t === "leaf") {
+    if (node.group === a) return { t: "leaf", group: b };
+    if (node.group === b) return { t: "leaf", group: a };
+    return node;
+  }
+  return { ...node, children: node.children.map((c) => swapLeaves(c, a, b)) };
+}
+
 // Split the target leaf in `dir`, inserting a new leaf beside it. If the
 // target's parent already splits in `dir`, insert as a sibling (so repeated
 // splits stay evenly sized) instead of nesting another split.
@@ -235,6 +245,9 @@ export interface SessionState {
   setActiveTerminal: (sessionId: string, terminalId: string) => void;
   setActiveGroup: (sessionId: string, groupId: string) => void;
   setMaximized: (sessionId: string, maximized: boolean) => void;
+  // Swap the active pane with the next one in visual order, wrapping around.
+  // Focus stays on the pane, now in its new place.
+  swapPaneWithNext: (sessionId: string) => void;
   // Reorder a session in the sidebar / a terminal within its pane. toIndex is
   // clamped; used by drag-and-drop and the move shortcuts.
   reorderSession: (id: string, toIndex: number) => void;
@@ -618,6 +631,18 @@ export const useSessions = create<SessionState>((set, get) => ({
       sessions: s.sessions.map((ss) =>
         ss.id === sessionId ? { ...ss, maximized } : ss,
       ),
+    })),
+
+
+  swapPaneWithNext: (sessionId) =>
+    set((s) => ({
+      sessions: s.sessions.map((ss) => {
+        if (ss.id !== sessionId) return ss;
+        const ids = layoutLeafIds(ss.layout);
+        if (ids.length < 2) return ss;
+        const next = ids[(ids.indexOf(ss.activeGroupId) + 1) % ids.length];
+        return { ...ss, layout: swapLeaves(ss.layout, ss.activeGroupId, next) };
+      }),
     })),
 
   reorderSession: (id, toIndex) =>

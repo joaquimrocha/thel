@@ -65,3 +65,33 @@ test("maximizing a pane hides the other panes until restored", async ({ page }) 
   await expect(groups).toHaveCount(1);
   await expect(page.getByRole("button", { name: "Restore pane" })).toHaveCount(0);
 });
+
+test("the swap shortcut moves the active pane to the next pane's place", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  await createSession(page);
+  await page
+    .getByRole("button", { name: "New terminal in this pane" })
+    .first()
+    .hover({ force: true });
+  await page.getByRole("button", { name: "Split right" }).click();
+  const panes = page.locator("[data-pane-group]");
+  await expect(panes).toHaveCount(2);
+  const lefts = async () => {
+    const out: Record<string, number> = {};
+    for (const p of await panes.all())
+      out[(await p.getAttribute("data-pane-group"))!] = (await p.boundingBox())!.x;
+    return out;
+  };
+  const before = await lefts();
+  const [first, second] = Object.keys(before).sort((a, b) => before[a] - before[b]);
+
+  await page.keyboard.press("Control+Alt+KeyS");
+  await expect
+    .poll(async () => {
+      const now = await lefts();
+      return now[second] < now[first];
+    })
+    .toBe(true);
+});

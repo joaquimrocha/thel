@@ -222,6 +222,12 @@ export function toggleMaximizePane(groupId?: string) {
   setMaximized(s.id, true);
 }
 
+/** Swap the active pane with the next one. */
+export function swapActivePane() {
+  const { activeSessionId, swapPaneWithNext } = useSessions.getState();
+  if (activeSessionId) swapPaneWithNext(activeSessionId);
+}
+
 /** The active group's active terminal id, if any. */
 function activeTerminalId(): string | undefined {
   const { sessions, activeSessionId } = useSessions.getState();

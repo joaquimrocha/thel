@@ -4,6 +4,7 @@ import { addTerminal, splitPane } from "@/lib/launch";
 import {
   closeActiveTerminal,
   closeAllTerminals,
+  swapActivePane,
   cycleTerminal,
   cycleSession,
   cyclePane,
@@ -317,6 +318,15 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "Enter", ctrl: true, shift: true },
     ),
     run: () => toggleMaximizePane(),
+  },
+  {
+    id: "swap-pane",
+    description: "Swap pane with the next one (split)",
+    defaultCombo: def(
+      { code: "KeyS", meta: true, alt: true },
+      { code: "KeyS", ctrl: true, alt: true },
+    ),
+    run: () => swapActivePane(),
   },
   {
     id: "move-terminal-right",
