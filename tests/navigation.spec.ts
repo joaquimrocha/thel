@@ -57,3 +57,40 @@ test("palette can search and switch sessions", async ({ page }) => {
     page.getByPlaceholder("Type a command or search sessions..."),
   ).toBeHidden();
 });
+
+test("palette runs actions once you search, and a: lists only them", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const input = page.getByPlaceholder("Type a command or search sessions...");
+
+  await page.keyboard.press("Control+Shift+P");
+  await expect(page.getByText("Actions")).toHaveCount(0);
+  await input.fill("a:");
+  await expect(page.getByText("Sessions")).toHaveCount(0);
+  await expect(page.getByRole("option", { name: /Toggle sidebar/ })).toBeVisible();
+  await expect(page.getByRole("option", { name: /^Copy$/ })).toHaveCount(0);
+
+  await input.fill("session settings");
+  await page.getByRole("option", { name: /Session settings/ }).click();
+  await expect(input).toBeHidden();
+  await expect(page.getByRole("dialog")).toBeVisible();
+});
+
+test("going back from the palette leaves the session history current", async ({ page }) => {
+  await gotoApp(page);
+  for (let i = 0; i < 3; i++) await createSession(page);
+  const rows = page.locator("[data-session-list] [data-row-id]");
+  const active = /bg-secondary text-secondary-foreground/;
+  await expect(rows.nth(2)).toHaveClass(active);
+
+  // Opened with the mouse, so no modifier is released after the action.
+  await page.getByRole("button", { name: "Command palette" }).click();
+  await page.getByPlaceholder("Type a command or search sessions...").fill("previously visited");
+  await page.getByRole("option", { name: /Previously visited session/ }).click();
+  await expect(rows.nth(1)).toHaveClass(active);
+
+  await rows.nth(0).click();
+  await expect(rows.nth(0)).toHaveClass(active);
+  await page.keyboard.press("Control+Alt+Minus");
+  await expect(rows.nth(1)).toHaveClass(active);
+});

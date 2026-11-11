@@ -3,9 +3,12 @@ import { Command, defaultFilter } from "cmdk";
 import { TerminalSquare, ArrowRight, FolderPlus, Settings, Keyboard, Zap } from "lucide-react";
 import { addTerminal } from "@/lib/launch";
 import { goToNextFinishedOrWorkingTerminal } from "@/lib/actions";
+import { endSessionWalk } from "@/lib/sessionHistory";
 import { useLaunchers } from "@/store/launchers";
 import { useSessions, sessionTerminals, type Session } from "@/store/sessions";
 import { useUI } from "@/store/ui";
+import { SHORTCUTS } from "@/lib/keymap";
+import { shortcutLabel } from "@/store/keybindings";
 
 interface Props {
   open: boolean;
@@ -18,7 +21,24 @@ const SECTIONS = [
   { prefix: "set:", key: "settings" },
   { prefix: "s:", key: "sessions" },
   { prefix: "l:", key: "launchers" },
+  { prefix: "a:", key: "actions" },
 ] as const;
+
+// Every shortcut the palette can run from here. Terminal-only ones act on the
+// focused terminal's own state, and the rest are already palette items or
+// reopen the palette itself.
+const PALETTE_SKIPS = new Set([
+  "palette",
+  "launchers-palette",
+  "new-session",
+  "new-terminal",
+  "next-finished-or-working",
+  "settings",
+  "help",
+]);
+const PALETTE_ACTIONS = SHORTCUTS.filter(
+  (s) => !s.terminalOnly && !PALETTE_SKIPS.has(s.id),
+);
 
 type SectionKey = (typeof SECTIONS)[number]["key"];
 
@@ -144,6 +164,38 @@ export function CommandPalette({ open, onOpenChange }: Props) {
                 <Item key={l.id} onSelect={() => run(() => addTerminal(l))}>
                   <TerminalSquare className="size-4" /> {l.name} in current
                   session
+                </Item>
+              ))}
+            </Command.Group>
+          )}
+
+          {/* Listed only once you search, so an empty palette stays a
+              session switcher. */}
+          {show("actions") && query.trim() !== "" && (
+            <Command.Group
+              heading={<GroupHeading title="Actions" prefix="a:" />}
+              className="px-1 py-1 text-xs text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5"
+            >
+              {PALETTE_ACTIONS.map((a) => (
+                // Deferred past the palette's close, which hands focus back
+                // and would otherwise pull it out of whatever the action opens.
+                // No modifier is held to release, so a session walk ends here.
+                <Item
+                  key={a.id}
+                  value={a.description}
+                  onSelect={() =>
+                    run(() =>
+                      setTimeout(() => {
+                        a.run();
+                        endSessionWalk();
+                      }, 0),
+                    )
+                  }
+                >
+                  <Zap className="size-4" /> {a.description}
+                  <span className="ml-auto text-xs text-muted-foreground">
+                    {shortcutLabel(a.id)}
+                  </span>
                 </Item>
               ))}
             </Command.Group>
