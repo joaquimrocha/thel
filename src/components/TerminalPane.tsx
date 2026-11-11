@@ -5,7 +5,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
-import { ChevronDown, ChevronUp, Loader2, X } from "lucide-react";
+import { CaseSensitive, ChevronDown, ChevronUp, Loader2, Regex, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { registerTerminal, unregisterTerminal } from "@/lib/automation";
 import {
@@ -19,8 +19,10 @@ import {
 import {
   useSessions,
   sessionTerminals,
+  type FindFlags,
   type Terminal as TerminalTab,
 } from "@/store/sessions";
+import { ActionTooltip } from "./ActionTooltip";
 import { useUI } from "@/store/ui";
 import { onSplitDragEnd, splitDragging } from "@/lib/splitDrag";
 import { notify, useNotifications } from "@/store/notifications";
@@ -76,6 +78,7 @@ type CopyMode = "raw" | "dedent" | "paragraph";
 // Spelled out beside a hovered link: the underline alone would suggest a plain
 // click opens it, which is exactly what it no longer does.
 const OPEN_LINK_HINT = isMac ? "⌘-click to open" : "Ctrl+click to open";
+const FIND_ALT = isMac ? "⌥" : "Alt+";
 
 const COPY_TOAST: Record<CopyMode, string> = {
   raw: "Copied",
@@ -260,6 +263,8 @@ export const TerminalPane = memo(function TerminalPane({
   const query = tab.findQuery ?? "";
   const setFindOpen = useSessions((s) => s.setFindOpen);
   const setFindQuery = useSessions((s) => s.setFindQuery);
+  const setFindFlags = useSessions((s) => s.setFindFlags);
+  const flags: FindFlags = { findCase: tab.findCase, findRegex: tab.findRegex };
   // Bumped by every request to open the bar, so asking for it while it is
   // already open still pulls focus back into the field. Opening alone cannot
   // do that: setting open over open is not a state change.
@@ -918,17 +923,25 @@ export const TerminalPane = memo(function TerminalPane({
   // it, which is the highlight. A search driven by typing is incremental, so
   // each keystroke refines the match under the cursor instead of walking
   // forward to the next one.
-  const find = (dir: "next" | "prev", q = query, incremental = false) => {
+  const find = (dir: "next" | "prev", q = query, incremental = false, f = flags) => {
     const search = searchRef.current;
     if (!search || !q) {
       setNoMatch(false);
       return;
     }
-    setNoMatch(
-      !(dir === "next"
-        ? search.findNext(q, { incremental })
-        : search.findPrevious(q, { incremental })),
-    );
+    const opts = { incremental, caseSensitive: f.findCase, regex: f.findRegex };
+    try {
+      setNoMatch(!(dir === "next" ? search.findNext(q, opts) : search.findPrevious(q, opts)));
+    } catch {
+      // A regex still being typed, like "foo(", does not compile yet.
+      setNoMatch(true);
+    }
+  };
+
+  const toggleFlag = (key: keyof FindFlags) => {
+    const next = { ...flags, [key]: !flags[key] };
+    setFindFlags(tab.id, next);
+    find("next", query, true, next);
   };
 
   const closeFind = (keepSelection = false) => {
@@ -998,7 +1011,11 @@ export const TerminalPane = memo(function TerminalPane({
                 }}
                 onKeyDown={(e) => {
                   if (findToCopyMode(e)) return;
-                  if (e.key === "Enter") {
+                  // VS Code's keys for the two toggles.
+                  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && (e.code === "KeyC" || e.code === "KeyR")) {
+                    e.preventDefault();
+                    toggleFlag(e.code === "KeyC" ? "findCase" : "findRegex");
+                  } else if (e.key === "Enter") {
                     e.preventDefault();
                     find(e.shiftKey ? "prev" : "next");
                   } else if (e.key === "Escape") {
@@ -1011,6 +1028,26 @@ export const TerminalPane = memo(function TerminalPane({
                   noMatch && "text-destructive",
                 )}
               />
+              {(
+                [
+                  ["findCase", "Match case", "C", CaseSensitive],
+                  ["findRegex", "Use regular expression", "R", Regex],
+                ] as const
+              ).map(([key, label, letter, Icon]) => (
+                <ActionTooltip key={key} label={`${label} (${FIND_ALT}${letter})`}>
+                  <button
+                    onClick={() => toggleFlag(key)}
+                    aria-label={label}
+                    aria-pressed={!!flags[key]}
+                    className={cn(
+                      "rounded hover:bg-secondary",
+                      flags[key] && "bg-primary/20 text-primary",
+                    )}
+                  >
+                    <Icon className="size-4" />
+                  </button>
+                </ActionTooltip>
+              ))}
               <button
                 onClick={() => find("prev")}
                 aria-label="Find previous"

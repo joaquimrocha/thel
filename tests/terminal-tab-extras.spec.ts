@@ -67,6 +67,36 @@ test("find searches the terminal's output and reports a miss", async ({
   await expect(findInput(page)).toBeHidden();
 });
 
+test("find can match case and use a regular expression", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const id = await activeTerminalId(page);
+  await emitTerminal(page, id, "the needle is in this haystack\r\n");
+  await page.locator(".xterm").first().click();
+  await page.keyboard.press("Control+Shift+F");
+  const miss = /text-destructive/;
+  const matchCase = page.getByRole("button", { name: "Match case" });
+  const regex = page.getByRole("button", { name: "Use regular expression" });
+
+  await findInput(page).fill("NEEDLE");
+  await expect(findInput(page)).not.toHaveClass(miss);
+  await matchCase.click();
+  await expect(matchCase).toHaveAttribute("aria-pressed", "true");
+  await expect(findInput(page)).toHaveClass(miss);
+  await findInput(page).press("Alt+KeyC");
+  await expect(matchCase).toHaveAttribute("aria-pressed", "false");
+  await expect(findInput(page)).not.toHaveClass(miss);
+
+  await findInput(page).fill("ne+dle\\s+is");
+  await expect(findInput(page)).toHaveClass(miss);
+  await findInput(page).press("Alt+KeyR");
+  await expect(regex).toHaveAttribute("aria-pressed", "true");
+  await expect(findInput(page)).not.toHaveClass(miss);
+  // Half typed, so not a regex yet: a miss, not an error.
+  await findInput(page).fill("needle(");
+  await expect(findInput(page)).toHaveClass(miss);
+});
+
 test("a tab can be muted and unmuted from its own bell button", async ({
   page,
 }) => {

@@ -50,7 +50,12 @@ export interface Terminal {
   // terminal is mounted -- and the bar has to come back with the tab.
   findOpen?: boolean;
   findQuery?: string;
+  findCase?: boolean;
+  findRegex?: boolean;
 }
+
+/** How a terminal's find bar matches: case-sensitive, and as a regex. */
+export type FindFlags = Pick<Terminal, "findCase" | "findRegex">;
 
 // A pane: its own tab strip of terminals and the one currently shown. A session
 // has at least one. Panes are stored flat in `groups`; their on-screen
@@ -353,6 +358,7 @@ export interface SessionState {
   setProgress: (terminalId: string, progress: TermProgress | undefined) => void;
   setFindOpen: (terminalId: string, open: boolean) => void;
   setFindQuery: (terminalId: string, query: string) => void;
+  setFindFlags: (terminalId: string, flags: FindFlags) => void;
 }
 
 // Pick the neighbor that slides into a removed item's slot, clamping to the end.
@@ -871,6 +877,8 @@ export const useSessions = create<SessionState>((set, get) => ({
 
   setFindQuery: (terminalId, findQuery) =>
     set((s) => patched(s, terminalId, { findQuery })),
+
+  setFindFlags: (terminalId, flags) => set((s) => patched(s, terminalId, flags)),
 
   setMuted: (terminalId, muted) =>
     set((s) => ({
