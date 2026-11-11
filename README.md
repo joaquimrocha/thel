@@ -72,8 +72,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   Turn it off in Settings.
 - **Session menu.** Copy a session's path, open its folder in the file
   manager, or move it to another profile.
-- **Colors and font.** Pick a color scheme (Adwaita or Solarized, light or
-  dark), the terminal font family.
+- **Colors and font.** Pick a color scheme (Adwaita or Solarized, light or dark,
+  Gruvbox, Nord, Dracula or Tokyo Night), the terminal font family.
 - **Session icons.** Assign custom icons to your sessions to quickly identify
   them at a glance in the sidebar.
 - **Repo grouping.** Optionally group the sidebar by git repo: every worktree of

@@ -46,6 +46,11 @@ describe.each(Object.entries(TERMINAL_SCHEMES))("%s", (_id, { theme }) => {
   it("keeps selected text readable", () => {
     expect(contrast(parse(theme.selectionForeground!), sel)).toBeGreaterThanOrEqual(4.5);
   });
+
+  it("keeps selected text readable in a pane without focus", () => {
+    const inactive = parse(theme.selectionInactiveBackground!, bg);
+    expect(contrast(parse(theme.selectionForeground!), inactive)).toBeGreaterThanOrEqual(4.5);
+  });
 });
 
 describe("terminalFontFamily", () => {
