@@ -757,6 +757,24 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        // Each window, by label, reopens where it closed and at that size. It
+        // is sized as it is created, so its terminals attach at that size and
+        // programs never draw for the default one. Debug builds keep their own
+        // file, as they do their notes.
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_filename(if cfg!(debug_assertions) {
+                    ".dev-window-state.json"
+                } else {
+                    tauri_plugin_window_state::DEFAULT_FILENAME
+                })
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::SIZE
+                        | tauri_plugin_window_state::StateFlags::POSITION
+                        | tauri_plugin_window_state::StateFlags::MAXIMIZED,
+                )
+                .build(),
+        )
         .setup(|app| {
             // Paint the webview dark from the start so the window never flashes
             // white before the page loads. Matches the app's --background.

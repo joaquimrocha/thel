@@ -19,6 +19,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-store = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-clipboard-manager = "2"
+tauri-plugin-window-state = "2.4"
 # Read copied files (text/uri-list) off the clipboard, which the clipboard
 # plugin doesn't expose; same crate/version the plugin already compiles.
 arboard = "3.6"
