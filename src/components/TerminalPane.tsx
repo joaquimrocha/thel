@@ -34,6 +34,7 @@ import {
 } from "@/lib/termActivity";
 import { appFocused, onFocusGained } from "@/lib/focus";
 import { isMac } from "@/lib/platform";
+import { findPaths, locate, openPath, wrappedLine } from "@/lib/pathLinks";
 import {
   copyText,
   createClipboardSink,
@@ -176,7 +177,8 @@ function pasteChecked(term: Terminal, t: string) {
 // Construct an xterm with thel's addons (fit, Unicode 11 widths, and a WebGL
 // renderer that falls back to DOM), open it in `container`, and fit it. Links
 // come from two places: OSC 8 sequences a program emits, and URLs the web-links
-// addon spots in plain output; both open in the system browser. `onLinkHover`
+// addon spots in plain output; both open in the system browser (file paths in
+// output get their own provider in TerminalPane). `onLinkHover`
 // tracks the URL under the pointer (null on leave) so the context menu can
 // offer "Copy URL".
 function createXterm(
@@ -198,7 +200,7 @@ function createXterm(
     // reads as a broken link rather than an unhandled one.
     openUrl(uri).catch((err) => {
       console.error("open link failed", uri, err);
-      toast("Couldn't open that link");
+      toast(String(err).includes("would run") ? String(err) : "Couldn't open that link");
     });
   };
   // React bails out when the value is unchanged, so per-move hovers are cheap.
@@ -376,6 +378,35 @@ export const TerminalPane = memo(function TerminalPane({
       setResults({ index: resultIndex, count: resultCount }),
     );
     registerTerminal(tab.id, term);
+    // Paths in plain output, like src/a.ts:12, matched in the whole line so
+    // one that wraps is a link on every row it covers.
+    // One cell per character: a wide glyph earlier on the row shifts the link
+    // by a cell.
+    term.registerLinkProvider({
+      provideLinks: (y, done) => {
+        const { first, parts } = wrappedLine(term.buffer.active, y - 1);
+        const text = parts.join("");
+        // 1-based cell of character `i`, as xterm's link ranges count.
+        const cell = (i: number) => {
+          const { part, index } = locate(parts, i);
+          return { x: index + 1, y: first + part + 1 };
+        };
+        done(
+          findPaths(text)
+            .map((m) => ({
+              range: { start: cell(m.start), end: cell(m.end - 1) },
+              text: text.slice(m.start, m.end),
+              activate: (e: MouseEvent) => {
+                if (e.button !== 0 || !(isMac ? e.metaKey : e.ctrlKey)) return;
+                void openPath(tab.id, m);
+              },
+              hover: (_e: MouseEvent, t: string) => setLinkUrl(t),
+              leave: () => setLinkUrl(null),
+            }))
+            .filter((l) => l.range.start.y <= y && y <= l.range.end.y),
+        );
+      },
+    });
 
     // Clipboard, handled here (not the global shortcut handler) because it needs
     // the focused terminal's selection. The combos are the rebindable terminal-*
@@ -1163,7 +1194,7 @@ export const TerminalPane = memo(function TerminalPane({
                 notifyCopied("raw");
               }}
             >
-              Copy URL
+              {/^[a-z][a-z0-9+.-]*:(?!\d)/i.test(menuLink) ? "Copy URL" : "Copy path"}
             </ContextMenuItem>
             <ContextMenuSeparator />
           </>

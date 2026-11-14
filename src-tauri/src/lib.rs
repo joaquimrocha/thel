@@ -5,6 +5,7 @@ mod daemon;
 mod git;
 mod menu;
 mod notify_cmd;
+mod opener;
 mod pty;
 mod session;
 
@@ -571,6 +572,9 @@ fn openable(url: &str) -> bool {
 fn open_url(url: String) -> Result<(), String> {
     if !openable(&url) {
         return Err("refusing to open non-http url".into());
+    }
+    if let Some(why) = opener::refusal(&url) {
+        return Err(why);
     }
     #[cfg(target_os = "linux")]
     let mut cmd = std::process::Command::new("xdg-open");

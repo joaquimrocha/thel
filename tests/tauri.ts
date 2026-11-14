@@ -294,12 +294,16 @@ function install(config: MockConfig) {
             string
           >)?.[String(args.id)] ?? null
         );
+      case "spawn_detached":
+        (w.__MOCK__ as Record<string, unknown>).lastDetached = args;
+        return null;
       case "open_url": {
         (w.__MOCK__ as Record<string, unknown>).lastOpenedUrl = args.url;
         // The backend refuses some schemes outright; a test opts into that with
-        // __MOCK__.openUrlFails to exercise what the click then reports.
-        if ((w.__MOCK__ as Record<string, unknown>).openUrlFails)
-          throw new Error("refusing to open non-http url");
+        // __MOCK__.openUrlFails, true or the error text, to exercise what the click
+        // then reports.
+        const fails = (w.__MOCK__ as Record<string, unknown>).openUrlFails;
+        if (fails) throw typeof fails === "string" ? fails : "refusing to open non-http url";
         return null;
       }
       case "git_info": {

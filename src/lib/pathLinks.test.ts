@@ -1,0 +1,72 @@
+import { test, expect } from "vitest";
+import { editorArgv, findPaths, locate, resolvePath } from "./pathLinks";
+
+const paths = (s: string) => findPaths(s).map((m) => s.slice(m.start, m.end));
+
+test("finds paths, with their line and column", () => {
+  expect(paths("error in src/lib/a.ts:12:5 here")).toEqual(["src/lib/a.ts:12:5"]);
+  expect(findPaths("src/a.ts:12:5")[0]).toMatchObject({ path: "src/a.ts", line: 12, col: 5 });
+  expect(paths("see ./run.sh, ~/notes.md and /etc/hosts.")).toEqual([
+    "./run.sh",
+    "~/notes.md",
+    "/etc/hosts",
+  ]);
+  expect(paths("main.go:7: undefined")).toEqual(["main.go:7"]);
+  expect(paths("(src/a.ts)")).toEqual(["src/a.ts"]);
+});
+
+test("skips prose, numbers and URLs", () => {
+  expect(paths("and/or 1/2 12:30 e.g. README.md v1.2.3 error:12")).toEqual([]);
+  expect(paths("https://example.com/a/b.html")).toEqual([]);
+  expect(paths("src/components")).toEqual([]);
+});
+
+test("resolves against the folder and home", () => {
+  expect(resolvePath("/etc/hosts", "/w", "/h")).toBe("/etc/hosts");
+  expect(resolvePath("~/n.md", "/w", "/h")).toBe("/h/n.md");
+  expect(resolvePath("./a.ts", "/w/", "/h")).toBe("/w/a.ts");
+  expect(resolvePath("src/a.ts", "/w", "/h")).toBe("/w/src/a.ts");
+});
+
+test("fills the editor command", () => {
+  expect(editorArgv("code -g {file}:{line}:{col}", "/w/a.ts", 12)).toEqual(["code", "-g", "/w/a.ts:12:1"]);
+  expect(editorArgv("gedit", "/w/a b.ts")).toEqual(["gedit", "/w/a b.ts"]);
+  expect(editorArgv("zed '{file}:{line}'", "/w/a.ts")).toEqual(["zed", "/w/a.ts:1"]);
+});
+
+test("locate finds a character's row part and its place in it", () => {
+  const parts = ["abc", "def", "g"];
+  expect(locate(parts, 0)).toEqual({ part: 0, index: 0 });
+  expect(locate(parts, 4)).toEqual({ part: 1, index: 1 });
+  expect(locate(parts, 6)).toEqual({ part: 2, index: 0 });
+});
+
+test("an editor template keeps a path's own $ and braces", () => {
+  expect(editorArgv("code -g {file}:{line}", "/home/u/a$$b/{line}.ts", 3)).toEqual([
+    "code",
+    "-g",
+    "/home/u/a$$b/{line}.ts:3",
+  ]);
+});
+
+test("takes linear time on long runs of path characters", () => {
+  for (const s of ["a".repeat(200_000), "a.".repeat(100_000), "a/".repeat(100_000)]) {
+    const t = performance.now();
+    findPaths(s);
+    expect(performance.now() - t).toBeLessThan(200);
+  }
+});
+
+test("skips text that only looks like a path", () => {
+  expect(paths("<div></div> <br/>")).toEqual([]);
+  expect(paths("listening on example.com:8080 and localhost.local:3000")).toEqual([]);
+});
+
+test("reads framework, non-ASCII and git diff paths whole", () => {
+  expect(paths("see app/[id]/page.tsx")).toEqual(["app/[id]/page.tsx"]);
+  expect(paths("/home/josé/a.ts:3")).toEqual(["/home/josé/a.ts:3"]);
+  expect(findPaths("--- a/src/foo.ts")[0]).toMatchObject({ path: "src/foo.ts" });
+  expect(findPaths("+++ b/src/foo.ts")[0]).toMatchObject({ path: "src/foo.ts" });
+  expect(findPaths("diff --git a/x.ts b/x.ts").map((m) => m.path)).toEqual(["x.ts", "x.ts"]);
+  expect(findPaths("cat a/b.ts")[0]).toMatchObject({ path: "a/b.ts" });
+});

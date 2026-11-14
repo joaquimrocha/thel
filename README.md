@@ -62,6 +62,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   through a fuzzy command palette with quick filters or direct shortcuts, and the
   keymap is fully rebindable and persisted. The palette runs actions too, and a
   shortcut jumps back to the session you were in before.
+- **Open paths from output.** Ctrl+click (⌘-click on macOS) a path a program
+  printed, like `src/app.ts:12`, to open it in the editor command you set in
+  Settings, at that line. Without one it opens in the default app.
 - **Copy mode.** Select and copy scrollback without touching the mouse: vi-style
   motions (`hjkl`, `w`/`b`, `0`/`$`, `g`/`G`), Space to start the selection, `y`
   to copy. Entered from a find match, it starts with that match selected.

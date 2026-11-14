@@ -32,6 +32,7 @@ const OPTION_META_KEY = "thel.optionAsMeta";
 const MIN_CONTRAST_KEY = "thel.minimumContrast";
 const FONT_FAMILY_KEY = "thel.fontFamily";
 const SCHEME_KEY = "thel.terminalScheme";
+const EDITOR_KEY = "thel.editorCommand";
 
 function toScheme(v: unknown): TerminalSchemeId {
   return typeof v === "string" && Object.prototype.hasOwnProperty.call(TERMINAL_SCHEMES, v)
@@ -124,6 +125,10 @@ interface PrefsState {
   setFontFamily: (value: string) => void;
   terminalScheme: TerminalSchemeId;
   setTerminalScheme: (value: TerminalSchemeId) => void;
+  // The command a Ctrl+clicked path opens in, with {file}, {line} and {col};
+  // empty means the default app.
+  editorCommand: string;
+  setEditorCommand: (value: string) => void;
 
   // Show an in-app toast when copying from a terminal.
   copyToasts: boolean;
@@ -201,6 +206,13 @@ export const usePrefs = create<PrefsState>((set) => ({
   setTerminalScheme: (terminalScheme) => {
     persistStr(SCHEME_KEY, terminalScheme);
     set({ terminalScheme });
+  },
+  editorCommand:
+    (typeof localStorage === "undefined" ? null : localStorage.getItem(EDITOR_KEY)) ?? "",
+  setEditorCommand: (value) => {
+    const editorCommand = value.trim();
+    persistStr(EDITOR_KEY, editorCommand);
+    set({ editorCommand });
   },
   setFontFamily: (value) => {
     const fontFamily = value.trim();
@@ -313,6 +325,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [MIN_CONTRAST_KEY]: (v) => usePrefs.getState().setMinimumContrast(Boolean(v)),
   [SCHEME_KEY]: (v) => usePrefs.getState().setTerminalScheme(toScheme(v)),
   [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
+  [EDITOR_KEY]: (v) => usePrefs.getState().setEditorCommand(String(v ?? "")),
 };
 
 /** Mirror preference changes made in other app windows. No-op outside Tauri. */

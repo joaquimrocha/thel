@@ -92,6 +92,8 @@ export function SettingsDialog() {
   const setTerminalScheme = usePrefs((s) => s.setTerminalScheme);
   const fontFamily = usePrefs((s) => s.fontFamily);
   const setFontFamily = usePrefs((s) => s.setFontFamily);
+  const editorCommand = usePrefs((s) => s.editorCommand);
+  const setEditorCommand = usePrefs((s) => s.setEditorCommand);
   const dimInactivePanes = usePrefs((s) => s.dimInactivePanes);
   const optionAsMeta = usePrefs((s) => s.optionAsMeta);
   const minimumContrast = usePrefs((s) => s.minimumContrast);
@@ -255,6 +257,29 @@ export function SettingsDialog() {
                   className={cn(inputClass, "w-56")}
                 />
               </label>
+              <div className="space-y-1">
+                <label className="flex items-center gap-2 text-sm">
+                  <span>Open paths with</span>
+                  <input
+                    key={editorCommand}
+                    defaultValue={editorCommand}
+                    placeholder="The default app"
+                    spellCheck={false}
+                    onBlur={(e) => setEditorCommand(e.currentTarget.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") setEditorCommand(e.currentTarget.value);
+                    }}
+                    aria-label="Editor command"
+                    className={cn(inputClass, "w-56 font-mono")}
+                  />
+                </label>
+                <p className="text-xs text-muted-foreground">
+                  {isMac ? "⌘-click" : "Ctrl+click"} a path like src/app.ts:12 in a terminal to open it.
+                  An editor command can use {"{file}"}, {"{line}"} and {"{col}"},
+                  e.g. <code>code -g {"{file}:{line}:{col}"}</code>. It runs
+                  without a shell, so pick a graphical editor.
+                </p>
+              </div>
               <label className="flex items-center gap-2 text-sm">
                 <Switch checked={dimInactivePanes} onCheckedChange={setDimInactivePanes} />
                 Dim split panes without focus
