@@ -1,4 +1,4 @@
-import { test, gotoApp, expect } from "./app";
+import { test, gotoApp, expect, createSession } from "./app";
 import type { Page } from "@playwright/test";
 
 interface MockWindow {
@@ -8,10 +8,7 @@ interface MockWindow {
 
 async function terminalWithOutput(page: Page) {
   await gotoApp(page);
-  await page.keyboard.press("Control+Shift+N");
-  const create = page.getByRole("button", { name: "Create session" });
-  await expect(create).toBeEnabled();
-  await create.click();
+  await createSession(page);
   await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
   await page.evaluate(() =>
     (window as never as MockWindow).__TAURI_INTERNALS__.__emitTerminal(0, "hello world\r\n"),
