@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { Terminal, type IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -281,10 +282,6 @@ export const TerminalPane = memo(function TerminalPane({
   const setFindQuery = useSessions((s) => s.setFindQuery);
   const setFindFlags = useSessions((s) => s.setFindFlags);
   const flags: FindFlags = { findCase: tab.findCase, findRegex: tab.findRegex };
-  // Bumped by every request to open the bar, so asking for it while it is
-  // already open still pulls focus back into the field. Opening alone cannot
-  // do that: setting open over open is not a state change.
-  const [findFocusReq, setFindFocusReq] = useState(0);
   // Whether the current query matched. Local, since it describes this
   // terminal instance's scrollback, which a remount rebuilds anyway.
   const [noMatch, setNoMatch] = useState(false);
@@ -974,19 +971,15 @@ export const TerminalPane = memo(function TerminalPane({
     }
   }, [focusNonce, focused]);
 
+  // Rendered and focused before the next key event, so keys typed right after
+  // the shortcut land in the query, not the shell. Reopening the bar
+  // re-selects the previous query, so the next search can be typed over it.
   const openFind = () => {
-    setFindOpen(tab.id, true);
-    setFindFocusReq((n) => n + 1);
-  };
-  openFindRef.current = openFind;
-
-  // Reopening the bar re-selects the previous query, so the next search can
-  // just be typed over it.
-  useEffect(() => {
-    if (!findFocusReq) return;
+    flushSync(() => setFindOpen(tab.id, true));
     findInputRef.current?.focus();
     findInputRef.current?.select();
-  }, [findFocusReq]);
+  };
+  openFindRef.current = openFind;
 
   // Search this pane's scrollback. xterm scrolls the hit into view and selects
   // it, which is the highlight. A search driven by typing is incremental, so

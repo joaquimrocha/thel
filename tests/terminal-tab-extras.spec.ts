@@ -67,6 +67,29 @@ test("find searches the terminal's output and reports a miss", async ({
   await expect(findInput(page)).toBeHidden();
 });
 
+// The shortcut's key event must leave focus in the query field, so a key typed
+// right after it, before the next render, can't reach the shell instead.
+test("the find shortcut focuses the query before it returns", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const focused = await page.evaluate(() => {
+    const ta = document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
+    ta.focus();
+    ta.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        key: "F",
+        code: "KeyF",
+        ctrlKey: true,
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+    return document.activeElement?.getAttribute("aria-label");
+  });
+  expect(focused).toBe("Find in terminal output");
+});
+
 test("find can match case and use a regular expression", async ({ page }) => {
   await gotoApp(page);
   await createSession(page);
