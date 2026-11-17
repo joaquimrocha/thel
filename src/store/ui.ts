@@ -10,11 +10,14 @@ export interface ConfirmRequest {
   // state is passed to onConfirm. `warning` shows under the label (e.g. a
   // data-loss caveat that applies to the checked action, not the dialog itself).
   checkbox?: { label: string; defaultChecked?: boolean; warning?: string };
+  // Optional one-of-several answer, the first picked at first; its index is
+  // passed to onConfirm.
+  choices?: { label: string }[];
   // Notice mode: a single non-destructive OK button, no Cancel (e.g. an error
   // report where there is nothing to confirm).
   okOnly?: boolean;
   cancelLabel?: string;
-  onConfirm: (checked: boolean) => void;
+  onConfirm: (checked: boolean, choice: number) => void;
   // Called when the user declines: Cancel, Escape or clicking away.
   onCancel?: () => void;
   // Names the request so withdrawConfirm can take it back unanswered.
@@ -139,6 +142,10 @@ interface UIState {
   // error) clobber an open dialog; queue them so each is answered in turn.
   confirm: ConfirmRequest | null;
   confirmQueue: ConfirmRequest[];
+  // Sessions whose programs may act on that session without asking, to when
+  // (ms since the epoch). In memory, so a restart asks again.
+  trustedSessions: Record<string, number>;
+  setSessionTrust: (sessionId: string, until: number | null) => void;
   requestConfirm: (req: ConfirmRequest) => void;
   clearConfirm: () => void;
   // Drops the request with this key, shown or queued, without calling back.
@@ -296,6 +303,14 @@ export const useUI = create<UIState>((set) => ({
 
   confirm: null,
   confirmQueue: [],
+  trustedSessions: {},
+  setSessionTrust: (sessionId, until) =>
+    set((s) => {
+      const trustedSessions = { ...s.trustedSessions };
+      if (until === null) delete trustedSessions[sessionId];
+      else trustedSessions[sessionId] = until;
+      return { trustedSessions };
+    }),
   // Show it now if nothing's open, else line it up behind the current one.
   requestConfirm: (req) =>
     set((s) =>

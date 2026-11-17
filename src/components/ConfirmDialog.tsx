@@ -13,6 +13,8 @@ import { useUI } from "@/store/ui";
 import { appFocused, onFocusChange } from "@/lib/focus";
 import { comboMatches, comboToString, type Combo } from "@/lib/keymap";
 import { isMac } from "@/lib/platform";
+import { cn } from "@/lib/utils";
+import { ChevronDown } from "lucide-react";
 
 // How long a guarded prompt keeps its confirm button disabled, the delay
 // Firefox puts on its install and permission prompts.
@@ -31,6 +33,7 @@ export function ConfirmDialog() {
     clearConfirm();
   };
   const [checked, setChecked] = useState(false);
+  const [choice, setChoice] = useState(0);
   const [armedFor, setArmedFor] = useState<typeof confirm>(null);
   // A guarded prompt's text was scrolled to its end, so nothing it asks for
   // hid below the fold.
@@ -53,7 +56,7 @@ export function ConfirmDialog() {
       }
     : {};
   const accept = () => {
-    confirm?.onConfirm(checked);
+    confirm?.onConfirm(checked, choice);
     clearConfirm();
   };
   const contentRef = useRef<HTMLDivElement>(null);
@@ -79,6 +82,7 @@ export function ConfirmDialog() {
   useEffect(() => {
     // Each new confirm starts from its own checkbox default.
     setChecked(confirm?.checkbox?.defaultChecked ?? false);
+    setChoice(0);
     if (!confirm?.guarded) return;
     // Focus on the dialog itself, where no key answers it. Also when a queued
     // request replaces the one shown: the dialog stays open then, and focus
@@ -132,7 +136,7 @@ export function ConfirmDialog() {
     >
       <DialogContent
         ref={contentRef}
-        className="max-w-sm"
+        className={confirm?.guarded ? "max-w-lg" : "max-w-sm"}
         onOpenAutoFocus={(e) => {
           if (!confirm?.guarded) return;
           e.preventDefault();
@@ -147,21 +151,34 @@ export function ConfirmDialog() {
         <DialogHeader>
           <DialogTitle>{confirm?.title}</DialogTitle>
           {confirm?.description && (
-            <DialogDescription
-              ref={descriptionRef}
-              onScroll={confirm.guarded ? markRead : undefined}
-              // So a keyboard can scroll it to its end.
-              tabIndex={confirm.guarded ? 0 : undefined}
-              // anywhere, not break-word: a long word must also wrap when the
-              // layout sizes the text by its longest word, or it pushes the
-              // rest of the text and the buttons out of view.
-              className="max-h-60 overflow-y-auto [overflow-wrap:anywhere]"
-            >
-              {confirm.description}
-            </DialogDescription>
-          )}
-          {!read && (
-            <p className="text-xs text-muted-foreground">Scroll to the end to allow it.</p>
+            <div className="relative">
+              <DialogDescription
+                ref={descriptionRef}
+                onScroll={confirm.guarded ? markRead : undefined}
+                // So a keyboard can scroll it to its end.
+                tabIndex={confirm.guarded ? 0 : undefined}
+                // anywhere, not break-word: a long word must also wrap when the
+                // layout sizes the text by its longest word, or it pushes the
+                // rest of the text and the buttons out of view.
+                className={cn(
+                  "max-h-72 overflow-y-auto [overflow-wrap:anywhere]",
+                  confirm.guarded && "rounded-md border border-border p-2",
+                )}
+              >
+                {confirm.description}
+              </DialogDescription>
+              {!read && (
+                // Over the text's last lines, so it is plain that more follows.
+                <div
+                  aria-hidden
+                  onClick={() => description.current?.scrollBy({ top: 120, behavior: "smooth" })}
+                  className="absolute inset-x-px bottom-px flex cursor-pointer items-end justify-center rounded-b-md bg-gradient-to-t from-background via-background/90 to-transparent pb-1.5 pt-8 text-xs font-medium text-foreground"
+                >
+                  <ChevronDown className="mr-1 size-3.5" />
+                  More below. Scroll to the end to allow it.
+                </div>
+              )}
+            </div>
           )}
           {confirm?.preview && (
             <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted p-2 text-left font-mono text-xs [overflow-wrap:anywhere]">
@@ -178,9 +195,47 @@ export function ConfirmDialog() {
             </p>
           )}
         </DialogHeader>
+        {confirm?.choices && (
+          <div role="radiogroup" aria-label="How long to allow" className="space-y-1">
+            {confirm.choices.map((c, i) => (
+              <label
+                key={c.label}
+                className={cn(
+                  "flex cursor-pointer items-start gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-secondary/50",
+                  choice === i && "bg-secondary",
+                  !settled && "cursor-not-allowed opacity-50",
+                )}
+                onClick={(e) => {
+                  e.preventDefault();
+                  if (settled && (e.detail > 0 || !confirm.guarded)) setChoice(i);
+                }}
+              >
+                <input
+                  type="radio"
+                  readOnly
+                  tabIndex={confirm.guarded ? -1 : undefined}
+                  checked={choice === i}
+                  disabled={!settled}
+                  className="pointer-events-none mt-0.5 accent-primary"
+                />
+                {c.label}
+              </label>
+            ))}
+          </div>
+        )}
         {confirm?.checkbox && (
           <div className="space-y-1">
-            <label className="flex items-center gap-2 text-sm">
+            <label
+              className="flex items-center gap-2 text-sm"
+              // The text toggles it too. Done here because the click a label
+              // forwards to its control carries no pointer, which a guarded
+              // prompt ignores.
+              onClick={(e) => {
+                if ((e.target as Element).closest("button")) return;
+                e.preventDefault();
+                if (settled && (e.detail > 0 || !confirm.guarded)) setChecked((c) => !c);
+              }}
+            >
               <Checkbox
                 {...pointerOnly}
                 checked={checked}

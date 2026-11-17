@@ -163,9 +163,10 @@ test("a new session for this window appears beside the current one", async ({ pa
     .toBe(true);
 });
 
-// A sandboxed program's request unless the payload says otherwise.
+// A sandboxed program's request on its own session unless the payload says
+// otherwise.
 const approve = (page: Page, payload: Record<string, unknown>) =>
-  emit(page, "thel-session-approve", { sandboxed: true, once: false, ...payload });
+  emit(page, "thel-session-approve", { sandboxed: true, once: false, own_session: true, ...payload });
 const answers = (page: Page) =>
   page.evaluate(() => (window as never as MockWindow).__MOCK__.answers ?? []);
 
@@ -188,7 +189,8 @@ test("a sandboxed program's request waits for the user's answer", async ({ page 
   await expect(dialog).toBeHidden();
 
   await approve(page, { req: 2, caller, summary: "open a session running a shell in /tmp", program: "/usr/bin/agent" });
-  await dialog.getByText("Allow everything from this program").click();
+  // The text picks it, not only the round button.
+  await dialog.getByText("Everything from this program").click();
   await dialog.getByRole("button", { name: "Allow" }).click();
   await expect(dialog).toBeHidden();
   // A replay of it from before the daemon heard the answer doesn't ask again.
@@ -202,7 +204,7 @@ test("a sandboxed program's request waits for the user's answer", async ({ page 
   ]);
 });
 
-test("a close asks with no lasting yes, and the window closes what was allowed", async ({ page }) => {
+test("a close asks with no program-wide yes, and the window closes what was allowed", async ({ page }) => {
   await gotoApp(page);
   await createSession(page);
   await createSession(page);
@@ -213,20 +215,26 @@ test("a close asks with no lasting yes, and the window closes what was allowed",
 
   const summary = `close terminal ${first.terminals[0]}`;
   await expect
-    .poll(() => approve(page, { req: 11, caller, summary, target: first.terminals[0], sandboxed: false, once: true }))
+    .poll(() =>
+      approve(page, { req: 11, caller, summary, target: first.terminals[0], sandboxed: false, once: true, own_session: false }),
+    )
     .toBeGreaterThan(0);
   await expect(dialog).toContainText("A program in");
   await expect(dialog).toContainText(`${summary}. This can't be undone.`);
-  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  await expect(dialog.getByText("Everything from this program")).toHaveCount(0);
+  await expect(dialog.getByText(/for 1 hour/)).toHaveCount(0);
   await dialog.getByRole("button", { name: "Allow" }).click();
   await expect(dialog).toBeHidden();
   expect(await answers(page)).toEqual([{ req: 11, allow: true, remember: false }]);
 
-  // A sandboxed program allowed everything still gets no lasting yes here.
+  // Closing in its own session, a sandboxed program's prompt offers the
+  // session's hour, but no yes for everything the program does.
   const sandboxed = page.getByRole("dialog", { name: "Allow a sandboxed program?" });
-  await approve(page, { req: 12, caller, summary, program: "/usr/bin/agent", once: true });
+  const own = `close terminal ${caller}`;
+  await approve(page, { req: 12, caller, summary: own, target: caller, program: "/usr/bin/agent", once: true });
   await expect(sandboxed).toContainText("This can't be undone.");
-  await expect(sandboxed.getByRole("checkbox")).toHaveCount(0);
+  await expect(sandboxed.getByText("Everything from this program")).toHaveCount(0);
+  await expect(sandboxed.getByText(/for 1 hour, including commands that run outside the sandbox and closing the whole session/)).toBeVisible();
   await sandboxed.getByRole("button", { name: "Deny" }).click();
 
   await emit(page, "thel-session-close", { kind: "terminal", id: caller });
@@ -245,7 +253,8 @@ test("a request answered elsewhere, or timed out, leaves the window", async ({ p
   await expect.poll(() => approve(page, { req: 7, caller, summary: "open a session running a shell in /tmp" })).toBeGreaterThan(0);
   await expect(dialog).toBeVisible();
   // A program the daemon couldn't name can't be allowed for good.
-  await expect(dialog.getByRole("checkbox")).toHaveCount(0);
+  await expect(dialog.getByText("Everything from this program")).toHaveCount(0);
+  await expect(dialog.getByRole("radio")).toHaveCount(2);
   await emit(page, "thel-session-resolved", 7);
   await expect(dialog).toBeHidden();
   expect(await answers(page)).toEqual([]);
@@ -262,12 +271,12 @@ test("keys typed as a sandboxed program's prompt opens answer it neither way", a
   await expect.poll(() => approve(page, { req: 3, caller, summary: "open a session running a shell in /tmp", program: "/usr/bin/agent" })).toBeGreaterThan(0);
   await expect(allow).toBeDisabled();
   await expect(dialog.getByRole("button", { name: "Deny" })).toBeDisabled();
-  await expect(dialog.getByRole("checkbox")).toBeDisabled();
+  await expect(dialog.getByRole("radio").nth(1)).toBeDisabled();
   await expect(dialog).toBeFocused();
   for (const key of ["l", "s", "Space", "Enter", "Control+Shift+Enter", "Escape", "Tab", "Space", "Tab", "Tab", "Enter"])
     await page.keyboard.press(key);
   await expect(dialog).toBeFocused();
-  await expect(dialog.getByRole("checkbox")).not.toBeChecked();
+  await expect(dialog.getByRole("radio").first()).toBeChecked();
   // Each key starts the guard over, so the clicks below land on it however
   // slow the machine is.
   await page.keyboard.press("l");
@@ -322,13 +331,14 @@ test("a sandboxed program's prompt is allowed by a pointer or its keys, once rea
   await dialog.locator("p.overflow-y-auto").evaluate((d) => d.scrollTo(0, d.scrollHeight));
   await expect(allow).toBeEnabled();
 
-  const checkbox = dialog.getByRole("checkbox");
+  const lasting = dialog.getByRole("radio").nth(1);
   for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
   await expect(allow).not.toBeFocused();
-  await expect(checkbox).not.toBeFocused();
-  await checkbox.focus();
+  await expect(lasting).not.toBeFocused();
+  await lasting.focus();
   await page.keyboard.press("Space");
-  await expect(checkbox).not.toBeChecked();
+  await page.keyboard.press("ArrowDown");
+  await expect(lasting).not.toBeChecked();
   await allow.focus();
   await page.keyboard.press("Enter");
   await page.keyboard.press("Space");
@@ -510,4 +520,95 @@ test("a note changed from the CLI leaves the editor's caret where it was", async
   await expect(editor).toHaveValue("ab\nfrom cli\n");
   await page.keyboard.type("X");
   await expect(editor).toHaveValue("aXb\nfrom cli\n");
+});
+
+test("allowing a session for an hour answers its own later requests, until stopped", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  await createSession(page);
+  await expect.poll(async () => (await mock(page)).reported?.length).toBe(1);
+  const caller = (await mock(page)).reported![0].terminals[0];
+  const dialog = page.getByRole("dialog", { name: "Allow a sandboxed program?" });
+  const hour = /in that session for 1 hour, including commands that run outside the sandbox and closing the whole session/;
+  const summary = "open a terminal running a shell in /tmp";
+  const mark = page.getByTestId("trust-indicator");
+
+  await expect.poll(() => approve(page, { req: 20, caller, summary, program: "/usr/bin/agent" })).toBeGreaterThan(0);
+  await dialog.getByText(hour).click();
+  await dialog.getByRole("button", { name: "Allow" }).click();
+  const notice = page.locator("[data-sonner-toast]").filter({ hasText: /act without asking until/ });
+  await expect(notice).toBeVisible();
+  // At the top, clear of the terminal's prompt line.
+  expect((await notice.boundingBox())!.y).toBeLessThan(page.viewportSize()!.height / 2);
+  await expect(mark).toBeVisible();
+  await notice.getByRole("button", { name: "Hide" }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(mark).toBeVisible();
+
+  await approve(page, { req: 21, caller, summary });
+  await expect.poll(() => answers(page)).toHaveLength(2);
+  await expect(dialog).toBeHidden();
+  // Each request the hour answers says so.
+  await expect(
+    page.locator("[data-sonner-toast]").filter({ hasText: `Allowed without asking: ${summary}` }),
+  ).toBeVisible();
+  // One on another session still asks, with no hour to offer.
+  await approve(page, { req: 22, caller, summary: "type into terminal x", own_session: false });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText(hour)).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Deny" }).click();
+  // Closes in its own session don't.
+  await approve(page, { req: 23, caller, summary: "close terminal x", once: true });
+  await expect.poll(() => answers(page)).toHaveLength(4);
+  await expect(dialog).toBeHidden();
+
+  // The sidebar's mark brings the notice back, whose Stop ends it.
+  await mark.click();
+  await notice.getByRole("button", { name: "Stop" }).click();
+  await expect(mark).toHaveCount(0);
+  await approve(page, { req: 24, caller, summary });
+  await expect(dialog).toBeVisible();
+  expect(await answers(page)).toEqual([
+    { req: 20, allow: true, remember: false },
+    { req: 21, allow: true, remember: false },
+    { req: 22, allow: false, remember: false },
+    { req: 23, allow: true, remember: false },
+  ]);
+});
+
+test("a session's hour covers only its own programs, and ends after the hour", async ({
+  page,
+}) => {
+  await page.clock.install();
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  await expect.poll(async () => (await mock(page)).reported?.length).toBe(2);
+  const [a, b] = (await mock(page)).reported!.map((r) => r.terminals[0]);
+  const dialog = page.getByRole("dialog", { name: "Allow a sandboxed program?" });
+  const summary = "open a terminal running a shell in /tmp";
+
+  await expect.poll(() => approve(page, { req: 30, caller: a, summary })).toBeGreaterThan(0);
+  await dialog.getByText(/for 1 hour/).click();
+  await dialog.getByRole("button", { name: "Allow" }).click();
+  await expect(dialog).toBeHidden();
+
+  // A program in the other session still asks.
+  await approve(page, { req: 31, caller: b, summary });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Deny" }).click();
+  await expect(dialog).toBeHidden();
+
+  await approve(page, { req: 32, caller: a, summary });
+  await expect.poll(() => answers(page)).toHaveLength(3);
+
+  await page.clock.fastForward("01:00:01");
+  await approve(page, { req: 33, caller: a, summary });
+  await expect(dialog).toBeVisible();
+  expect(await answers(page)).toEqual([
+    { req: 30, allow: true, remember: false },
+    { req: 31, allow: false, remember: false },
+    { req: 32, allow: true, remember: false },
+  ]);
 });

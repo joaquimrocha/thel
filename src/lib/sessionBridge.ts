@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { getAllWebviewWindows } from "@tauri-apps/api/webviewWindow";
@@ -54,6 +55,8 @@ export interface Approval {
   sandboxed: boolean;
   // A yes holds for this request alone, so the prompt offers no lasting yes.
   once: boolean;
+  // It acts only on the caller's own session, so an hour's yes covers it.
+  own_session: boolean;
 }
 
 /** What `thel session close` or `close-session` closes (session::Closing). */
@@ -107,6 +110,46 @@ function program(path: string | null) {
   return at < 0 ? `, ${quoted(path)},` : `, ${quoted(path.slice(at + 1))} (in ${quoted(path.slice(0, at) || "/")}),`;
 }
 
+// A long summary by its start and end, where a program would hide what it
+// really asks for.
+const clipped = (s: string) => (s.length > 160 ? `${s.slice(0, 60)}…${s.slice(-100)}` : s);
+
+// How long "everything from this session" lasts.
+const SESSION_TRUST_MS = 60 * 60 * 1000;
+
+/** `until` (ms since the epoch) as the time of day, for the notices. */
+export const trustEnd = (until: number) =>
+  new Date(until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+const trustToast = (id: string) => `thel-trust-${id}`;
+
+function trustSession(id: string) {
+  const until = Date.now() + SESSION_TRUST_MS;
+  useUI.getState().setSessionTrust(id, until);
+  setTimeout(() => {
+    if (useUI.getState().trustedSessions[id] !== until) return;
+    useUI.getState().setSessionTrust(id, null);
+    toast.dismiss(trustToast(id));
+  }, SESSION_TRUST_MS);
+  showTrust(id);
+}
+
+/** Shows the notice of session `id`'s hour-long allowance at the top of the
+ * window, until the user stops the allowance or hides the notice. Hidden, it
+ * leaves the sidebar's shield, which calls this to bring it back. */
+export function showTrust(id: string) {
+  const until = useUI.getState().trustedSessions[id];
+  const session = useSessions.getState().sessions.find((s) => s.id === id);
+  if (!until || !session) return;
+  toast(`Programs in ${quoted(session.name)} act without asking until ${trustEnd(until)}`, {
+    id: trustToast(id),
+    position: "top-center",
+    duration: Infinity,
+    action: { label: "Stop", onClick: () => useUI.getState().setSessionTrust(id, null) },
+    cancel: { label: "Hide", onClick: () => {} },
+  });
+}
+
 /** Asks the user about a request from a program in a terminal, in the window
  * that shows that terminal (see actsFor). */
 export async function askApproval(a: Approval, windowLabel: string) {
@@ -144,6 +187,41 @@ export async function askApproval(a: Approval, windowLabel: string) {
     resolved.add(a.req);
     void invoke("answer_session", { req: a.req, allow, remember }).catch(() => {});
   };
+  const callerSession = sessions.find((s) => sessionTerminals(s).some((t) => t.id === a.caller));
+  const trusted = callerSession && useUI.getState().trustedSessions[callerSession.id];
+  if (a.own_session && trusted && trusted > Date.now()) {
+    answer(true, false);
+    toast(`Allowed without asking: ${clipped(a.summary)}`, {
+      description: `From ${who ?? "a terminal"}, under the session's hour-long allowance`,
+    });
+    return;
+  }
+  // Index 0, this request alone, is what onConfirm gets without choices.
+  const choices = [
+    { label: "Only this request", run: () => answer(true, false) },
+    // The daemon won't remember a yes for a program the prompt can't
+    // name, nor for a request that holds once.
+    ...(a.program && !a.once
+      ? [
+          {
+            label: "Everything from this program and what it runs, until it exits",
+            run: () => answer(true, true),
+          },
+        ]
+      : []),
+    // An hour covers only what stays in the caller's own session.
+    ...(callerSession && a.own_session
+      ? [
+          {
+            label: `Everything programs in session ${quoted(callerSession.name)} ask for in that session for 1 hour, including commands that run outside the sandbox and closing the whole session`,
+            run: () => {
+              trustSession(callerSession.id);
+              answer(true, false);
+            },
+          },
+        ]
+      : []),
+  ];
   const asker = a.sandboxed ? `A sandboxed program${program(a.program)}` : "A program";
   const where = who ?? (a.caller_session ? `a terminal in ${a.caller_session}` : "a terminal");
   const outcome = a.once ? " This can't be undone." : " It would run outside its sandbox.";
@@ -151,16 +229,11 @@ export async function askApproval(a: Approval, windowLabel: string) {
     key,
     title: a.sandboxed ? "Allow a sandboxed program?" : "Allow a program to close this?",
     description: `${asker} in ${where} asks thel to${into} ${a.summary}.${outcome}`,
-    // Only for a program the prompt names: the daemon won't remember a yes
-    // for one it can't, nor for a request that holds once.
-    checkbox:
-      a.program && !a.once
-        ? { label: "Allow everything from this program and what it runs, until it exits" }
-        : undefined,
+    choices: choices.length > 1 ? choices : undefined,
     guarded: true,
     confirmLabel: "Allow",
     cancelLabel: "Deny",
-    onConfirm: (remember) => answer(true, remember),
+    onConfirm: (_, choice) => (choices[choice]?.run ?? (() => answer(true, false)))(),
     onCancel: () => answer(false, false),
   });
 }

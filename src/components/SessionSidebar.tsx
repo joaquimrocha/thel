@@ -12,6 +12,7 @@ import {
   FileText,
   MoreVertical,
   Network,
+  ShieldOff,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -50,6 +51,7 @@ import {
   type SidebarItem,
 } from "@/lib/sessionGroups";
 import { StatusDot, sessionDotState } from "./StatusDot";
+import { showTrust, trustEnd } from "@/lib/sessionBridge";
 import { ActionTooltip } from "./ActionTooltip";
 import { ProfileMenu } from "./Titlebar";
 import {
@@ -999,7 +1001,7 @@ function IndicatorButton({
   children,
 }: {
   label: string;
-  shortcutId: string;
+  shortcutId?: string;
   onOpen: () => void;
   children: React.ReactNode;
 }) {
@@ -1063,6 +1065,7 @@ function SessionRow({
 
   const hasNote = !!noteText?.trim();
   const listening = listensOnPorts(session);
+  const trustedUntil = useUI((s) => s.trustedSessions[session.id]);
   // Right-click and the 3-dot button open different Radix menus over the same
   // items; the button stays lit while either is up.
   const [menuOpen, setMenuOpen] = useState(false);
@@ -1213,6 +1216,14 @@ function SessionRow({
             {displayName}
           </span>
           <div className="-my-0.5 flex shrink-0 items-center gap-0.5">
+            {trustedUntil && (
+              <IndicatorButton
+                label={`Programs here act without asking until ${trustEnd(trustedUntil)}`}
+                onOpen={() => showTrust(session.id)}
+              >
+                <ShieldOff className="size-3.5 text-amber-500" data-testid="trust-indicator" />
+              </IndicatorButton>
+            )}
             {listening && (
               <IndicatorButton
                 label="Listening ports"

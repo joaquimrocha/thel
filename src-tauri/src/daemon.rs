@@ -1953,12 +1953,22 @@ impl Daemon {
             Request::SendKeys { terminal, .. } | Request::Close { terminal } => Some(terminal.clone()),
             _ => None,
         };
-        let (caller_session, target_session) = {
+        let (caller_session, target_session, own_session) = {
             let dir = self.directory.lock();
             let label = |t: &str| {
                 crate::session::session_of(&dir, t).map(|(_, s)| crate::session::session_label(&dir, &s.id, &s.name))
             };
-            (label(caller), target.as_deref().and_then(label))
+            let session_id = |t: &str| crate::session::session_of(&dir, t).map(|(_, s)| s.id.clone());
+            // pin_session already turned a session name into its id.
+            let acts_on = match req {
+                Request::SendKeys { terminal, .. } | Request::Close { terminal } => session_id(terminal),
+                Request::Terminal { session, .. } | Request::Note { session, .. } | Request::CloseSession { session } => {
+                    session.clone()
+                }
+                _ => None,
+            };
+            let own = session_id(caller);
+            (label(caller), target.as_deref().and_then(label), own.is_some() && acts_on == own)
         };
         let approval = Approval {
             req: self.next_approval.fetch_add(1, Ordering::Relaxed),
@@ -1971,6 +1981,7 @@ impl Daemon {
             program: peer.program.and_then(|(pid, start)| exe_of(pid, start)),
             sandboxed: peer.sandboxed,
             once: req.closes(),
+            own_session,
         };
         let (tx, rx) = sync_channel(1);
         {
@@ -3806,6 +3817,7 @@ mod tests {
                 let waiter = ask_bg(&d, &peer, keys());
                 let a = first_approval(&d);
                 assert_eq!(a.target.as_deref(), Some("caller"));
+                assert!(a.own_session);
                 assert_eq!(a.window.as_deref(), Some("main"));
                 // The terminal's process stands in for the sandboxed program.
                 assert!(a.program.is_some_and(|p| p.starts_with('/')), "names the program");
@@ -3891,7 +3903,7 @@ mod tests {
         assert_eq!(d.session(&inside, Request::Close { terminal: "nope".into() }).error.as_deref(), Some("no terminal by that id"));
         assert!(d.approvals.lock().is_empty(), "nothing to close, nothing asked");
         let (a, reply) = answer(&inside, close(), false, false);
-        assert!(!a.sandboxed && a.once);
+        assert!(!a.sandboxed && a.once && a.own_session);
         assert_eq!((a.summary.as_str(), a.target.as_deref()), ("close terminal other", Some("other")));
         assert_eq!(reply.error.as_deref(), Some("denied in thel"));
         assert!(d.tabs.lock().contains_key("other"));
@@ -3910,6 +3922,7 @@ mod tests {
         assert_eq!(next_close(&mut gui), Closing::Terminal { id: "other".into() });
         let (a, reply) = answer(&inside, Request::CloseSession { session: None }, true, false);
         assert_eq!(a.summary, "close session \"api\", with all its terminals and its notes");
+        assert!(a.own_session);
         assert!(reply.error.is_none());
         assert_eq!(next_close(&mut gui), Closing::Session { id: "s1".into() });
 
@@ -3920,6 +3933,19 @@ mod tests {
         let (_, reply) = answer(&inside, close(), true, false);
         assert!(reply.error.is_none());
         assert!(!d.tabs.lock().contains_key("other"), "ended by the daemon");
+
+        // Another session's terminal is not the caller's own.
+        d.open("web", "sh".into(), vec![], Some("/".into()), None, 80, 24, None, None).unwrap();
+        d.directory.lock().insert(
+            "main".into(),
+            vec![
+                DirSession { id: "s1".into(), name: "api".into(), terminals: vec!["caller".into()] },
+                DirSession { id: "s2".into(), name: "web".into(), terminals: vec!["web".into()] },
+            ],
+        );
+        let (a, _) = answer(&inside, Request::Close { terminal: "web".into() }, false, false);
+        assert!(!a.own_session);
+        d.kill("web");
         d.kill("caller");
     }
 

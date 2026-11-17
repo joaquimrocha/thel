@@ -88,14 +88,21 @@ and a check of the caller's uid). On top of that, `thel session`:
   allow everything from that program, named in the prompt, until it exits;
   a program the daemon can't name can only be allowed once.
   That covers whatever it runs too, such as build scripts and tests; another
-  sandboxed program in the same terminal asks again. A terminal started
+  sandboxed program in the same terminal asks again. You can also allow
+  every program in the caller's session to act on that session for an hour.
+  thel answers those for you without asking, closes included, until the hour
+  is up, you press Stop on the notice at the top of the window, or thel
+  restarts. Hide puts the notice away into a shield beside the session in the
+  sidebar, which brings it back. Requests that reach another session, or start a
+  new one, still ask. A terminal started
   this way comes back as a plain shell when thel restores it, so a yes runs
   the command once. A sandboxed caller's list shows its own session and those
   it started without asking; `list -a`, for the rest, asks. Reading notes
   asks too, since they can hold anything you wrote.
 - **Asks you before closing anything.** `close` and `close-session` wait for
   your yes whoever asks, sandboxed or not, even a program you allowed
-  everything. A yes holds for that one close. Without a window open, a
+  everything, unless you allowed its session for an hour and the close is in
+  that session. Otherwise a yes holds for that one close. Without a window open, a
   terminal no window shows is ended by the daemon, and a session can't be
   closed.
 - **Keeps the prompt honest.** A terminal gets one question at a time; a

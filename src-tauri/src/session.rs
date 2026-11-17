@@ -322,6 +322,9 @@ pub struct Approval {
     pub sandboxed: bool,
     /// A yes holds for this request alone: the prompt offers no yes for good.
     pub once: bool,
+    /// The request acts only on the caller's own session, which is all an
+    /// hour-long yes for that session covers.
+    pub own_session: bool,
 }
 
 /// `req` in words, for the approval prompt. `session` is how it names the
