@@ -227,6 +227,16 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => {},
   },
   {
+    id: "terminal-copy-last-output",
+    description: "Copy the last command's output",
+    terminalOnly: true,
+    defaultCombo: def(
+      { code: "KeyO", meta: true, alt: true, shift: true },
+      { code: "KeyO", ctrl: true, alt: true, shift: true },
+    ),
+    run: () => {},
+  },
+  {
     id: "terminal-scroll-top",
     description: "Scroll to the top of the output",
     terminalOnly: true,

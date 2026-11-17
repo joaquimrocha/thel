@@ -2,6 +2,7 @@ import { test, gotoApp, expect } from "./app";
 import type { Page } from "@playwright/test";
 
 interface MockWindow {
+  __MOCK__: { clipboard?: string };
   __TAURI_INTERNALS__: { __emitTerminal(index: number, data: string): void };
   __AUTOMATION__: {
     terminals(): Record<string, string>;
@@ -73,4 +74,32 @@ test("Home and End shortcuts jump to the ends of the scrollback", async ({ page 
   await expect.poll(() => topLine(page)).toMatch(/start$/);
   await page.keyboard.press("Control+Shift+End");
   await expect.poll(() => topLine(page)).toBe(bottom);
+});
+
+const clipboard = (page: Page) =>
+  page.evaluate(() => (window as never as MockWindow).__MOCK__.clipboard ?? "");
+
+test("the last command's output is copied from its OSC 133 marks", async ({ page }) => {
+  const prompt = "\x1b]133;A\x07$ ";
+  const run = (cmd: string, out: string) => `${prompt}${cmd}\r\n\x1b]133;C\x07${out}`;
+  await terminalWithPrompts(
+    page,
+    run("ls", "old.txt\r\n") + run("make", "built a\r\nbuilt b\r\n") + prompt,
+  );
+  await page.keyboard.press("Control+Alt+Shift+O");
+  await expect.poll(() => clipboard(page)).toBe("built a\nbuilt b");
+});
+
+test("copying the output of a command that printed nothing says so", async ({ page }) => {
+  const prompt = "\x1b]133;A\x07$ ";
+  await terminalWithPrompts(page, `${prompt}cd /tmp\r\n\x1b]133;C\x07${prompt}`);
+  await page.keyboard.press("Control+Alt+Shift+O");
+  await expect(page.getByText("The last command printed nothing.")).toBeVisible();
+});
+
+test("copying the last output says so without prompt marks", async ({ page }) => {
+  await terminalWithPrompts(page, lines("a"));
+  await page.keyboard.press("Control+Alt+Shift+O");
+  await expect(page.getByText(/No command output to copy/)).toBeVisible();
+  expect(await clipboard(page)).toBe("");
 });

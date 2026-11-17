@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { promptTarget } from "./promptNav";
+import { lastOutputRange, promptTarget } from "./promptNav";
 
 describe("promptTarget", () => {
   const lines = [10, 50, 90];
@@ -18,5 +18,29 @@ describe("promptTarget", () => {
     expect(promptTarget(lines, 10, -1)).toBeUndefined();
     expect(promptTarget(lines, 90, 1)).toBeUndefined();
     expect(promptTarget([], 5, -1)).toBeUndefined();
+  });
+});
+
+describe("lastOutputRange", () => {
+  it("spans from the last output mark to the prompt after it", () => {
+    expect(lastOutputRange([0, 5, 12], [1, 6], 12)).toEqual({ start: 6, end: 12 });
+  });
+
+  it("reaches the cursor while the command still runs", () => {
+    expect(lastOutputRange([0, 5], [1, 6], 20)).toEqual({ start: 6, end: 21 });
+  });
+
+  it("starts after the previous prompt's line without output marks", () => {
+    expect(lastOutputRange([0, 5, 12], [], 12)).toEqual({ start: 6, end: 12 });
+  });
+
+  it("ignores an output mark from an older command", () => {
+    expect(lastOutputRange([0, 5, 12], [1], 12)).toEqual({ start: 6, end: 12 });
+  });
+
+  it("finds nothing for a command with no output or a first prompt", () => {
+    expect(lastOutputRange([0, 1], [], 1)).toBeUndefined();
+    expect(lastOutputRange([3], [], 3)).toBeUndefined();
+    expect(lastOutputRange([], [], 0)).toBeUndefined();
   });
 });

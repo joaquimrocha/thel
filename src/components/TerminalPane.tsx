@@ -49,7 +49,7 @@ import {
 } from "@/lib/clipboard";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { comboMatches } from "@/lib/keymap";
-import { promptTarget } from "@/lib/promptNav";
+import { lastOutputRange, promptTarget } from "@/lib/promptNav";
 import { effectiveCombo, shortcutLabel } from "@/store/keybindings";
 import { usePrefs } from "@/store/prefs";
 import { toast } from "sonner";
@@ -266,6 +266,7 @@ export const TerminalPane = memo(function TerminalPane({
   // Set by the mount effect, which owns copy mode's state; lets the find bar
   // (rendered out here) start the mode on the match it just highlighted.
   const enterCopyModeRef = useRef<(() => void) | null>(null);
+  const copyLastOutputRef = useRef<(() => void) | null>(null);
   // Same trick the other way: the key handler is registered once at mount, so
   // it reads the current opener through a ref instead of closing over a stale
   // one.
@@ -479,6 +480,8 @@ export const TerminalPane = memo(function TerminalPane({
     // Where the shell's prompts are, from its OSC 133;A marks. The daemon keeps
     // these in the scrollback it replays, so a reattach rebuilds them.
     let prompts: IMarker[] = [];
+    // And where each command's output starts, from OSC 133;C.
+    let outputs: IMarker[] = [];
     const jumpToPrompt = (dir: 1 | -1) => {
       if (term.buffer.active.type !== "normal") return;
       const lines = prompts.filter((m) => !m.isDisposed).map((m) => m.line);
@@ -491,14 +494,44 @@ export const TerminalPane = memo(function TerminalPane({
       if (line !== undefined) term.scrollToLine(line);
       else if (dir > 0) term.scrollToBottom();
     };
+    const copyLastOutput = () => {
+      const buf = term.buffer.active;
+      const live = (marks: IMarker[]) => marks.filter((m) => !m.isDisposed).map((m) => m.line);
+      const range =
+        buf.type === "normal"
+          ? lastOutputRange(live(prompts), live(outputs), buf.baseY + buf.cursorY)
+          : undefined;
+      const text = range
+        ? bufferText({
+            length: range.end - range.start,
+            getLine: (i) => buf.getLine(range.start + i),
+          })
+        : "";
+      if (!text) {
+        toast(
+          buf.type !== "normal"
+            ? "Quit the full-screen program to copy the last command's output."
+            : live(prompts).length
+              ? "The last command printed nothing."
+              : "No command output to copy. It needs a shell that marks its prompts (OSC 133).",
+        );
+        return;
+      }
+      void copyText(text);
+      notifyCopied("raw");
+    };
+    copyLastOutputRef.current = copyLastOutput;
     const osc133Disp = term.parser.registerOscHandler(133, (data) => {
-      if (data[0] !== "A" || term.buffer.active.type !== "normal") return true;
+      const kind = data[0];
+      if ((kind !== "A" && kind !== "C") || term.buffer.active.type !== "normal") return true;
       // Marks that left the scrollback are disposed, and a shell repainting a
-      // prompt marks its line again: dropping both keeps this list bounded.
-      prompts = prompts.filter((m) => !m.isDisposed);
+      // prompt marks its line again: dropping both keeps each list bounded.
+      const list = (kind === "A" ? prompts : outputs).filter((m) => !m.isDisposed);
       const mark = term.registerMarker(0);
-      if (prompts[prompts.length - 1]?.line === mark.line) mark.dispose();
-      else prompts.push(mark);
+      if (list[list.length - 1]?.line === mark.line) mark.dispose();
+      else list.push(mark);
+      if (kind === "A") prompts = list;
+      else outputs = list;
       return true;
     });
     term.attachCustomKeyEventHandler((e) => {
@@ -556,6 +589,11 @@ export const TerminalPane = memo(function TerminalPane({
       if (matches(e, "terminal-copy-all")) {
         e.preventDefault();
         copyTermOutput(term);
+        return false;
+      }
+      if (matches(e, "terminal-copy-last-output")) {
+        e.preventDefault();
+        copyLastOutput();
         return false;
       }
       if (matches(e, "terminal-copy-mode")) {
@@ -1217,6 +1255,10 @@ export const TerminalPane = memo(function TerminalPane({
         >
           Copy all output
           <ContextMenuShortcut>{shortcutLabel("terminal-copy-all")}</ContextMenuShortcut>
+        </ContextMenuItem>
+        <ContextMenuItem onSelect={() => copyLastOutputRef.current?.()}>
+          Copy last command output
+          <ContextMenuShortcut>{shortcutLabel("terminal-copy-last-output")}</ContextMenuShortcut>
         </ContextMenuItem>
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={pasteClipboard}>
