@@ -27,6 +27,7 @@ import {
 import {
   closeTerminalConfirmed,
   closeAllTerminals,
+  closeTerminalsToRight,
   toggleMaximizePane,
 } from "@/lib/actions";
 import { useUI } from "@/store/ui";
@@ -435,6 +436,13 @@ export function TerminalTabs({
                 Close
                 <ContextMenuShortcut>{shortcutLabel("close-terminal")}</ContextMenuShortcut>
               </ContextMenuItem>
+              {group.terminals[group.terminals.length - 1].id !== t.id && (
+                <ContextMenuItem
+                  onSelect={() => setTimeout(() => closeTerminalsToRight(t.id), 0)}
+                >
+                  Close to the right
+                </ContextMenuItem>
+              )}
             </ContextMenuContent>
           </ContextMenu>
         ))}

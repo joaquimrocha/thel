@@ -191,6 +191,25 @@ export function closeAllTerminals(groupId?: string) {
   });
 }
 
+/** Close the terminals after `terminalId` in its pane's tab strip, after one confirmation. */
+export function closeTerminalsToRight(terminalId: string) {
+  const { sessions, closeTerminal } = useSessions.getState();
+  const terminals =
+    sessions
+      .flatMap((s) => s.groups)
+      .find((g) => g.terminals.some((t) => t.id === terminalId))?.terminals ?? [];
+  const i = terminals.findIndex((t) => t.id === terminalId);
+  const ids = terminals.slice(i + 1).map((t) => t.id);
+  if (ids.length === 0) return;
+  const n = ids.length === 1 ? "terminal" : `${ids.length} terminals`;
+  useUI.getState().requestConfirm({
+    title: "Close terminals to the right?",
+    description: `This closes the ${n} to the right of this one.`,
+    confirmLabel: "Close to the right",
+    onConfirm: () => ids.forEach((id) => closeTerminal(id)),
+  });
+}
+
 /** Cycle the focused split pane within the active session (+1 next, -1 prev). */
 export function cyclePane(dir: 1 | -1) {
   const { sessions, activeSessionId, setActiveGroup } = useSessions.getState();

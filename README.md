@@ -43,9 +43,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   strip of terminals. Drag tabs to reorder them or move them between panes, and
   drag the line between panes to resize them, or even them all out with a
   shortcut. Panes without focus are dimmed (a setting turns it off). Maximize a
-  pane to see it alone, or swap a pane with the next one. A new terminal opens
-  wherever the one you were last in had got to; a setting pins them to the
-  session's own folder instead.
+  pane to see it alone, swap a pane with the next one, or close the terminals to
+  a tab's right from its menu. A new terminal opens wherever the one you were
+  last in had got to; a setting pins them to the session's own folder instead.
 - **Status and notifications.** A live "working" dot while a command runs, and
   auto-detected attention: a finished command, a bell, a coding agent that's done
   and waiting, or an exit. Raises an in-app dot plus an OS banner when the window

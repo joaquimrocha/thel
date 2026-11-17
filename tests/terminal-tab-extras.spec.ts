@@ -278,3 +278,27 @@ test("the find bar survives a trip to another tab", async ({ page }) => {
   await page.getByTestId("terminal-tab").first().click();
   await expect(findInput(page)).toHaveValue("needle");
 });
+
+test("a tab's menu closes the terminals to its right", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const tabs = page.locator('[data-testid="terminal-tab"]');
+  const newTerminal = page.getByRole("button", { name: "New terminal in this pane" }).first();
+  await newTerminal.click({ force: true });
+  await newTerminal.click({ force: true });
+  await expect(tabs).toHaveCount(3);
+  const first = await tabs.nth(0).textContent();
+
+  await tabs.nth(0).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close to the right" }).click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "This closes the 2 terminals to the right of this one.",
+  );
+  await page.getByRole("button", { name: "Close to the right" }).click();
+  await expect(tabs).toHaveCount(1);
+  await expect(tabs).toHaveText(first!);
+
+  await tabs.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Rename" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Close to the right" })).toHaveCount(0);
+});
