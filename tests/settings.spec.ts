@@ -101,3 +101,18 @@ test("the sidebar button opens the command palette", async ({ page }) => {
     page.getByPlaceholder("Type a command or search sessions..."),
   ).toBeVisible();
 });
+
+test("scrollback lines are kept within the setting's bounds", async ({ page }) => {
+  await gotoApp(page);
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  const input = page.getByLabel("Scrollback lines");
+  await expect(input).toHaveValue("2000");
+  await input.fill("99999");
+  await input.press("Enter");
+  await expect(input).toHaveValue("50000");
+  await input.fill("8000");
+  await input.press("Tab");
+  await expect(input).toHaveValue("8000");
+  expect(await page.evaluate(() => localStorage.getItem("thel.scrollback"))).toBe("8000");
+});

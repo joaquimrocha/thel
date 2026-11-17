@@ -214,9 +214,7 @@ function createXterm(
     minimumContrastRatio: contrastRatio(usePrefs.getState().minimumContrast),
     cursorBlink: true,
     allowProposedApi: true,
-    // Matches a common default history limit. Kept modest to bound per-terminal
-    // memory (each line costs cells + WebGL textures); make configurable later.
-    scrollback: 2000,
+    scrollback: usePrefs.getState().scrollback,
     theme: terminalScheme(usePrefs.getState().terminalScheme),
     // OSC 8 hyperlinks, which is what `ls --hyperlink` emits. xterm parses them
     // either way but drops them on the floor without a handler, and skips every
@@ -953,6 +951,11 @@ export const TerminalPane = memo(function TerminalPane({
     const term = termRef.current;
     if (term) term.options.theme = terminalScheme(schemeId);
   }, [schemeId]);
+
+  const scrollback = usePrefs((s) => s.scrollback);
+  useEffect(() => {
+    if (termRef.current) termRef.current.options.scrollback = scrollback;
+  }, [scrollback]);
 
   const minimumContrast = usePrefs((s) => s.minimumContrast);
   useEffect(() => {

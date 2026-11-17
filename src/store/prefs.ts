@@ -1,6 +1,8 @@
 import { create } from "zustand";
 import { emit, listen } from "@tauri-apps/api/event";
 import {
+  clampScrollback,
+  SCROLLBACK_DEFAULT,
   clampZoomOffset,
   DEFAULT_SCHEME,
   TERMINAL_SCHEMES,
@@ -32,6 +34,7 @@ const OPTION_META_KEY = "thel.optionAsMeta";
 const MIN_CONTRAST_KEY = "thel.minimumContrast";
 const FONT_FAMILY_KEY = "thel.fontFamily";
 const SCHEME_KEY = "thel.terminalScheme";
+const SCROLLBACK_KEY = "thel.scrollback";
 const EDITOR_KEY = "thel.editorCommand";
 
 function toScheme(v: unknown): TerminalSchemeId {
@@ -86,7 +89,8 @@ function persistStr(key: string, value: string): void {
 
 function readNum(key: string, def: number): number {
   if (typeof localStorage === "undefined") return def;
-  const n = Number(localStorage.getItem(key));
+  const v = localStorage.getItem(key);
+  const n = v === null ? NaN : Number(v);
   return Number.isFinite(n) ? n : def;
 }
 
@@ -125,6 +129,9 @@ interface PrefsState {
   setFontFamily: (value: string) => void;
   terminalScheme: TerminalSchemeId;
   setTerminalScheme: (value: TerminalSchemeId) => void;
+  // Lines each terminal keeps above the screen.
+  scrollback: number;
+  setScrollback: (value: number) => void;
   // The command a Ctrl+clicked path opens in, with {file}, {line} and {col};
   // empty means the default app.
   editorCommand: string;
@@ -206,6 +213,12 @@ export const usePrefs = create<PrefsState>((set) => ({
   setTerminalScheme: (terminalScheme) => {
     persistStr(SCHEME_KEY, terminalScheme);
     set({ terminalScheme });
+  },
+  scrollback: clampScrollback(readNum(SCROLLBACK_KEY, SCROLLBACK_DEFAULT)),
+  setScrollback: (value) => {
+    const scrollback = clampScrollback(value);
+    persistNum(SCROLLBACK_KEY, scrollback);
+    set({ scrollback });
   },
   editorCommand:
     (typeof localStorage === "undefined" ? null : localStorage.getItem(EDITOR_KEY)) ?? "",
@@ -325,6 +338,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [MIN_CONTRAST_KEY]: (v) => usePrefs.getState().setMinimumContrast(Boolean(v)),
   [SCHEME_KEY]: (v) => usePrefs.getState().setTerminalScheme(toScheme(v)),
   [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
+  [SCROLLBACK_KEY]: (v) => usePrefs.getState().setScrollback(Number(v)),
   [EDITOR_KEY]: (v) => usePrefs.getState().setEditorCommand(String(v ?? "")),
 };
 

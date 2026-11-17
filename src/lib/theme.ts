@@ -230,6 +230,20 @@ export function clampZoomOffset(offset: number): number {
  */
 export const contrastRatio = (on: boolean) => (on ? 4.5 : 1);
 
+/** Lines of scrollback a terminal keeps when the setting is untouched. */
+export const SCROLLBACK_DEFAULT = 2000;
+/** The most lines of scrollback the setting allows. */
+export const SCROLLBACK_MAX = 50000;
+/** The fewest lines of scrollback the setting allows. */
+export const SCROLLBACK_MIN = 100;
+
+/** `v` as a whole number of scrollback lines within the setting's bounds. */
+export function clampScrollback(v: number): number {
+  return Number.isFinite(v)
+    ? Math.round(Math.min(SCROLLBACK_MAX, Math.max(SCROLLBACK_MIN, v)))
+    : SCROLLBACK_DEFAULT;
+}
+
 /** Effective terminal font size (px) for a given zoom offset. */
 export function zoomedFontSize(offset: number): number {
   return Math.max(ZOOM_FONT_MIN, Math.min(ZOOM_FONT_MAX, cached.fontSize + offset));

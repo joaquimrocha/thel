@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  clampScrollback,
   DEFAULT_SCHEME,
   findDecorations,
   TERMINAL_SCHEMES,
@@ -59,6 +60,16 @@ describe.each(Object.entries(TERMINAL_SCHEMES))("%s", (_id, { theme }) => {
     expect(contrast(parse(theme.foreground!), parse(d.matchBackground))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(parse(d.matchBorder), bg)).toBeGreaterThanOrEqual(3);
   });
+});
+
+describe("clampScrollback", () => {
+  it.each([
+    [5000, 5000],
+    [1234.6, 1235],
+    [10, 100],
+    [1e9, 50000],
+    [NaN, 2000],
+  ])("%s becomes %s", (v, want) => expect(clampScrollback(v)).toBe(want));
 });
 
 describe("terminalFontFamily", () => {

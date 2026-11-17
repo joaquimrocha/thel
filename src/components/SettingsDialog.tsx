@@ -31,7 +31,14 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { useUI } from "@/store/ui";
 import { useTheme } from "@/store/theme";
 import { usePrefs, type SessionsOnClose } from "@/store/prefs";
-import { zoomedFontSize, TERMINAL_SCHEMES, type TerminalSchemeId } from "@/lib/theme";
+import {
+  zoomedFontSize,
+  SCROLLBACK_MAX,
+  SCROLLBACK_MIN,
+  clampScrollback,
+  TERMINAL_SCHEMES,
+  type TerminalSchemeId,
+} from "@/lib/theme";
 import { isMac, runsDaemon } from "@/lib/platform";
 import { openUrl } from "@/lib/pty";
 import { cn, inputClass } from "@/lib/utils";
@@ -102,6 +109,13 @@ export function SettingsDialog() {
   const setDimInactivePanes = usePrefs((s) => s.setDimInactivePanes);
   const terminalZoom = usePrefs((s) => s.terminalZoom);
   const setTerminalZoom = usePrefs((s) => s.setTerminalZoom);
+  const scrollback = usePrefs((s) => s.scrollback);
+  const setScrollback = usePrefs((s) => s.setScrollback);
+  const commitScrollback = (input: HTMLInputElement) => {
+    const v = Number.isNaN(input.valueAsNumber) ? scrollback : clampScrollback(input.valueAsNumber);
+    setScrollback(v);
+    input.value = String(v);
+  };
   const customTitlebar = usePrefs((s) => s.customTitlebar);
   const setCustomTitlebar = usePrefs((s) => s.setCustomTitlebar);
   const newTerminalInSessionDir = usePrefs((s) => s.newTerminalInSessionDir);
@@ -320,6 +334,31 @@ export function SettingsDialog() {
                     Reset
                   </Button>
                 )}
+              </div>
+              <div className="space-y-1">
+                <label className="flex items-center gap-2 text-sm">
+                  <span>Scrollback</span>
+                  <input
+                    key={scrollback}
+                    type="number"
+                    min={SCROLLBACK_MIN}
+                    max={SCROLLBACK_MAX}
+                    step={1000}
+                    defaultValue={scrollback}
+                    onBlur={(e) => commitScrollback(e.currentTarget)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") commitScrollback(e.currentTarget);
+                    }}
+                    aria-label="Scrollback lines"
+                    className={cn(inputClass, "w-28 tabular-nums")}
+                  />
+                  <span>lines</span>
+                </label>
+                <p className="text-xs text-muted-foreground">
+                  Up to {SCROLLBACK_MAX.toLocaleString()}. When you switch sessions, a
+                  terminal keeps about 512 bytes of output per line, 16 MB at most, so a
+                  long progress bar can cut it short.
+                </p>
               </div>
             </TabsContent>
 
