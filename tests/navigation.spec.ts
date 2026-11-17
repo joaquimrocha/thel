@@ -135,4 +135,6 @@ test("palette search ignores ids, and Ctrl+Alt+F lists terminals", async ({ page
   // Digits found in order in nearly every UUID, and in no name.
   await input.fill("t:0123");
   await expect(page.getByRole("option")).toHaveCount(0);
+  await input.fill("s:0123");
+  await expect(page.getByRole("option")).toHaveCount(0);
 });

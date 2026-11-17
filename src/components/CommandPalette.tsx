@@ -151,10 +151,10 @@ export function CommandPalette({ open, onOpenChange }: Props) {
                 return (
                   <Item
                     key={s.id}
-                    // Append the id so two same-named sessions don't collapse to
-                    // one cmdk item (it dedups by value); the name keeps it
-                    // searchable.
-                    value={`${s.name} ${s.id}`}
+                    // cmdk dedups by value, so the id keeps two same-named
+                    // sessions apart.
+                    value={s.id}
+                    keywords={[s.name]}
                     onSelect={() => run(() => setActiveSession(s.id))}
                   >
                     <ArrowRight className="size-4" /> {s.name}
