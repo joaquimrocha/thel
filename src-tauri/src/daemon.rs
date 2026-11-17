@@ -88,9 +88,34 @@ const MAX_SANDBOXED_FRAME: usize = 1024 * 1024;
 // longer one is refused rather than cut, so the user sees all of what they
 // allow.
 const APPROVAL_SUMMARY_MAX: usize = 4096;
-/// Raw normal-screen output kept per tab (bytes) and replayed on reattach so the
-/// client gets real scrollback. ponytail: fixed cap; make configurable later.
-const MAX_SCROLLBACK_BYTES: usize = 512 * 1024;
+/// A tab's replayed scrollback never holds more bytes than this, whatever its
+/// line count. 50,000 lines of colorful output fit in it.
+const MAX_SCROLLBACK_BYTES: usize = 16 * 1024 * 1024;
+/// Bytes a tab may keep per line of scrollback it is asked for, between a
+/// floor and MAX_SCROLLBACK_BYTES. Output with few newlines, like a progress
+/// bar redrawn in place, fills the bytes and not the lines, so the line count
+/// alone would let every such tab hold the full cap.
+const SCROLLBACK_BYTES_PER_LINE: usize = 512;
+const MIN_SCROLLBACK_BYTES: usize = 512 * 1024;
+/// Lines of scrollback a tab keeps for a client that does not say, as the
+/// GUI's default setting does.
+const DEFAULT_SCROLLBACK_LINES: usize = 2000;
+/// The most lines of scrollback a client may ask a tab to keep, the GUI's own
+/// limit. It keeps a client's count from overflowing once the rows are added.
+const MAX_SCROLLBACK_LINES: usize = 50_000;
+
+/// Lines a tab's scrollback keeps: the client's count, or the default, plus
+/// the rows on screen.
+fn kept_lines(scrollback: Option<usize>, rows: u16) -> usize {
+    scrollback
+        .unwrap_or(DEFAULT_SCROLLBACK_LINES)
+        .min(MAX_SCROLLBACK_LINES)
+        + usize::from(rows)
+}
+
+/// The most snapshot bytes in one OUTPUT frame. A full scrollback alone is as
+/// big as a frame may be, so a reattach sends it in pieces.
+const SNAPSHOT_CHUNK: usize = 4 * 1024 * 1024;
 
 // Frame types: [u8 type][u32 LE len][payload].
 const CONTROL: u8 = 0; // JSON: Hello/HelloReply, Command (c→d), Event (d→c)
@@ -499,6 +524,10 @@ enum Command {
         rows: u16,
         #[serde(default)]
         replay: Replay,
+        /// Lines of scrollback the client keeps; the tab keeps as many for a
+        /// reattach, plus a screen. None leaves the tab's count as it is.
+        #[serde(default)]
+        scrollback: Option<usize>,
     },
     Resize {
         id: String,
@@ -764,7 +793,7 @@ struct TabShared {
     // Raw output captured while on the normal screen, replayed on reattach so the
     // client has scrollback. Alt-screen output is excluded (it has no scrollback
     // and the VTE snapshot covers it).
-    scrollback: VecDeque<u8>,
+    scrollback: Scrollback,
     subscribers: Vec<Subscriber>,
     // Listeners as last pushed by ports_monitor, for a client that attaches.
     ports: Vec<crate::pty::ListenPort>,
@@ -779,7 +808,8 @@ struct TabShared {
 /// screen, plus the authoritative VTE snapshot when the tab is on the alternate
 /// screen (where raw replay would be the thing that breaks).
 fn snapshot(sh: &TabShared) -> Vec<u8> {
-    let mut out = strip_queries(&sh.scrollback.iter().copied().collect::<Vec<u8>>());
+    let (older, newer) = sh.scrollback.bytes.as_slices();
+    let mut out = strip_queries(&[older, newer].concat());
     if sh.parser.screen().alternate_screen() {
         // The scrollback still has to go first, and the switch has to be
         // explicit: contents_formatted() is only grid contents, no mode change.
@@ -1313,6 +1343,7 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
             cols,
             rows,
             replay,
+            scrollback,
         } => {
             // A terminal started for `thel session` runs once: a GUI opening it
             // attaches to it, or gets its exit when it already ended. Under the
@@ -1330,13 +1361,19 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
             if let Some((exited, shared)) = waiting {
                 daemon.broadcast(&Event::Claimed { terminal: id.clone() });
                 match shared {
-                    Some(shared) => reattach(&mut shared.lock(), &id, client, replay),
+                    Some(shared) => {
+                        let mut sh = shared.lock();
+                        if scrollback.is_some() {
+                            sh.scrollback.set_lines(kept_lines(scrollback, rows));
+                        }
+                        reattach(&mut sh, &id, client, replay)
+                    }
                     None => {
                         let ev = Event::TabExited { id, code: exited.flatten() };
                         client.enqueue(Arc::new(control_json(&ev)));
                     }
                 }
-            } else if let Err(message) = daemon.open(&id, command, args, cwd, env, cols, rows, Some((client, replay))) {
+            } else if let Err(message) = daemon.open(&id, command, args, cwd, env, cols, rows, scrollback, Some((client, replay))) {
                 client.enqueue(Arc::new(control_json(&Event::Error { id, message })));
             }
         }
@@ -1401,7 +1438,12 @@ fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>, replay: Replay) 
         Replay::Screen => snapshot(sh),
         Replay::Title => sh.parser.screen().title_formatted(),
     };
-    client.enqueue(Arc::new(frame_bytes(OUTPUT, &id_payload(id, &snap))));
+    if snap.is_empty() {
+        client.enqueue(Arc::new(frame_bytes(OUTPUT, &id_payload(id, &snap))));
+    }
+    for chunk in snap.chunks(SNAPSHOT_CHUNK) {
+        client.enqueue(Arc::new(frame_bytes(OUTPUT, &id_payload(id, chunk))));
+    }
     if !sh.ports.is_empty() {
         let ports = sh.ports.clone();
         client.enqueue(Arc::new(control_json(&Event::TabPorts { id: id.to_string(), ports })));
@@ -1459,6 +1501,7 @@ impl Daemon {
         env: Option<HashMap<String, String>>,
         cols: u16,
         rows: u16,
+        scrollback: Option<usize>,
         client: Option<(&Arc<Client>, Replay)>,
     ) -> Result<Arc<Mutex<TabShared>>, String> {
         // Already have this tab: reattach. Snapshot the current screen and
@@ -1466,9 +1509,14 @@ impl Daemon {
         let existing = self.tabs.lock().get(id).map(|t| t.shared.clone());
         if let Some(shared) = existing {
             eprintln!("[thel-daemon] reattach tab {id}");
-            if let Some((client, replay)) = client {
-                reattach(&mut shared.lock(), id, client, replay);
+            let mut sh = shared.lock();
+            if scrollback.is_some() {
+                sh.scrollback.set_lines(kept_lines(scrollback, rows));
             }
+            if let Some((client, replay)) = client {
+                reattach(&mut sh, id, client, replay);
+            }
+            drop(sh);
             return Ok(shared);
         }
 
@@ -1491,7 +1539,7 @@ impl Daemon {
             // No scrollback lines: only the visible screen and the title are
             // ever read from it, and each kept line costs every cell of a row.
             parser: vt100::Parser::new(rows, cols, 0),
-            scrollback: VecDeque::new(),
+            scrollback: Scrollback::new(kept_lines(scrollback, rows)),
             subscribers: Vec::new(),
             ports: Vec::new(),
             idle: false,
@@ -2062,7 +2110,7 @@ impl Daemon {
         let adopt = Adopt { terminal: id.clone(), command, args, cwd, place, sandboxed };
         // The GUI resizes it to its pane when it shows it.
         let a = &adopt;
-        let shared = self.open(&id, a.command.clone(), a.args.clone(), Some(a.cwd.clone()), None, 80, 24, None)?;
+        let shared = self.open(&id, a.command.clone(), a.args.clone(), Some(a.cwd.clone()), None, 80, 24, None, None)?;
         {
             // Listed only once its tab exists, so no Watch replay or Open finds
             // the entry first. A tab that ends marks itself ended before it
@@ -2329,7 +2377,7 @@ fn tab_reader(
                     let was_alt = sh.parser.screen().alternate_screen();
                     sh.parser.process(&buf[..n]);
                     if !was_alt && !sh.parser.screen().alternate_screen() {
-                        keep_scrollback(&mut sh.scrollback, &buf[..n]);
+                        sh.scrollback.push(&buf[..n]);
                     }
                     sh.subscribers.iter().map(|s| s.client.clone()).collect::<Vec<_>>()
                 };
@@ -2353,18 +2401,65 @@ fn tab_reader(
     finish_tab(&daemon, &id, code);
 }
 
-/// Appends `data` to a tab's scrollback, dropping the oldest bytes past
-/// MAX_SCROLLBACK_BYTES. Room is made first and growth stops at the cap, so a
-/// full tab holds the cap, not up to twice it.
-fn keep_scrollback(sb: &mut VecDeque<u8>, data: &[u8]) {
-    let data = &data[data.len().saturating_sub(MAX_SCROLLBACK_BYTES)..];
-    let over = (sb.len() + data.len()).saturating_sub(MAX_SCROLLBACK_BYTES);
-    sb.drain(..over);
-    let need = sb.len() + data.len();
-    if need > sb.capacity() {
-        sb.reserve_exact((sb.capacity() * 2).clamp(need, MAX_SCROLLBACK_BYTES) - sb.len());
+/// A tab's raw normal-screen output for a reattach: its newest `lines` lines,
+/// counted by newline, in no more bytes than `cap()`.
+struct Scrollback {
+    bytes: VecDeque<u8>,
+    newlines: usize,
+    lines: usize,
+}
+
+impl Scrollback {
+    fn new(lines: usize) -> Self {
+        Self { bytes: VecDeque::new(), newlines: 0, lines }
     }
-    sb.extend(data);
+
+    /// Appends `data`, then drops the oldest bytes past the cap and the oldest
+    /// lines past the count. Room is made first and growth stops at the cap,
+    /// so a full tab holds the cap, not up to twice it.
+    fn push(&mut self, data: &[u8]) {
+        let max = self.cap();
+        let data = &data[data.len().saturating_sub(max)..];
+        self.drop_front((self.bytes.len() + data.len()).saturating_sub(max));
+        let need = self.bytes.len() + data.len();
+        if need > self.bytes.capacity() {
+            let cap = (self.bytes.capacity() * 2).clamp(need, max);
+            self.bytes.reserve_exact(cap - self.bytes.len());
+        }
+        self.newlines += data.iter().filter(|&&b| b == b'\n').count();
+        self.bytes.extend(data);
+        self.trim_lines();
+    }
+
+    fn set_lines(&mut self, lines: usize) {
+        self.lines = lines;
+        self.drop_front(self.bytes.len().saturating_sub(self.cap()));
+        self.trim_lines();
+    }
+
+    /// The most bytes this tab keeps, for its line count.
+    fn cap(&self) -> usize {
+        self.lines
+            .saturating_mul(SCROLLBACK_BYTES_PER_LINE)
+            .clamp(MIN_SCROLLBACK_BYTES, MAX_SCROLLBACK_BYTES)
+    }
+
+    /// Keeps `lines` whole lines and the one still being written.
+    fn trim_lines(&mut self) {
+        let Some(mut extra) = self.newlines.checked_sub(self.lines).filter(|&n| n > 0) else {
+            return;
+        };
+        let cut = self.bytes.iter().position(|&b| {
+            extra -= usize::from(b == b'\n');
+            extra == 0
+        });
+        self.drop_front(cut.map_or(0, |i| i + 1));
+    }
+
+    fn drop_front(&mut self, n: usize) {
+        self.newlines -= self.bytes.range(..n).filter(|&&b| b == b'\n').count();
+        self.bytes.drain(..n);
+    }
 }
 
 // ---- GUI side: a single multiplexed connection to the daemon --------------
@@ -2439,6 +2534,7 @@ pub fn open(opts: &CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> 
         cols: opts.cols,
         rows: opts.rows,
         replay: opts.replay,
+        scrollback: opts.scrollback,
     };
     let res = c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default());
     if res.is_err() {
@@ -3073,7 +3169,7 @@ mod tests {
     fn blank_tab() -> TabShared {
         TabShared {
             parser: vt100::Parser::new(24, 80, 100),
-            scrollback: VecDeque::new(),
+            scrollback: Scrollback::new(DEFAULT_SCROLLBACK_LINES),
             subscribers: Vec::new(),
             ports: Vec::new(),
             idle: false,
@@ -3084,7 +3180,7 @@ mod tests {
     fn tab_with(normal: &[u8], alt: &[u8]) -> TabShared {
         let mut sh = blank_tab();
         sh.parser.process(normal);
-        sh.scrollback.extend(normal.iter().copied());
+        sh.scrollback.push(normal);
         // Alt-screen output is deliberately kept out of the scrollback, as the
         // reader does.
         sh.parser.process(alt);
@@ -3114,21 +3210,54 @@ mod tests {
 
     #[test]
     fn scrollback_keeps_the_newest_bytes_in_no_more_than_the_cap() {
-        let mut sb = VecDeque::new();
+        let mut sb = Scrollback::new(usize::MAX);
         let mut written = Vec::new();
-        for i in 0..2000u32 {
+        for i in 0..8000u32 {
             let chunk: Vec<u8> = (0..(i % 7) * 1000 + 77).map(|j| (i + j) as u8).collect();
-            keep_scrollback(&mut sb, &chunk);
+            sb.push(&chunk);
             written.extend_from_slice(&chunk);
         }
-        assert_eq!(sb.len(), MAX_SCROLLBACK_BYTES);
-        assert!(sb.capacity() <= MAX_SCROLLBACK_BYTES, "capacity {}", sb.capacity());
-        assert!(sb.iter().eq(written[written.len() - MAX_SCROLLBACK_BYTES..].iter()));
+        assert_eq!(sb.bytes.len(), MAX_SCROLLBACK_BYTES);
+        assert!(sb.bytes.capacity() <= MAX_SCROLLBACK_BYTES, "capacity {}", sb.bytes.capacity());
+        assert!(sb.bytes.iter().eq(written[written.len() - MAX_SCROLLBACK_BYTES..].iter()));
+        let kept = &written[written.len() - MAX_SCROLLBACK_BYTES..];
+        assert_eq!(sb.newlines, kept.iter().filter(|&&b| b == b'\n').count());
 
         let big = vec![7u8; MAX_SCROLLBACK_BYTES + 10];
-        keep_scrollback(&mut sb, &big);
-        assert_eq!(sb.len(), MAX_SCROLLBACK_BYTES);
-        assert!(sb.iter().all(|&b| b == 7));
+        sb.push(&big);
+        assert_eq!(sb.bytes.len(), MAX_SCROLLBACK_BYTES);
+        assert!(sb.bytes.iter().all(|&b| b == 7));
+        assert_eq!(sb.newlines, 0);
+    }
+
+    #[test]
+    fn scrollback_bytes_follow_the_line_count() {
+        let bar = b"\r[=====>    ] 50%".repeat(200_000);
+        let mut sb = Scrollback::new(DEFAULT_SCROLLBACK_LINES);
+        sb.push(&bar);
+        assert_eq!(sb.bytes.len(), DEFAULT_SCROLLBACK_LINES * SCROLLBACK_BYTES_PER_LINE);
+        assert!(sb.bytes.iter().eq(bar[bar.len() - sb.bytes.len()..].iter()));
+
+        sb.set_lines(10);
+        assert_eq!(sb.bytes.len(), MIN_SCROLLBACK_BYTES);
+        sb.set_lines(MAX_SCROLLBACK_LINES);
+        sb.push(&bar);
+        assert_eq!(sb.bytes.len(), MAX_SCROLLBACK_BYTES.min(MIN_SCROLLBACK_BYTES + bar.len()));
+    }
+
+    #[test]
+    fn scrollback_keeps_the_newest_lines() {
+        let mut sb = Scrollback::new(3);
+        sb.push(b"\x1b[31mone\x1b[0m\r\ntwo\r\nthree\r\nfour\r\nfi");
+        assert!(sb.bytes.iter().eq(b"two\r\nthree\r\nfour\r\nfi".iter()));
+        sb.push(b"ve\r\n");
+        assert!(sb.bytes.iter().eq(b"three\r\nfour\r\nfive\r\n".iter()));
+        sb.set_lines(1);
+        assert!(sb.bytes.iter().eq(b"five\r\n".iter()));
+        assert_eq!(sb.newlines, 1);
+        sb.set_lines(10);
+        sb.push(b"six");
+        assert!(sb.bytes.iter().eq(b"five\r\nsix".iter()));
     }
 
     #[test]
@@ -3211,7 +3340,7 @@ mod tests {
 
     /// Opens tab "caller" running a shell, and returns its pid.
     fn caller_tab(d: &Arc<Daemon>) -> u32 {
-        d.open("caller", "sh".into(), vec![], Some("/".into()), None, 80, 24, None).unwrap();
+        d.open("caller", "sh".into(), vec![], Some("/".into()), None, 80, 24, None, None).unwrap();
         d.tabs.lock()["caller"].child.lock().process_id().unwrap()
     }
 
@@ -3251,6 +3380,7 @@ mod tests {
             cols: 80,
             rows: 24,
             replay: Replay::Screen,
+            scrollback: None,
         };
         d.watchers.lock().push(client.clone());
         dispatch(&d, open, &client, &peer(&d, None, false));
@@ -3295,6 +3425,34 @@ mod tests {
     }
 
     #[test]
+    fn a_client_cannot_ask_for_more_scrollback_than_the_limit() {
+        assert_eq!(kept_lines(None, 24), DEFAULT_SCROLLBACK_LINES + 24);
+        assert_eq!(kept_lines(Some(100), 24), 124);
+        assert_eq!(kept_lines(Some(usize::MAX), 24), MAX_SCROLLBACK_LINES + 24);
+    }
+
+    #[test]
+    fn a_full_scrollback_reattaches_in_frames_the_client_reads() {
+        let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
+        b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let client = Client::spawn(&a).unwrap();
+        let mut sh = blank_tab();
+        sh.scrollback.bytes.extend(std::iter::repeat(b'x').take(MAX_SCROLLBACK_BYTES));
+
+        reattach(&mut sh, "t1", &client, Replay::Screen);
+
+        let mut got = 0;
+        while got < MAX_SCROLLBACK_BYTES {
+            let (ty, p) = read_frame(&mut b).unwrap();
+            assert_eq!(ty, OUTPUT);
+            let (id, data) = parse_id_payload(&p).unwrap();
+            assert_eq!(id, "t1");
+            got += data.len();
+        }
+        assert_eq!(got, MAX_SCROLLBACK_BYTES);
+    }
+
+    #[test]
     fn kill_session_rejects_invalid_sids() {
         // Must safely return without attempting to signal PID 0 or PID 1.
         kill_session(-1);
@@ -3309,12 +3467,12 @@ mod tests {
     fn a_stuck_tab_stalls_no_other() {
         let d = Daemon::new();
         let sh = |script: &str| vec!["-c".to_string(), script.to_string()];
-        d.open("quiet", "sh".into(), sh("sleep 10"), None, None, 80, 24, None).unwrap();
-        d.open("gone", "sh".into(), sh("echo ready; exec </dev/null >/dev/null 2>&1; sleep 10"), None, None, 80, 24, None)
+        d.open("quiet", "sh".into(), sh("sleep 10"), None, None, 80, 24, None, None).unwrap();
+        d.open("gone", "sh".into(), sh("echo ready; exec </dev/null >/dev/null 2>&1; sleep 10"), None, None, 80, 24, None, None)
             .unwrap();
         let gone = d.tabs.lock()["gone"].shared.clone();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !gone.lock().scrollback.iter().copied().collect::<Vec<u8>>().ends_with(b"ready\r\n") {
+        while !gone.lock().scrollback.bytes.iter().copied().collect::<Vec<u8>>().ends_with(b"ready\r\n") {
             assert!(std::time::Instant::now() < deadline, "the second tab never closed its terminal");
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -3707,7 +3865,7 @@ mod tests {
     fn a_close_always_asks_the_user() {
         let d = session_daemon();
         let pid = caller_tab(&d);
-        d.open("other", "sh".into(), vec![], Some("/".into()), None, 80, 24, None).unwrap();
+        d.open("other", "sh".into(), vec![], Some("/".into()), None, 80, 24, None, None).unwrap();
         d.directory.lock().insert(
             "main".into(),
             vec![DirSession { id: "s1".into(), name: "api".into(), terminals: vec!["caller".into(), "other".into()] }],
@@ -3951,6 +4109,7 @@ mod tests {
             cols: 80,
             rows: 24,
             replay: Replay::Screen,
+            scrollback: None,
         };
         assert!(!open.harmless(own));
     }

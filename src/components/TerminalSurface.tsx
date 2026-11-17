@@ -503,8 +503,8 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
         cwd: terminal.cwd,
         cols: 80,
         rows: 24,
-        // The listener only needs the title out of the past output; the
-        // scrollback can be up to 512 KB per tab.
+        // The listener only needs the title out of the past output, not the
+        // scrollback, which can be thousands of lines.
         replay: "title",
       },
       (msg) => {

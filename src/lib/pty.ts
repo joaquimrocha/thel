@@ -21,6 +21,9 @@ export interface CreateOpts {
   // What a reattach replays: the scrollback and screen (the default), or only
   // the title, for a listener that never draws the terminal.
   replay?: "screen" | "title";
+  // Lines of scrollback this client keeps, so the daemon keeps as many for a
+  // reattach. Left out by a client that draws nothing.
+  scrollback?: number;
 }
 
 // The terminal commands run off the main thread, so two calls for one

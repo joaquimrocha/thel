@@ -51,7 +51,7 @@ Communication over the Unix Domain Socket uses length-prefixed frames:
 For each terminal tab, the daemon retains:
 - A `MasterPty` handle.
 - A `vt100::Parser` instance to track the authoritative state of the terminal.
-- A ring buffer containing up to 512 KB of raw output representing normal-screen scrollback.
+- A ring buffer of raw normal-screen output: as many lines as the GUI's scrollback setting plus a screen, sent with each open and reattach, and at most 16 MB.
 
 ### Snapshot Generation
 

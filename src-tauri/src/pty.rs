@@ -58,6 +58,10 @@ pub struct CreateOpts {
     pub rows: u16,
     #[serde(default)]
     pub replay: crate::daemon::Replay,
+    /// Lines of scrollback the client keeps, so a reattach can bring them all
+    /// back. None for a client that draws nothing.
+    #[serde(default)]
+    pub scrollback: Option<usize>,
 }
 
 /// Open a PTY and spawn `command` on its slave, returning the master (kept for

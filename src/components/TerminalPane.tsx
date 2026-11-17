@@ -702,6 +702,7 @@ export const TerminalPane = memo(function TerminalPane({
         cwd: tab.cwd,
         cols: term.cols,
         rows: term.rows,
+        scrollback: term.options.scrollback,
       },
       (msg) => {
         if (closed) return;
