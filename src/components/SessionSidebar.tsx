@@ -1070,8 +1070,7 @@ function SessionRow({
     setMenuOpen(open);
     onMenuOpenChange(open);
   };
-  const items = [
-    { label: "Settings", shortcut: "session-settings", run: () => openSessionSettings(session.id) },
+  const panels = [
     {
       label: "Notes",
       shortcut: "session-notes",
@@ -1092,43 +1091,49 @@ function SessionRow({
         openSessionUsage(session.id);
       },
     },
-    ...(session.cwd
-      ? [
-          {
-            label: "Copy path",
-            shortcut: undefined,
-            run: () =>
-              copyText(session.cwd!).then(
-                () => toast("Copied path"),
-                (e) => toast.error(`Could not copy the path: ${e}`),
-              ),
-          },
-          {
-            label: "Open folder",
-            shortcut: undefined,
-            leavesFocus: true,
-            run: () =>
-              openUrl(fileUrl(session.cwd!)).catch((e) =>
-                toast.error(`Could not open the folder: ${e}`),
-              ),
-          },
-        ]
-      : []),
-    { label: "Close", shortcut: "close-session", run: onClose, destructive: true },
-  ] as const;
+  ];
+  const folder = session.cwd
+    ? [
+        {
+          label: "Copy path",
+          run: () =>
+            copyText(session.cwd!).then(
+              () => toast("Copied path"),
+              (e) => toast.error(`Could not copy the path: ${e}`),
+            ),
+        },
+        {
+          label: "Open folder",
+          leavesFocus: true,
+          run: () =>
+            openUrl(fileUrl(session.cwd!)).catch((e) =>
+              toast.error(`Could not open the folder: ${e}`),
+            ),
+        },
+      ]
+    : [];
+  const settings = [
+    { label: "Settings", shortcut: "session-settings", run: () => openSessionSettings(session.id) },
+  ];
+  const close = [{ label: "Close", shortcut: "close-session", run: onClose, destructive: true }];
+  type MenuEntry = {
+    label: string;
+    shortcut?: string;
+    run: () => unknown;
+    leavesFocus?: boolean;
+    destructive?: boolean;
+  };
   // Most items open something that takes focus itself; defer past the menu's
   // own close so its exit animation doesn't race the dialog's pointer-events
   // lock.
   const selected = useRef(false);
-  const renderItems = (Item: MenuKit["Item"], list: readonly (typeof items)[number][]) =>
+  const renderItems = (Item: MenuKit["Item"], list: MenuEntry[]) =>
     list.map((it) => (
       <Item
         key={it.label}
-        className={cn(
-          "destructive" in it && "focus:bg-destructive focus:text-destructive-foreground",
-        )}
+        className={cn(it.destructive && "focus:bg-destructive focus:text-destructive-foreground")}
         onSelect={() => {
-          selected.current = !("leavesFocus" in it);
+          selected.current = !it.leavesFocus;
           setTimeout(it.run, 0);
         }}
       >
@@ -1136,15 +1141,19 @@ function SessionRow({
         {it.shortcut && <ContextMenuShortcut>{shortcutLabel(it.shortcut)}</ContextMenuShortcut>}
       </Item>
     ));
-  // Close stays last, below the move.
   const menuItems = (kit: MenuKit) => (
     <>
-      {renderItems(kit.Item, items.slice(0, -1))}
+      {renderItems(kit.Item, panels)}
+      {folder.length > 0 && <kit.Separator />}
+      {renderItems(kit.Item, folder)}
+      <kit.Separator />
       <MoveToProfileSub
         kit={kit}
         onMove={(p) => moveSessionsToProfileToasted([session.id], session.name, p)}
       />
-      {renderItems(kit.Item, items.slice(-1))}
+      {renderItems(kit.Item, settings)}
+      <kit.Separator />
+      {renderItems(kit.Item, close)}
     </>
   );
 
