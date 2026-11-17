@@ -60,7 +60,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   jump to the top or bottom of the scrollback.
 - **Keyboard-friendly.** Every major action is reachable from the keyboard,
   through a fuzzy command palette with quick filters or direct shortcuts, and the
-  keymap is fully rebindable and persisted. The palette runs actions too, and a
+  keymap is fully rebindable and persisted. The palette also runs actions and
+  finds terminals by their tab name (Ctrl+Alt+F, ⌘⌥F on macOS), and a
   shortcut jumps back to the session you were in before.
 - **Open paths from output.** Ctrl+click (⌘-click on macOS) a path a program
   printed, like `src/app.ts:12`, to open it in the editor command you set in

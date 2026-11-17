@@ -94,3 +94,45 @@ test("going back from the palette leaves the session history current", async ({ 
   await page.keyboard.press("Control+Alt+Minus");
   await expect(rows.nth(1)).toHaveClass(active);
 });
+
+test("palette finds a terminal by its tab name, and t: lists only terminals", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  await createSession(page);
+  const tabs = page.getByTestId("terminal-tab");
+  await page.getByRole("button", { name: "New terminal in this pane" }).first().click({ force: true });
+  await expect(tabs).toHaveCount(2);
+  await tabs.first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename" }).click();
+  const rename = page.locator("input:focus");
+  await rename.fill("build watcher");
+  await rename.press("Enter");
+  await createSession(page);
+
+  const input = page.getByPlaceholder("Type a command or search sessions...");
+  await page.keyboard.press("Control+Shift+P");
+  await expect(page.getByText("Terminals")).toHaveCount(0);
+  await input.fill("t:");
+  await expect(page.getByText("Sessions")).toHaveCount(0);
+  await expect(page.getByRole("option")).toHaveCount(3);
+
+  await input.fill("t:watcher");
+  await page.getByRole("option", { name: /build watcher/ }).click();
+  await expect(input).toBeHidden();
+  await expect(tabs).toHaveCount(2);
+  await expect(tabs.first()).toHaveClass(/bg-secondary text-secondary-foreground/);
+});
+
+test("palette search ignores ids, and Ctrl+Alt+F lists terminals", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  const input = page.getByPlaceholder("Type a command or search sessions...");
+  await page.keyboard.press("Control+Alt+F");
+  await expect(input).toHaveValue("t:");
+  await expect(page.getByRole("option")).toHaveCount(2);
+  // Digits found in order in nearly every UUID, and in no name.
+  await input.fill("t:0123");
+  await expect(page.getByRole("option")).toHaveCount(0);
+});

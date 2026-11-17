@@ -70,6 +70,16 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => ui().openPaletteWith("l:"),
   },
   {
+    id: "terminals-palette",
+    description: "Find a terminal",
+    defaultCombo: def(
+      { code: "KeyF", meta: true, alt: true },
+      { code: "KeyF", ctrl: true, alt: true },
+    ),
+    // The palette pre-filtered to the Terminals section.
+    run: () => ui().openPaletteWith("t:"),
+  },
+  {
     id: "new-session",
     description: "New session",
     defaultCombo: def(

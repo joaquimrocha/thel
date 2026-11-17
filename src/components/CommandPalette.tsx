@@ -5,7 +5,12 @@ import { addTerminal } from "@/lib/launch";
 import { goToNextFinishedOrWorkingTerminal } from "@/lib/actions";
 import { endSessionWalk } from "@/lib/sessionHistory";
 import { useLaunchers } from "@/store/launchers";
-import { useSessions, sessionTerminals, type Session } from "@/store/sessions";
+import {
+  useSessions,
+  sessionTerminals,
+  terminalDisplayTitle,
+  type Session,
+} from "@/store/sessions";
 import { useUI } from "@/store/ui";
 import { SHORTCUTS } from "@/lib/keymap";
 import { shortcutLabel } from "@/store/keybindings";
@@ -20,6 +25,7 @@ interface Props {
 const SECTIONS = [
   { prefix: "set:", key: "settings" },
   { prefix: "s:", key: "sessions" },
+  { prefix: "t:", key: "terminals" },
   { prefix: "l:", key: "launchers" },
   { prefix: "a:", key: "actions" },
 ] as const;
@@ -30,6 +36,7 @@ const SECTIONS = [
 const PALETTE_SKIPS = new Set([
   "palette",
   "launchers-palette",
+  "terminals-palette",
   "new-session",
   "new-terminal",
   "next-finished-or-working",
@@ -62,6 +69,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
   // Always mounted, so a closed palette must not re-render on every store change.
   const sessions = useSessions((s) => (open ? s.sessions : NO_SESSIONS));
   const setActiveSession = useSessions((s) => s.setActiveSession);
+  const setActiveTerminal = useSessions((s) => s.setActiveTerminal);
   const openNewSession = useUI((s) => s.openNewSession);
   const openSettings = useUI((s) => s.openSettings);
   const openLaunchers = useUI((s) => s.openLaunchers);
@@ -89,11 +97,16 @@ export function CommandPalette({ open, onOpenChange }: Props) {
       label="Command palette"
       className="fixed inset-0 z-50 flex items-start justify-center"
       // Score against the query with the section prefix stripped; a bare
-      // prefix ("l:") keeps its whole section visible.
+      // prefix ("l:") keeps its whole section visible. An item with keywords
+      // is scored on them alone: its value is an id, whose letters would
+      // match queries by chance.
       filter={(value, search, keywords) => {
         const m = sectionFor(search);
         const term = m ? search.slice(m.prefix.length).trim() : search;
-        return term ? defaultFilter(value, term, keywords) : 1;
+        if (!term) return 1;
+        return keywords?.length
+          ? defaultFilter(keywords.join(" "), term)
+          : defaultFilter(value, term);
       }}
     >
       <div
@@ -151,6 +164,34 @@ export function CommandPalette({ open, onOpenChange }: Props) {
                   </Item>
                 );
               })}
+            </Command.Group>
+          )}
+
+          {/* Listed only once you search, like Actions: a session with many
+              tabs would bury the session list. */}
+          {show("terminals") && query.trim() !== "" && sessions.length > 0 && (
+            <Command.Group
+              heading={<GroupHeading title="Terminals" prefix="t:" />}
+              className="px-1 py-1 text-xs text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5"
+            >
+              {sessions.flatMap((s) =>
+                sessionTerminals(s).map((t) => {
+                  const title = terminalDisplayTitle(t);
+                  return (
+                    <Item
+                      key={t.id}
+                      value={t.id}
+                      keywords={[title]}
+                      onSelect={() => run(() => setActiveTerminal(s.id, t.id))}
+                    >
+                      <TerminalSquare className="size-4" /> {title}
+                      <span className="ml-auto truncate pl-2 text-xs text-muted-foreground">
+                        {s.name}
+                      </span>
+                    </Item>
+                  );
+                }),
+              )}
             </Command.Group>
           )}
 
@@ -228,14 +269,17 @@ function Item({
   children,
   onSelect,
   value,
+  keywords,
 }: {
   children: React.ReactNode;
   onSelect: () => void;
   value?: string;
+  keywords?: string[];
 }) {
   return (
     <Command.Item
       value={value}
+      keywords={keywords}
       onSelect={onSelect}
       className="flex cursor-pointer items-center gap-2 rounded-md px-3 py-2 text-sm text-foreground aria-selected:bg-accent aria-selected:text-accent-foreground"
     >
