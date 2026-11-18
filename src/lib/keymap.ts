@@ -237,6 +237,16 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => {},
   },
   {
+    id: "terminal-hints",
+    description: "Open a link or path on screen by its label",
+    terminalOnly: true,
+    defaultCombo: def(
+      { code: "KeyH", meta: true, shift: true },
+      { code: "KeyH", ctrl: true, shift: true },
+    ),
+    run: () => {},
+  },
+  {
     id: "terminal-scroll-top",
     description: "Scroll to the top of the output",
     terminalOnly: true,

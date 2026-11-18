@@ -36,6 +36,7 @@ import {
 import { appFocused, onFocusGained } from "@/lib/focus";
 import { isMac } from "@/lib/platform";
 import { findPaths, locate, openPath, wrappedLine } from "@/lib/pathLinks";
+import { findHints, type Hint, type WrappedLine } from "@/lib/hints";
 import {
   copyText,
   createClipboardSink,
@@ -265,6 +266,9 @@ export const TerminalPane = memo(function TerminalPane({
   // (rendered out here) start the mode on the match it just highlighted.
   const enterCopyModeRef = useRef<(() => void) | null>(null);
   const copyLastOutputRef = useRef<(() => void) | null>(null);
+  // Hint mode's labels, placed in px over the pane, and the letters typed.
+  const [hints, setHints] = useState<(Hint & { x: number; y: number })[] | null>(null);
+  const [hintTyped, setHintTyped] = useState("");
   // Same trick the other way: the key handler is registered once at mount, so
   // it reads the current opener through a ref instead of closing over a stale
   // one.
@@ -532,8 +536,100 @@ export const TerminalPane = memo(function TerminalPane({
       else outputs = list;
       return true;
     });
+    // Hint mode: while `hinted` is set, letters pick a label and anything
+    // else ends it.
+    let hinted: { hints: Hint[]; typed: string } | null = null;
+    const endHints = () => {
+      hinted = null;
+      setHints(null);
+      setHintTyped("");
+    };
+    const showHints = () => {
+      // Whole lines, so a link that wraps is found in full.
+      const buf = term.buffer.active;
+      const lines: WrappedLine[] = [];
+      for (let y = buf.viewportY; y < buf.viewportY + term.rows; ) {
+        const { first, parts } = wrappedLine(buf, y);
+        lines.push({ row: first - buf.viewportY, parts });
+        y = first + parts.length;
+      }
+      const found = findHints(lines, term.rows);
+      const screen = term.element?.querySelector(".xterm-screen");
+      const host = containerRef.current;
+      if (!found.length || !screen || !host) {
+        toast("No links or paths on screen");
+        return;
+      }
+      // One cell per character, like the path links.
+      const box = screen.getBoundingClientRect();
+      const origin = host.getBoundingClientRect();
+      const cellW = box.width / term.cols;
+      const cellH = box.height / term.rows;
+      hinted = { hints: found, typed: "" };
+      setHintTyped("");
+      setHints(
+        found.map((h) => ({
+          ...h,
+          x: box.left - origin.left + h.col * cellW,
+          y: box.top - origin.top + h.row * cellH,
+        })),
+      );
+    };
+    const hintKey = (e: KeyboardEvent) => {
+      if (!hinted) return;
+      const ch = e.key.length === 1 ? e.key.toLowerCase() : "";
+      if (!/^[a-z]$/.test(ch) || e.ctrlKey || e.altKey || e.metaKey) {
+        // Modifier keys alone don't end it, so Shift can be held to copy.
+        if (!["Shift", "Control", "Alt", "Meta"].includes(e.key)) endHints();
+        return;
+      }
+      const typed = hinted.typed + ch;
+      const matches = hinted.hints.filter((h) => h.label.startsWith(typed));
+      const hit = matches.find((h) => h.label === typed);
+      if (hit) {
+        endHints();
+        if (e.shiftKey) {
+          void copyText(hit.text);
+          notifyCopied("raw");
+        } else if ("url" in hit.target) {
+          const { url } = hit.target;
+          void openUrl(url).catch(() => toast(`Couldn't open ${url}`));
+        } else {
+          void openPath(tab.id, hit.target.path);
+        }
+      } else if (matches.length) {
+        hinted.typed = typed;
+        setHintTyped(typed);
+      } else {
+        endHints();
+      }
+    };
+    // Labels sit on screen positions, which scrolling moves.
+    // ponytail: output that redraws in place leaves them; a program that
+    // repaints all the time would otherwise close them at once.
+    // xterm's onScroll misses a scroll by the user, but every scroll repaints.
+    let viewTop = term.buffer.active.viewportY;
+    // The labels belong to this screen, while the user looks at it.
+    const endHintsIfShown = () => {
+      if (hinted) endHints();
+    };
+    const resizeHintsDisp = term.onResize(endHintsIfShown);
+    // Output that scrolls a full scrollback moves the text under the labels
+    // while the viewport's top line number stays the same.
+    const outputScrollDisp = term.onScroll(endHintsIfShown);
+    term.textarea?.addEventListener("blur", endHintsIfShown);
+    const viewMoveDisp = term.onRender(() => {
+      if (term.buffer.active.viewportY === viewTop) return;
+      viewTop = term.buffer.active.viewportY;
+      if (hinted) endHints();
+    });
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
+      if (hinted) {
+        e.preventDefault();
+        hintKey(e);
+        return false;
+      }
       // A real keystroke means you're attending this terminal. Done here, not in
       // onData, because onData also fires for xterm's automatic replies to
       // terminal queries (which some programs provoke) and those must not clear the dot.
@@ -592,6 +688,11 @@ export const TerminalPane = memo(function TerminalPane({
       if (matches(e, "terminal-copy-last-output")) {
         e.preventDefault();
         copyLastOutput();
+        return false;
+      }
+      if (matches(e, "terminal-hints")) {
+        e.preventDefault();
+        showHints();
         return false;
       }
       if (matches(e, "terminal-copy-mode")) {
@@ -834,6 +935,7 @@ export const TerminalPane = memo(function TerminalPane({
     };
     const onPointerDown = (e: MouseEvent) => {
       clearAttention();
+      if (hinted) endHints();
       if (e.button === 0)
         document.addEventListener("mouseup", copyMouseSelection, { once: true });
     };
@@ -898,6 +1000,10 @@ export const TerminalPane = memo(function TerminalPane({
       osc777Disp.dispose();
       osc99Disp.dispose();
       osc133Disp.dispose();
+      viewMoveDisp.dispose();
+      outputScrollDisp.dispose();
+      resizeHintsDisp.dispose();
+      term.textarea?.removeEventListener("blur", endHintsIfShown);
       onSelDisp.dispose();
       onTitleDisp.dispose();
       offFocusGained();
@@ -1099,6 +1205,23 @@ export const TerminalPane = memo(function TerminalPane({
           style={{ visibility: visible ? "visible" : "hidden" }}
         >
           <div ref={containerRef} className="h-full w-full" />
+          {hints && (
+            <div className="pointer-events-none absolute inset-0 z-10" data-hints>
+              {hints
+                .filter((h) => h.label.startsWith(hintTyped))
+                .map((h) => (
+                  <span
+                    key={h.label}
+                    data-hint={h.label}
+                    style={{ left: h.x, top: h.y }}
+                    className="absolute rounded-sm bg-amber-400 px-0.5 font-mono text-xs font-bold leading-tight text-black shadow"
+                  >
+                    <span className="opacity-40">{hintTyped}</span>
+                    {h.label.slice(hintTyped.length)}
+                  </span>
+                ))}
+            </div>
+          )}
           {!attached && !tab.exited && (
             <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-background/80 text-muted-foreground backdrop-blur-sm">
               <Loader2 className="size-6 animate-spin text-muted-foreground/80" />

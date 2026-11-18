@@ -65,7 +65,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   shortcut jumps back to the session you were in before.
 - **Open paths from output.** Ctrl+click (⌘-click on macOS) a path a program
   printed, like `src/app.ts:12`, to open it in the editor command you set in
-  Settings, at that line. Without one it opens in the default app.
+  Settings, at that line. Without one it opens in the default app. Or press
+  Ctrl+Shift+H (⌘⇧H) to label every link and path on screen, and type a label
+  to open it, or Shift and the label to copy it.
 - **Copy mode.** Select and copy scrollback without touching the mouse: vi-style
   motions (`hjkl`, `w`/`b`, `0`/`$`, `g`/`G`), Space to start the selection, `y`
   to copy. Entered from a find match, it starts with that match selected.
