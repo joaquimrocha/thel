@@ -80,6 +80,7 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   Turn it off in Settings.
 - **Session menu.** Copy a session's path, open its folder in the file
   manager, or move it to another profile.
+  A terminal's tab menu copies or opens the folder that terminal is in now.
 - **Colors and font.** Pick a color scheme (Adwaita or Solarized, light or dark,
   Gruvbox, Nord, Dracula or Tokyo Night), the terminal font family, and how many
   lines of scrollback to keep. Text colors too close to their background are

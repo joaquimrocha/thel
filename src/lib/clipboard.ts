@@ -4,15 +4,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { scanClipboardWrites } from "@/lib/ansi";
 
 // Clipboard via the Tauri plugin (reliable under WebKitGTK, where the browser
-// Clipboard API is restricted). Best-effort: failures are swallowed.
+// Clipboard API is restricted).
 
+/** Copy `text`, best-effort: a failure is swallowed. */
 export async function copyText(text: string): Promise<void> {
-  try {
-    await writeText(text);
-  } catch {
-    // ignore
-  }
+  await writeText(text).catch(() => {});
 }
+
+/** Copy `text`; rejects when the clipboard refuses it. */
+export const copyTextOrFail = (text: string): Promise<void> => writeText(text);
 
 /**
  * A sink for one terminal's output that copies what the program asks for with

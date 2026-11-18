@@ -2,9 +2,9 @@ import { toast } from "sonner";
 import type { IBuffer } from "@xterm/xterm";
 import { splitArgs } from "./launch";
 import { fileUrl } from "./paths";
-import { homeDir, openUrl, spawnDetached, terminalCwd } from "./pty";
+import { homeDir, openUrl, spawnDetached } from "./pty";
+import { terminalFolder } from "./actions";
 import { usePrefs } from "@/store/prefs";
-import { sessionTerminals, useSessions } from "@/store/sessions";
 
 /** A file path found in a line of terminal output. */
 export interface PathMatch {
@@ -128,10 +128,7 @@ export function editorArgv(
  * program can print a path. Failures end in a toast.
  */
 export async function openPath(terminalId: string, m: PathMatch): Promise<void> {
-  const session = useSessions
-    .getState()
-    .sessions.find((s) => sessionTerminals(s).some((t) => t.id === terminalId));
-  const cwd = (await terminalCwd(terminalId).catch(() => null)) ?? session?.cwd ?? "/";
+  const cwd = (await terminalFolder(terminalId)) ?? "/";
   const file = resolvePath(m.path, cwd, await homeDir().catch(() => null));
   const editor = usePrefs.getState().editorCommand;
   try {

@@ -25,14 +25,12 @@ import { useUI, SIDEBAR_MIN, SIDEBAR_MAX } from "@/store/ui";
 import {
   closeSessionConfirmed,
   closeSessionsConfirmed,
+  copyFolderPath,
   moveSessionsToProfileToasted,
+  openFolder,
 } from "@/lib/actions";
 import { useProfiles, type Profile } from "@/store/profiles";
 import { abbreviatePath } from "@/lib/paths";
-import { copyText } from "@/lib/clipboard";
-import { openUrl } from "@/lib/pty";
-import { fileUrl } from "@/lib/paths";
-import { toast } from "sonner";
 import { shortcutLabel, useKeybindings } from "@/store/keybindings";
 import {
   dropAnchor,
@@ -1099,19 +1097,12 @@ function SessionRow({
     ? [
         {
           label: "Copy path",
-          run: () =>
-            copyText(session.cwd!).then(
-              () => toast("Copied path"),
-              (e) => toast.error(`Could not copy the path: ${e}`),
-            ),
+          run: () => copyFolderPath(session.cwd!),
         },
         {
           label: "Open folder",
           leavesFocus: true,
-          run: () =>
-            openUrl(fileUrl(session.cwd!)).catch((e) =>
-              toast.error(`Could not open the folder: ${e}`),
-            ),
+          run: () => openFolder(session.cwd!),
         },
       ]
     : [];

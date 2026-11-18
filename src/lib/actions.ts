@@ -8,9 +8,10 @@ import {
 import { useUI } from "@/store/ui";
 import { usePrefs } from "@/store/prefs";
 import { clampZoomOffset } from "@/lib/theme";
-import { terminalBusy } from "@/lib/pty";
+import { openUrl, terminalBusy, terminalCwdWithin } from "@/lib/pty";
+import { copyTextOrFail } from "@/lib/clipboard";
 import { gitInfo, worktreeInfo, removeWorktree } from "@/lib/git";
-import { abbreviatePath } from "@/lib/paths";
+import { abbreviatePath, fileUrl } from "@/lib/paths";
 import {
   sessionsInDisplayOrder,
   sidebarItems,
@@ -19,6 +20,48 @@ import {
 } from "@/lib/sessionGroups";
 import { toast } from "sonner";
 import { moveSessionsToProfile } from "@/lib/persistence";
+
+/**
+ * The folder terminal `terminalId` is in now. Falls back to the folder it
+ * started in, then to its session's, when it has exited or the daemon can't
+ * say. Null for a terminal that is gone.
+ */
+export async function terminalFolder(terminalId: string): Promise<string | null> {
+  for (const s of useSessions.getState().sessions) {
+    const t = sessionTerminals(s).find((x) => x.id === terminalId);
+    if (!t) continue;
+    const live = t.exited ? null : await terminalCwdWithin(terminalId);
+    return live || t.cwd || s.cwd || null;
+  }
+  return null;
+}
+
+/** Copy the folder path `dir`, and say so in a toast. */
+export function copyFolderPath(dir: string): Promise<void> {
+  return copyTextOrFail(dir).then(
+    () => void toast("Copied path"),
+    (e) => void toast.error(`Could not copy the path: ${e}`),
+  );
+}
+
+/** Open the folder `dir` in the file manager; a failure ends in a toast. */
+export function openFolder(dir: string): Promise<void> {
+  return openUrl(fileUrl(dir)).catch((e) => void toast.error(`Could not open the folder: ${e}`));
+}
+
+/** Copy the path of the folder a terminal is in now. */
+export async function copyTerminalFolder(terminalId: string) {
+  const dir = await terminalFolder(terminalId);
+  if (!dir) return void toast.error("Could not tell which folder this terminal is in");
+  await copyFolderPath(dir);
+}
+
+/** Open the folder a terminal is in now in the file manager. */
+export async function openTerminalFolder(terminalId: string) {
+  const dir = await terminalFolder(terminalId);
+  if (!dir) return void toast.error("Could not tell which folder this terminal is in");
+  await openFolder(dir);
+}
 
 /** Close a terminal, confirming first if a command is running. */
 export async function closeTerminalConfirmed(terminalId: string) {

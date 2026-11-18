@@ -169,6 +169,14 @@ export const homeDir = () => invoke<string | null>("home_dir");
 export const terminalCwd = (id: string) =>
   invoke<string | null>("terminal_cwd", { id });
 
+/** The folder terminal `id` is in now, or null when the daemon can't say
+ * within `ms`, so a daemon that never answers can't hang the caller. */
+export const terminalCwdWithin = (id: string, ms = 500) =>
+  Promise.race([
+    terminalCwd(id).catch(() => null),
+    new Promise<null>((done) => setTimeout(() => done(null), ms)),
+  ]);
+
 export const dirExists = (path: string) =>
   invoke<boolean>("dir_exists", { path });
 

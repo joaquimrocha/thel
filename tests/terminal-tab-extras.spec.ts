@@ -302,3 +302,24 @@ test("a tab's menu closes the terminals to its right", async ({ page }) => {
   await expect(page.getByRole("menuitem", { name: "Rename" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Close to the right" })).toHaveCount(0);
 });
+
+test("a tab's menu copies or opens the folder its terminal is in now", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const tab = page.locator('[data-testid="terminal-tab"]');
+  const id = (await tab.getAttribute("data-tab-id"))!;
+  await page.evaluate(
+    (t) => ((window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__.terminalCwds = { [t]: "/srv/my app" }),
+    id,
+  );
+  const mock = () =>
+    page.evaluate(() => (window as unknown as { __MOCK__: { clipboard?: string; lastOpenedUrl?: string } }).__MOCK__);
+
+  await tab.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy folder path" }).click();
+  await expect.poll(async () => (await mock()).clipboard).toBe("/srv/my app");
+
+  await tab.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open folder" }).click();
+  await expect.poll(async () => (await mock()).lastOpenedUrl).toBe("file:///srv/my%20app");
+});

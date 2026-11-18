@@ -28,6 +28,8 @@ import {
   closeTerminalConfirmed,
   closeAllTerminals,
   closeTerminalsToRight,
+  copyTerminalFolder,
+  openTerminalFolder,
   toggleMaximizePane,
 } from "@/lib/actions";
 import { useUI } from "@/store/ui";
@@ -38,6 +40,7 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuShortcut,
+  ContextMenuSeparator,
 } from "@/components/ui/context-menu";
 import { EditableLabel } from "./EditableLabel";
 import { StatusDot, terminalDotState } from "./StatusDot";
@@ -428,6 +431,14 @@ export function TerminalTabs({
                 {t.muted ? "Unmute notifications" : "Mute notifications"}
                 <ContextMenuShortcut>{shortcutLabel("mute-terminal")}</ContextMenuShortcut>
               </ContextMenuItem>
+              <ContextMenuSeparator />
+              <ContextMenuItem onSelect={() => void copyTerminalFolder(t.id)}>
+                Copy folder path
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => void openTerminalFolder(t.id)}>
+                Open folder
+              </ContextMenuItem>
+              <ContextMenuSeparator />
               <ContextMenuItem
                 // May open a confirm dialog; defer past the menu's close like
                 // the session menu items.

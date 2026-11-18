@@ -84,3 +84,21 @@ test("a file the backend says would run is not opened, and the toast says why", 
   await ctrlClickFirstCell(page);
   await expect(page.getByText("/work/tool would run, not open. Set an editor")).toBeVisible();
 });
+
+test("a path resolves against the terminal's own folder when the daemon has none", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  const id = await createSession(page);
+  await page.evaluate(
+    (id) =>
+      ((window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__.terminalCwds = {
+        [id]: "",
+      }),
+    id,
+  );
+  await emit(page, id, "\x1b[H\x1b[2Jsrc/main.ts:12:3 error\r\n");
+
+  await ctrlClickFirstCell(page);
+  await expect.poll(() => mock(page, "lastOpenedUrl")).toBe("file:///home/test/src/main.ts");
+});

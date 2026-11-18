@@ -510,3 +510,14 @@ test("Ctrl+Alt+B toggles the sidebar menu", async ({ page }) => {
   await page.keyboard.press("Control+Alt+B");
   await expect(menu).toBeVisible();
 });
+
+test("a failed copy of a session's path says so", async ({ page }) => {
+  await open(page);
+  await page.evaluate(() => {
+    (window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__.clipboardFails = true;
+  });
+  await rows(page).filter({ hasText: "notes" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy path" }).click();
+  await expect(page.getByText("Could not copy the path: clipboard unavailable")).toBeVisible();
+  await expect(page.getByText("Copied path")).toBeHidden();
+});
