@@ -268,6 +268,9 @@ export const TerminalPane = memo(function TerminalPane({
   // (rendered out here) start the mode on the match it just highlighted.
   const enterCopyModeRef = useRef<(() => void) | null>(null);
   const copyLastOutputRef = useRef<(() => void) | null>(null);
+  // The prompt of the command whose output fills the top of a scrolled-up pane.
+  const [sticky, setSticky] = useState<{ line: number; text: string } | null>(null);
+  const stickyJumpRef = useRef<(line: number) => void>(() => {});
   // Hint mode's labels, placed in px over the pane, and the letters typed.
   const [hints, setHints] = useState<(Hint & { x: number; y: number })[] | null>(null);
   const [hintTyped, setHintTyped] = useState("");
@@ -626,10 +629,37 @@ export const TerminalPane = memo(function TerminalPane({
         endHints();
       }
     };
-    // Labels sit on screen positions, which scrolling moves.
-    // ponytail: output that redraws in place leaves them; a program that
-    // repaints all the time would otherwise close them at once.
+    // A prompt already on the top row needs no pinned copy over it.
+    const updateSticky = () => {
+      const buf = term.buffer.active;
+      const line =
+        buf.type === "normal" && buf.viewportY < buf.baseY
+          ? promptTarget(
+              prompts.filter((m) => !m.isDisposed).map((m) => m.line),
+              buf.viewportY + 1,
+              -1,
+            )
+          : undefined;
+      const text =
+        line === undefined || line === buf.viewportY
+          ? ""
+          : (buf.getLine(line)?.translateToString(true).trim() ?? "");
+      setSticky((cur) =>
+        line === undefined || !text
+          ? null
+          : cur?.line === line && cur.text === text
+            ? cur
+            : { line, text },
+      );
+    };
+    stickyJumpRef.current = (line) => {
+      term.scrollToLine(line);
+      term.focus();
+    };
     // xterm's onScroll misses a scroll by the user, but every scroll repaints.
+    // Hint labels sit on screen positions, which scrolling moves. Output that
+    // redraws in place leaves them up: a program that repaints all the time
+    // would otherwise close them at once.
     let viewTop = term.buffer.active.viewportY;
     // The labels belong to this screen, while the user looks at it.
     const endHintsIfShown = () => {
@@ -644,6 +674,7 @@ export const TerminalPane = memo(function TerminalPane({
       if (term.buffer.active.viewportY === viewTop) return;
       viewTop = term.buffer.active.viewportY;
       if (hinted) endHints();
+      updateSticky();
     });
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
@@ -1227,6 +1258,17 @@ export const TerminalPane = memo(function TerminalPane({
           style={{ visibility: visible ? "visible" : "hidden" }}
         >
           <div ref={containerRef} className="h-full w-full" />
+          {sticky && (
+            <button
+              type="button"
+              data-sticky-command
+              title="Scroll to this command"
+              onClick={() => stickyJumpRef.current(sticky.line)}
+              className="absolute left-0 right-2 top-0 z-10 truncate border-b border-border bg-popover/95 px-2 py-0.5 text-left font-mono text-xs text-muted-foreground shadow-sm backdrop-blur-sm hover:text-foreground"
+            >
+              {sticky.text}
+            </button>
+          )}
           {hints && (
             <div className="pointer-events-none absolute inset-0 z-10" data-hints>
               {hints

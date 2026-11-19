@@ -118,3 +118,45 @@ test("a finished command's prompt shows its exit status", async ({ page }) => {
   );
   await expect(page.locator(".xterm-decoration[data-exit]")).toHaveCount(2);
 });
+
+test("scrolling into a command's output pins its prompt at the top", async ({ page }) => {
+  const prompt = "\x1b]133;A\x07$ ";
+  await terminalWithPrompts(
+    page,
+    `\r\n${prompt}make\r\n${lines("build")}${prompt}ls\r\n${lines("file")}${prompt}`,
+  );
+  const sticky = page.locator("[data-sticky-command]");
+  await expect(sticky).toHaveCount(0);
+
+  await page.keyboard.press("Control+Shift+Home");
+  await expect(sticky).toHaveCount(0);
+  await page.mouse.move(600, 300);
+  await page.mouse.wheel(0, 600);
+  await expect(sticky).toHaveText("$ make");
+
+  await sticky.click();
+  await expect.poll(() => topLine(page)).toBe("$ make");
+  await expect(sticky).toHaveCount(0);
+  await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+});
+
+// Jumping to a prompt put it on the top row, under the pinned prompt of the
+// command before it, and each click on the pinned line went one command back.
+test("a prompt on the top row is not covered by an older one", async ({ page }) => {
+  const prompt = "\x1b]133;A\x07$ ";
+  await terminalWithPrompts(
+    page,
+    `\r\n${prompt}make\r\n${lines("build")}${prompt}ls\r\n${lines("file")}${prompt}`,
+  );
+  const sticky = page.locator("[data-sticky-command]");
+  await page.keyboard.press("Control+Shift+ArrowUp");
+  await expect.poll(() => topLine(page)).toBe("$ ls");
+  await expect(sticky).toHaveCount(0);
+
+  await page.mouse.move(600, 300);
+  await page.mouse.wheel(0, 100);
+  await expect(sticky).toHaveText("$ ls");
+  await sticky.click();
+  await expect.poll(() => topLine(page)).toBe("$ ls");
+  await expect(sticky).toHaveCount(0);
+});

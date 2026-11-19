@@ -61,6 +61,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Exit status marks.** When the shell reports how each command ended
   (OSC 133;D), its prompt line gets a green or red mark, and so does its
   spot on the scrollbar, so a failed command is easy to find.
+- **Sticky command line.** Scrolled up into a command's output, the pane
+  shows that command's prompt line at the top. Click it to scroll to it.
 - **Keyboard-friendly.** Every major action is reachable from the keyboard,
   through a fuzzy command palette with quick filters or direct shortcuts, and the
   keymap is fully rebindable and persisted. The palette also runs actions and
