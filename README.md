@@ -58,6 +58,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Jump between prompts.** Scroll to the previous or next shell prompt with
   a shortcut, when your shell marks its prompts with OSC 133. Other shortcuts
   jump to the top or bottom of the scrollback.
+- **Exit status marks.** When the shell reports how each command ended
+  (OSC 133;D), its prompt line gets a green or red mark, and so does its
+  spot on the scrollbar, so a failed command is easy to find.
 - **Keyboard-friendly.** Every major action is reachable from the keyboard,
   through a fuzzy command palette with quick filters or direct shortcuts, and the
   keymap is fully rebindable and persisted. The palette also runs actions and

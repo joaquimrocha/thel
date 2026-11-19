@@ -215,6 +215,8 @@ function createXterm(
     minimumContrastRatio: contrastRatio(usePrefs.getState().minimumContrast),
     cursorBlink: true,
     allowProposedApi: true,
+    // Room on the scrollbar for the command exit marks.
+    overviewRulerWidth: 8,
     scrollback: usePrefs.getState().scrollback,
     theme: terminalScheme(usePrefs.getState().terminalScheme),
     // OSC 8 hyperlinks, which is what `ls --hyperlink` emits. xterm parses them
@@ -523,9 +525,29 @@ export const TerminalPane = memo(function TerminalPane({
       notifyCopied("raw");
     };
     copyLastOutputRef.current = copyLastOutput;
+    // Mark the finished command's prompt line, and its spot on the scrollbar,
+    // with its exit status from OSC 133;D;<code>.
+    const markExit = (data: string) => {
+      const code = Number(data.split(";")[1]);
+      const prompt = prompts[prompts.length - 1];
+      if (!data.includes(";") || !Number.isInteger(code) || !prompt || prompt.isDisposed) return;
+      const theme = term.options.theme ?? {};
+      const color = code === 0 ? (theme.green ?? "#4caf50") : (theme.red ?? "#e5534b");
+      const deco = term.registerDecoration({
+        marker: prompt,
+        overviewRulerOptions: { color, position: "full" },
+      });
+      deco?.onRender((el) => {
+        el.dataset.exit = String(code);
+        el.title = code === 0 ? "Succeeded" : `Failed with exit status ${code}`;
+        Object.assign(el.style, { background: color, width: "3px", left: "auto", right: "0" });
+      });
+    };
     const osc133Disp = term.parser.registerOscHandler(133, (data) => {
       const kind = data[0];
-      if ((kind !== "A" && kind !== "C") || term.buffer.active.type !== "normal") return true;
+      if (term.buffer.active.type !== "normal") return true;
+      if (kind === "D") markExit(data);
+      if (kind !== "A" && kind !== "C") return true;
       // Marks that left the scrollback are disposed, and a shell repainting a
       // prompt marks its line again: dropping both keeps each list bounded.
       const list = (kind === "A" ? prompts : outputs).filter((m) => !m.isDisposed);

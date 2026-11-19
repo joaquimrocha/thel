@@ -103,3 +103,18 @@ test("copying the last output says so without prompt marks", async ({ page }) =>
   await expect(page.getByText(/No command output to copy/)).toBeVisible();
   expect(await clipboard(page)).toBe("");
 });
+
+test("a finished command's prompt shows its exit status", async ({ page }) => {
+  const prompt = "\x1b]133;A\x07$ ";
+  const done = (code: number) => `\x1b]133;D;${code}\x07`;
+  await terminalWithPrompts(
+    page,
+    `${prompt}true\r\n\x1b]133;C\x07${done(0)}${prompt}false\r\n\x1b]133;C\x07${done(1)}${prompt}`,
+  );
+  await expect(page.locator(".xterm-decoration[data-exit='0']")).toHaveAttribute("title", "Succeeded");
+  await expect(page.locator(".xterm-decoration[data-exit='1']")).toHaveAttribute(
+    "title",
+    "Failed with exit status 1",
+  );
+  await expect(page.locator(".xterm-decoration[data-exit]")).toHaveCount(2);
+});
