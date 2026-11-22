@@ -56,8 +56,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   like. Every match is highlighted and the bar counts them. The bar belongs to
   its tab and is still there, query included, when you come back to it.
 - **Jump between prompts.** Scroll to the previous or next shell prompt with
-  a shortcut, when your shell marks its prompts with OSC 133. Other shortcuts
-  jump to the top or bottom of the scrollback.
+  a shortcut, when your shell marks its prompts with OSC 133 (fish does on its
+  own; see [docs/shell-integration.md](docs/shell-integration.md) for bash and
+  zsh). Other shortcuts jump to the top or bottom of the scrollback.
 - **Exit status marks.** When the shell reports how each command ended
   (OSC 133;D), its prompt line gets a green or red mark, and so does its
   spot on the scrollbar, so a failed command is easy to find.
