@@ -68,7 +68,6 @@ test("palette runs actions once you search, and a: lists only them", async ({ pa
   await input.fill("a:");
   await expect(page.getByText("Sessions")).toHaveCount(0);
   await expect(page.getByRole("option", { name: /Toggle sidebar/ })).toBeVisible();
-  await expect(page.getByRole("option", { name: /^Copy$/ })).toHaveCount(0);
 
   await input.fill("session settings");
   await page.getByRole("option", { name: /Session settings/ }).click();

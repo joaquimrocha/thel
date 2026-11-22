@@ -296,6 +296,26 @@ export function swapActivePane() {
   if (activeSessionId) swapPaneWithNext(activeSessionId);
 }
 
+// What each mounted terminal does for its terminal-only shortcuts, so the
+// palette can run them on the active terminal.
+const terminalActions = new Map<string, Record<string, () => void>>();
+
+/** Make `actions` (by shortcut id) the terminal-only actions of terminal `id`.
+ * Returns the function that removes them. */
+export function registerTerminalActions(id: string, actions: Record<string, () => void>) {
+  terminalActions.set(id, actions);
+  return () => {
+    if (terminalActions.get(id) === actions) terminalActions.delete(id);
+  };
+}
+
+/** Run the terminal-only shortcut `shortcutId` on the active terminal, if it
+ * is mounted. */
+export function runTerminalAction(shortcutId: string) {
+  const id = activeTerminalId();
+  if (id) terminalActions.get(id)?.[shortcutId]?.();
+}
+
 /** The active group's active terminal id, if any. */
 function activeTerminalId(): string | undefined {
   const { sessions, activeSessionId } = useSessions.getState();

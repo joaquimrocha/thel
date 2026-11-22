@@ -323,3 +323,27 @@ test("a tab's menu copies or opens the folder its terminal is in now", async ({ 
   await page.getByRole("menuitem", { name: "Open folder" }).click();
   await expect.poll(async () => (await mock()).lastOpenedUrl).toBe("file:///srv/my%20app");
 });
+
+test("the palette runs a terminal's own actions on the active terminal", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const id = await activeTerminalId(page);
+  await emitTerminal(page, id, "\r\nhello from the build\r\n");
+  const palette = page.getByPlaceholder("Type a command or search sessions...");
+
+  await page.keyboard.press("Control+Shift+P");
+  await palette.fill("copy all output");
+  await page.getByRole("option", { name: /Copy all output/ }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as { __MOCK__: { clipboard?: string } }).__MOCK__.clipboard,
+      ),
+    )
+    .toContain("hello from the build");
+
+  await page.keyboard.press("Control+Shift+P");
+  await palette.fill("find in terminal output");
+  await page.getByRole("option", { name: /Find in terminal output/ }).click();
+  await expect(findInput(page)).toBeFocused();
+});

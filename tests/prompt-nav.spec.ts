@@ -160,3 +160,12 @@ test("a prompt on the top row is not covered by an older one", async ({ page }) 
   await expect.poll(() => topLine(page)).toBe("$ ls");
   await expect(sticky).toHaveCount(0);
 });
+
+test("in a full-screen program the prompt shortcuts reach the program", async ({ page }) => {
+  await terminalWithPrompts(page, mark("first") + lines("a") + "\x1b[?1049h");
+  await page.keyboard.press("Control+Shift+ArrowUp");
+  // xterm encodes Ctrl+Shift+Up as CSI 1;6A.
+  await expect
+    .poll(() => page.evaluate(() => (window as never as { __MOCK__: { writes?: string[] } }).__MOCK__.writes ?? []))
+    .toContain("\x1b[1;6A");
+});

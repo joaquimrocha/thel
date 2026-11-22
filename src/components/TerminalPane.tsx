@@ -9,6 +9,7 @@ import { SearchAddon } from "@xterm/addon-search";
 import { CaseSensitive, ChevronDown, ChevronUp, Loader2, Regex, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { registerTerminal, unregisterTerminal } from "@/lib/automation";
+import { registerTerminalActions } from "@/lib/actions";
 import {
   createSession,
   seedBusy,
@@ -94,6 +95,10 @@ function findCounter(index: number, count: number): string {
   const total = count >= FIND_LIMIT ? `${FIND_LIMIT}+` : String(count);
   return index < 0 ? total : `${index + 1}/${total}`;
 }
+
+// Actions on the scrollback. A full-screen program has none, so it gets
+// their keys instead.
+const SCROLLBACK_ACTIONS = new Set(["prev-prompt", "next-prompt", "terminal-scroll-top", "terminal-scroll-bottom"]);
 
 const COPY_TOAST: Record<CopyMode, string> = {
   raw: "Copied",
@@ -676,6 +681,33 @@ export const TerminalPane = memo(function TerminalPane({
       if (hinted) endHints();
       updateSticky();
     });
+    // The terminal-only shortcuts, by id. Copy is matched on its own, ahead
+    // of copy mode, since it also works inside it.
+    const actions: Record<string, () => void> = {
+      "terminal-find": () => openFindRef.current?.(),
+      "terminal-copy-all": () => copyTermOutput(term),
+      "terminal-copy-last-output": () => copyLastOutput(),
+      "terminal-hints": () => showHints(),
+      "terminal-copy-mode": () => enterCopy(),
+      "terminal-scroll-top": () => term.scrollToTop(),
+      "terminal-scroll-bottom": () => term.scrollToBottom(),
+      "terminal-paste": () => pasteIntoTerm(term),
+      "prev-prompt": () => jumpToPrompt(-1),
+      "next-prompt": () => jumpToPrompt(1),
+    };
+    // Run from the palette, which held focus: hints and copy mode read keys
+    // from the terminal.
+    const unregisterActions = registerTerminalActions(
+      tab.id,
+      Object.fromEntries(
+        Object.entries({
+          ...actions,
+          "terminal-copy": () => copyTermSelection(term, "raw"),
+          "terminal-copy-dedent": () => copyTermSelection(term, "dedent"),
+          "terminal-copy-paragraph": () => copyTermSelection(term, "paragraph"),
+        }).map(([id, run]) => [id, () => (term.focus(), run())]),
+      ),
+    );
     term.attachCustomKeyEventHandler((e) => {
       if (e.type !== "keydown") return true;
       if (hinted) {
@@ -728,46 +760,12 @@ export const TerminalPane = memo(function TerminalPane({
       }
       // After the copy-mode block above, so its keys keep the keyboard while
       // it's active.
-      if (matches(e, "terminal-find")) {
-        e.preventDefault();
-        openFindRef.current?.();
-        return false;
-      }
-      if (matches(e, "terminal-copy-all")) {
-        e.preventDefault();
-        copyTermOutput(term);
-        return false;
-      }
-      if (matches(e, "terminal-copy-last-output")) {
-        e.preventDefault();
-        copyLastOutput();
-        return false;
-      }
-      if (matches(e, "terminal-hints")) {
-        e.preventDefault();
-        showHints();
-        return false;
-      }
-      if (matches(e, "terminal-copy-mode")) {
-        e.preventDefault();
-        enterCopy();
-        return false;
-      }
-      if (matches(e, "terminal-scroll-top") || matches(e, "terminal-scroll-bottom")) {
-        e.preventDefault();
-        if (matches(e, "terminal-scroll-top")) term.scrollToTop();
-        else term.scrollToBottom();
-        return false;
-      }
-      if (matches(e, "terminal-paste")) {
-        e.preventDefault();
-        pasteIntoTerm(term);
-        return false;
-      }
-      if (!copy && (matches(e, "prev-prompt") || matches(e, "next-prompt"))) {
-        e.preventDefault();
-        jumpToPrompt(matches(e, "prev-prompt") ? -1 : 1);
-        return false;
+      for (const id in actions) {
+        if (matches(e, id) && (!SCROLLBACK_ACTIONS.has(id) || term.buffer.active.type === "normal")) {
+          e.preventDefault();
+          actions[id]();
+          return false;
+        }
       }
       return true;
     });
@@ -1076,6 +1074,7 @@ export const TerminalPane = memo(function TerminalPane({
       // would otherwise redraw every glyph from scratch.
       queueMicrotask(() => term.dispose());
       unregisterTerminal(tab.id);
+      unregisterActions();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

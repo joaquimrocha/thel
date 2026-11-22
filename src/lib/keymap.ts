@@ -20,6 +20,7 @@ import {
   closeActiveSession,
   goToNextFinishedOrWorkingTerminal,
   toggleMaximizePane,
+  runTerminalAction,
 } from "@/lib/actions";
 import { goToPreviousSession } from "@/lib/sessionHistory";
 
@@ -174,7 +175,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyC", meta: true },
       { code: "KeyC", ctrl: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("terminal-copy"),
   },
   {
     id: "terminal-find",
@@ -184,7 +185,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyF", meta: true },
       { code: "KeyF", ctrl: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("terminal-find"),
   },
   {
     id: "terminal-paste",
@@ -194,7 +195,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyV", meta: true },
       { code: "KeyV", ctrl: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("terminal-paste"),
   },
   {
     id: "terminal-copy-dedent",
@@ -204,7 +205,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyC", meta: true, alt: true },
       { code: "KeyC", ctrl: true, alt: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("terminal-copy-dedent"),
   },
   {
     id: "terminal-copy-paragraph",
@@ -214,7 +215,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyC", meta: true, alt: true, shift: true },
       { code: "KeyC", ctrl: true, alt: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("terminal-copy-paragraph"),
   },
   {
     id: "terminal-copy-all",
@@ -224,7 +225,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyA", meta: true, alt: true, shift: true },
       { code: "KeyA", ctrl: true, alt: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("terminal-copy-all"),
   },
   {
     id: "terminal-copy-last-output",
@@ -234,7 +235,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyO", meta: true, alt: true, shift: true },
       { code: "KeyO", ctrl: true, alt: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("terminal-copy-last-output"),
   },
   {
     id: "terminal-hints",
@@ -244,7 +245,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyH", meta: true, shift: true },
       { code: "KeyH", ctrl: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("terminal-hints"),
   },
   {
     id: "terminal-scroll-top",
@@ -254,7 +255,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "Home", meta: true },
       { code: "Home", ctrl: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("terminal-scroll-top"),
   },
   {
     id: "terminal-scroll-bottom",
@@ -264,7 +265,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "End", meta: true },
       { code: "End", ctrl: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("terminal-scroll-bottom"),
   },
   {
     id: "terminal-copy-mode",
@@ -274,7 +275,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "Space", meta: true, shift: true },
       { code: "Space", ctrl: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("terminal-copy-mode"),
   },
   {
     id: "prev-prompt",
@@ -284,7 +285,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "ArrowUp", meta: true, shift: true },
       { code: "ArrowUp", ctrl: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("prev-prompt"),
   },
   {
     id: "next-prompt",
@@ -294,7 +295,7 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "ArrowDown", meta: true, shift: true },
       { code: "ArrowDown", ctrl: true, shift: true },
     ),
-    run: () => {},
+    run: () => runTerminalAction("next-prompt"),
   },
   {
     id: "next-terminal",

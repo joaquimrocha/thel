@@ -30,9 +30,9 @@ const SECTIONS = [
   { prefix: "a:", key: "actions" },
 ] as const;
 
-// Every shortcut the palette can run from here. Terminal-only ones act on the
-// focused terminal's own state, and the rest are already palette items or
-// reopen the palette itself.
+// Every shortcut the palette can run from here. Terminal-only ones run on the
+// active terminal. The skipped ones are already palette items or reopen the
+// palette itself.
 const PALETTE_SKIPS = new Set([
   "palette",
   "launchers-palette",
@@ -43,9 +43,7 @@ const PALETTE_SKIPS = new Set([
   "settings",
   "help",
 ]);
-const PALETTE_ACTIONS = SHORTCUTS.filter(
-  (s) => !s.terminalOnly && !PALETTE_SKIPS.has(s.id),
-);
+const PALETTE_ACTIONS = SHORTCUTS.filter((s) => !PALETTE_SKIPS.has(s.id));
 
 type SectionKey = (typeof SECTIONS)[number]["key"];
 
