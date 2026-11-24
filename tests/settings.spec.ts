@@ -116,3 +116,19 @@ test("scrollback lines are kept within the setting's bounds", async ({ page }) =
   await expect(input).toHaveValue("8000");
   expect(await page.evaluate(() => localStorage.getItem("thel.scrollback"))).toBe("8000");
 });
+
+// The dialog is centered and took each tab's height, so the tab list moved
+// up and down while you clicked through it.
+test("the tab list stays put across tabs", async ({ page }) => {
+  await gotoApp(page);
+  await openSettings(page);
+  const list = page.getByRole("tablist");
+  const at = async () => (await list.boundingBox())!.y;
+  // Past the open animation, which scales the dialog.
+  await page.waitForTimeout(300);
+  const first = await at();
+  for (const name of ["Terminal", "Launchers", "Sessions", "About", "Keyboard"]) {
+    await page.getByRole("tab", { name }).click();
+    expect(await at()).toBeCloseTo(first, 0);
+  }
+});
