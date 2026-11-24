@@ -255,7 +255,7 @@ export function NewSessionDialog() {
   const pathTaken = worktrees.some((w) => w.path === targetWtPath);
   const blockReason =
     branchTaken && existingWtForBranch
-      ? `Branch "${trimmedBranch}" already has a worktree — pick it under Use Worktree.`
+      ? `Branch "${trimmedBranch}" already has a worktree. Pick it under Use Worktree.`
       : branchTaken
         ? `A branch named "${trimmedBranch}" already exists.`
         : pathTaken

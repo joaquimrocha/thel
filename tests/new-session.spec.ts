@@ -232,3 +232,12 @@ test("a repo with no remote offers no fetch button", async ({ page }) => {
     page.getByRole("button", { name: "Fetch remote branches" }),
   ).toBeHidden();
 });
+
+test("a branch that has a worktree points to Use Worktree", async ({ page }) => {
+  await gotoApp(page, { git: gitRepo });
+  await openNew(page);
+  await page.getByPlaceholder("my-new-branch").fill("main");
+  await expect(
+    page.getByText('Branch "main" already has a worktree. Pick it under Use Worktree.'),
+  ).toBeVisible();
+});
