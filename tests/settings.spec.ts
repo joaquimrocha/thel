@@ -115,6 +115,18 @@ test("scrollback lines are kept within the setting's bounds", async ({ page }) =
   await input.press("Tab");
   await expect(input).toHaveValue("8000");
   expect(await page.evaluate(() => localStorage.getItem("thel.scrollback"))).toBe("8000");
+
+  // Clamping to the value already stored still shows the bound, and an
+  // empty field keeps the value instead of the default.
+  await input.fill("99999");
+  await input.press("Enter");
+  await input.fill("99999");
+  await input.press("Enter");
+  await expect(input).toHaveValue("50000");
+  await input.fill("");
+  await input.press("Tab");
+  await expect(input).toHaveValue("50000");
+  expect(await page.evaluate(() => localStorage.getItem("thel.scrollback"))).toBe("50000");
 });
 
 // The dialog is centered and took each tab's height, so the tab list moved
@@ -130,5 +142,15 @@ test("the tab list stays put across tabs", async ({ page }) => {
   for (const name of ["Terminal", "Launchers", "Sessions", "About", "Keyboard"]) {
     await page.getByRole("tab", { name }).click();
     expect(await at()).toBeCloseTo(first, 0);
+  }
+});
+
+test("the terminal tab groups its settings", async ({ page }) => {
+  await gotoApp(page);
+  await openSettings(page);
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  const content = page.getByTestId("settings-tab-content");
+  for (const name of ["Clipboard", "Look", "Behavior"]) {
+    await expect(content.getByRole("heading", { name })).toBeVisible();
   }
 });

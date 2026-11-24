@@ -19,6 +19,7 @@ import {
   DropdownMenuContent,
   DropdownMenuCheckboxItem,
 } from "@/components/ui/dropdown-menu";
+import type { ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -69,6 +70,67 @@ const SESSIONS_ON_CLOSE: {
 ];
 import { ProfilesSettings } from "@/components/ProfilesSettings";
 
+// One setting's row and its help.
+function Setting({ children }: { children: ReactNode }) {
+  return <div className="space-y-1">{children}</div>;
+}
+
+// A switch with its label, and help below the label.
+function Toggle({
+  label,
+  help,
+  checked,
+  onChange,
+}: {
+  label: ReactNode;
+  help?: ReactNode;
+  checked: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <Setting>
+      <label className="flex items-center gap-2 text-sm">
+        <Switch checked={checked} onCheckedChange={onChange} />
+        {label}
+      </label>
+      {help && <p className="pl-9 text-xs text-muted-foreground">{help}</p>}
+    </Setting>
+  );
+}
+
+// A label followed by its controls, and help below.
+function Field({
+  label,
+  help,
+  children,
+}: {
+  label: string;
+  help?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <Setting>
+      <div className="flex flex-wrap items-center gap-2 text-sm">
+        <span>{label}</span>
+        {children}
+      </div>
+      {help && <p className="text-xs text-muted-foreground">{help}</p>}
+    </Setting>
+  );
+}
+
+// A titled group of settings.
+function Section({ title, children }: { title: string; children: ReactNode }) {
+  return (
+    <section className="space-y-3 pt-1">
+      <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+        {title}
+      </h3>
+      {children}
+    </section>
+  );
+}
+
 // A terminal color scheme's background, as a small square.
 function Swatch({ id }: { id: TerminalSchemeId }) {
   return (
@@ -79,6 +141,19 @@ function Swatch({ id }: { id: TerminalSchemeId }) {
     />
   );
 }
+
+const TABS = [
+  { value: "appearance", label: "Appearance", icon: Palette },
+  { value: "terminal", label: "Terminal", icon: TerminalSquare },
+  { value: "sessions", label: "Sessions", icon: FolderCog },
+  { value: "notifications", label: "Notifications", icon: Bell },
+  { value: "profiles", label: "Profiles", icon: Users },
+  { value: "launchers", label: "Launchers", icon: Rocket },
+  { value: "keyboard", label: "Keyboard", icon: Keyboard },
+  { value: "about", label: "About", icon: Info },
+] as const;
+
+type TabId = (typeof TABS)[number]["value"];
 
 export function SettingsDialog() {
   const open = useUI((s) => s.settingsOpen);
@@ -111,11 +186,6 @@ export function SettingsDialog() {
   const setTerminalZoom = usePrefs((s) => s.setTerminalZoom);
   const scrollback = usePrefs((s) => s.scrollback);
   const setScrollback = usePrefs((s) => s.setScrollback);
-  const commitScrollback = (input: HTMLInputElement) => {
-    const v = Number.isNaN(input.valueAsNumber) ? scrollback : clampScrollback(input.valueAsNumber);
-    setScrollback(v);
-    input.value = String(v);
-  };
   const customTitlebar = usePrefs((s) => s.customTitlebar);
   const setCustomTitlebar = usePrefs((s) => s.setCustomTitlebar);
   const newTerminalInSessionDir = usePrefs((s) => s.newTerminalInSessionDir);
@@ -138,11 +208,424 @@ export function SettingsDialog() {
   const setNotifyAgentWaiting = usePrefs((s) => s.setNotifyAgentWaiting);
   const notifyCommandFinished = usePrefs((s) => s.notifyCommandFinished);
   const setNotifyCommandFinished = usePrefs((s) => s.setNotifyCommandFinished);
+  // The field shows what is stored: an empty field keeps the old value, and
+  // one out of bounds shows the bound it was clamped to.
+  const commitScrollback = (input: HTMLInputElement) => {
+    const v = Number.isNaN(input.valueAsNumber) ? scrollback : clampScrollback(input.valueAsNumber);
+    setScrollback(v);
+    input.value = String(v);
+  };
 
   // Close this modal before opening another dialog/panel so overlays don't stack.
   const go = (fn: () => void) => () => {
     setOpen(false);
     fn();
+  };
+
+  const panels: Record<TabId, ReactNode> = {
+    appearance: (
+      <>
+        <Field label="Theme">
+          <Button
+            variant={theme === "light" ? "default" : "outline"}
+            size="sm"
+            onClick={() => setTheme("light")}
+          >
+            <Sun className="size-4" /> Light
+          </Button>
+          <Button
+            variant={theme === "dark" ? "default" : "outline"}
+            size="sm"
+            onClick={() => setTheme("dark")}
+          >
+            <Moon className="size-4" /> Dark
+          </Button>
+        </Field>
+        <Toggle
+          label="Use thel's own window decoration"
+          checked={customTitlebar}
+          onChange={setCustomTitlebar}
+        />
+      </>
+    ),
+    terminal: (
+      <>
+        <Section title="Clipboard">
+          <Toggle
+            label="Show a toast when copying"
+            checked={copyToasts}
+            onChange={setCopyToasts}
+          />
+          <Toggle
+            label="Copy text when you select it with the mouse"
+            checked={copyOnSelect}
+            onChange={setCopyOnSelect}
+          />
+          <Toggle
+            label="Ask before pasting lines a program could run"
+            checked={confirmMultilinePaste}
+            onChange={setConfirmMultilinePaste}
+          />
+        </Section>
+        <Section title="Look">
+          <Field
+            label="Colors"
+          >
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" aria-label={`Terminal colors: ${TERMINAL_SCHEMES[terminalScheme].name}`}
+                  className="w-56 justify-start text-sm font-normal">
+                  <Swatch id={terminalScheme} />
+                  {TERMINAL_SCHEMES[terminalScheme].name}
+                  <ChevronDown className="ml-auto size-4 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-56">
+                {(Object.keys(TERMINAL_SCHEMES) as TerminalSchemeId[]).map((id) => (
+                  <DropdownMenuCheckboxItem
+                    key={id}
+                    checked={terminalScheme === id}
+                    onSelect={() => setTerminalScheme(id)}
+                  >
+                    <Swatch id={id} />
+                    {TERMINAL_SCHEMES[id].name}
+                    <Check
+                      className={cn("ml-auto size-4", terminalScheme !== id && "opacity-0")}
+                    />
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </Field>
+          <Field label="Font">
+            <input
+              // Re-mounts on a change from another window, so the field
+              // shows it; edits apply on Enter or leaving the field.
+              key={fontFamily}
+              defaultValue={fontFamily}
+              placeholder="System monospace font"
+              spellCheck={false}
+              onBlur={(e) => setFontFamily(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") setFontFamily(e.currentTarget.value);
+              }}
+              aria-label="Terminal font"
+              className={cn(inputClass, "w-56")}
+            />
+          </Field>
+          <Field label="Default zoom">
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setTerminalZoom(terminalZoom - 1)}
+              aria-label="Decrease default zoom"
+            >
+              −
+            </Button>
+            <span className="w-12 text-center tabular-nums">
+              {zoomedFontSize(terminalZoom)}px
+            </span>
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setTerminalZoom(terminalZoom + 1)}
+              aria-label="Increase default zoom"
+            >
+              +
+            </Button>
+            {terminalZoom !== 0 && (
+              <Button variant="ghost" size="sm" onClick={() => setTerminalZoom(0)}>
+                Reset
+              </Button>
+            )}
+          </Field>
+          <Toggle
+            label="Dim split panes without focus"
+            checked={dimInactivePanes}
+            onChange={setDimInactivePanes}
+          />
+          <Toggle
+            label="Adjust text colors that are hard to read"
+            checked={minimumContrast}
+            onChange={setMinimumContrast}
+          />
+        </Section>
+        <Section title="Behavior">
+          <Field
+            label="Open paths with"
+            help={
+              <>
+                {isMac ? "⌘-click" : "Ctrl+click"} a path like src/app.ts:12 in a
+                terminal to open it. An editor command can use {"{file}"},{" "}
+                {"{line}"} and {"{col}"}, e.g.{" "}
+                <code>code -g {"{file}:{line}:{col}"}</code>. It runs without a
+                shell, so pick a graphical editor.
+              </>
+            }
+          >
+            <input
+              key={editorCommand}
+              defaultValue={editorCommand}
+              placeholder="The default app"
+              spellCheck={false}
+              onBlur={(e) => setEditorCommand(e.currentTarget.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") setEditorCommand(e.currentTarget.value);
+              }}
+              aria-label="Editor command"
+              className={cn(inputClass, "w-56 font-mono")}
+            />
+          </Field>
+          <Field
+            label="Scrollback"
+            help={`Up to ${SCROLLBACK_MAX.toLocaleString()}. When you switch sessions, a terminal keeps about 512 bytes of output per line, 16 MB at most, so a long progress bar can cut it short.`}
+          >
+            <input
+              key={scrollback}
+              type="number"
+              min={SCROLLBACK_MIN}
+              max={SCROLLBACK_MAX}
+              step={1000}
+              defaultValue={scrollback}
+              onBlur={(e) => commitScrollback(e.currentTarget)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") commitScrollback(e.currentTarget);
+              }}
+              aria-label="Scrollback lines"
+              className={cn(inputClass, "w-28 tabular-nums")}
+            />
+            <span>lines</span>
+          </Field>
+          {isMac && (
+            <Toggle
+              label="Use Option as Meta"
+              checked={optionAsMeta}
+              onChange={setOptionAsMeta}
+            />
+          )}
+        </Section>
+      </>
+    ),
+    sessions: (
+      <>
+        {runsDaemon && (
+          <Field
+            label="When you close a window"
+            help={
+              <>
+                {SESSIONS_ON_CLOSE.find((o) => o.value === sessionsOnClose)?.hint}{" "}
+                If thel crashes instead, they survive either way and come back
+                when you reopen it.
+              </>
+            }
+          >
+            <div
+              role="radiogroup"
+              aria-label="When you close a window"
+              className="flex gap-1.5"
+            >
+              {SESSIONS_ON_CLOSE.map((o) => (
+                <button
+                  key={o.value}
+                  role="radio"
+                  aria-checked={sessionsOnClose === o.value}
+                  onClick={() => setSessionsOnClose(o.value)}
+                  className={cn(
+                    "rounded-md border px-2.5 py-1 text-xs transition-colors",
+                    sessionsOnClose === o.value
+                      ? "border-primary bg-primary/10 text-foreground"
+                      : "border-border text-muted-foreground hover:text-foreground",
+                  )}
+                >
+                  {o.label}
+                </button>
+              ))}
+            </div>
+          </Field>
+        )}
+        <Toggle
+          label="Always open terminals in the session's folder"
+          help="A new terminal otherwise opens wherever the one you were last in had got to, and falls back to the session's folder when the shell doesn't report its directory."
+          checked={newTerminalInSessionDir}
+          onChange={setNewTerminalInSessionDir}
+        />
+        <Toggle
+          label="Group sessions by repo"
+          help="Sessions in the same git repo, its worktrees included, sit under a header named after the repo's folder. Click the header to fold them away."
+          checked={groupSessionsByRepo}
+          onChange={setGroupSessionsByRepo}
+        />
+        <Toggle
+          label="Mark idle terminals"
+          help="A terminal that has run nothing but its shell for five minutes shows a gray dot instead of green."
+          checked={markIdle}
+          onChange={setMarkIdle}
+        />
+        {runsDaemon && (
+          <Toggle
+            label={
+              <span>
+                Let programs in terminals use{" "}
+                <code className="rounded bg-muted px-1 font-mono">thel session</code>
+              </span>
+            }
+            help={
+              <>
+                Programs such as coding agents can then open sessions and
+                terminals, type into them and edit session notes, with your
+                user's authority.{" "}
+                {isMac
+                  ? "On macOS that includes sandboxed programs."
+                  : "Sandboxed programs still ask you first."}{" "}
+                <button
+                  className="underline underline-offset-2 hover:text-foreground"
+                  onClick={() =>
+                    void openUrl(
+                      "https://github.com/joaquimrocha/thel/blob/main/docs/session-cli.md",
+                    )
+                  }
+                >
+                  Learn more
+                </button>
+              </>
+            }
+            checked={sessionCli}
+            onChange={setSessionCli}
+          />
+        )}
+      </>
+    ),
+    notifications: (
+      <>
+        <Toggle
+          label="Desktop notifications"
+          help="Show an OS notification when a background terminal wants you and the window isn't focused. The in-app notification list works regardless."
+          checked={notifyDesktop}
+          onChange={setNotifyDesktop}
+        />
+        <Section title="Notify me when…">
+          <Toggle
+            label="A program rings the terminal bell"
+            checked={notifyBell}
+            onChange={setNotifyBell}
+          />
+          <Toggle
+            label="An agent finishes and waits for input"
+            help="Best-effort: detected from the terminal going quiet after activity. Turn off if it fires at the wrong time."
+            checked={notifyAgentWaiting}
+            onChange={setNotifyAgentWaiting}
+          />
+          <Toggle
+            label="A command finishes in a background terminal"
+            checked={notifyCommandFinished}
+            onChange={setNotifyCommandFinished}
+          />
+        </Section>
+        <Setting>
+          <p className="text-xs text-muted-foreground">
+            Notify from a script with{" "}
+            <code className="rounded bg-muted px-1 font-mono">thel notify</code>
+            .{" "}
+            <button
+              className="underline underline-offset-2 hover:text-foreground"
+              onClick={() =>
+                void openUrl(
+                  "https://github.com/joaquimrocha/thel/blob/main/docs/notifications.md",
+                )
+              }
+            >
+              Learn more
+            </button>
+          </p>
+        </Setting>
+      </>
+    ),
+    profiles: (
+      <Setting>
+        <ProfilesSettings />
+      </Setting>
+    ),
+    launchers: (
+      <Setting>
+        <p className="text-sm text-muted-foreground">
+          Command profiles (Claude, a shell, …) you can launch into a session.
+        </p>
+        <Button variant="outline" size="sm" onClick={go(openLaunchers)}>
+          <TerminalSquare className="size-4" /> Manage launchers…
+        </Button>
+      </Setting>
+    ),
+    keyboard: (
+      <Setting>
+        <p className="text-sm text-muted-foreground">
+          View and rebind keyboard shortcuts.
+        </p>
+        <Button variant="outline" size="sm" onClick={go(openHelp)}>
+          <Keyboard className="size-4" /> Edit shortcuts…
+        </Button>
+      </Setting>
+    ),
+    about: (
+      <Setting>
+        <div className="space-y-4">
+          <div className="flex items-center gap-4">
+            <Logo className="size-14 shrink-0 text-emerald-500" />
+            <div className="space-y-1">
+              <p className="text-base font-semibold">thel</p>
+              <p className="text-sm text-muted-foreground">
+                Terminal helper built for AI coding agents and other
+                long-running sessions
+              </p>
+            </div>
+          </div>
+          <dl className="space-y-1 text-sm">
+            <div className="flex gap-3">
+              <dt className="w-16 text-muted-foreground">Version</dt>
+              <dd className="font-mono">{__APP_VERSION__}</dd>
+            </div>
+            <div className="flex gap-3">
+              <dt className="w-16 text-muted-foreground">Git tag</dt>
+              <dd className="font-mono">{__GIT_TAG__ || "unknown"}</dd>
+            </div>
+            <div className="flex gap-3">
+              <dt className="w-16 text-muted-foreground">Website</dt>
+              <dd>
+                <button
+                  className="underline underline-offset-2 hover:text-foreground"
+                  onClick={() =>
+                    void openUrl("https://github.com/joaquimrocha/thel")
+                  }
+                >
+                  github.com/joaquimrocha/thel
+                </button>
+              </dd>
+            </div>
+            <div className="flex gap-3">
+              <dt className="w-16 text-muted-foreground">Author</dt>
+              <dd>
+                <button
+                  className="underline underline-offset-2 hover:text-foreground"
+                  onClick={() => void openUrl("https://joaquimrocha.com")}
+                >
+                  Joaquim Rocha
+                </button>
+              </dd>
+            </div>
+            <div className="flex gap-3">
+              <dt className="w-16 text-muted-foreground">License</dt>
+              <dd>Apache-2.0</dd>
+            </div>
+          </dl>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={go(() => setInitialScreenOpen(true))}
+          >
+            <Sparkles className="size-4" /> Show initial screen
+          </Button>
+        </div>
+      </Setting>
+    ),
   };
 
   return (
@@ -152,460 +635,35 @@ export function SettingsDialog() {
           <DialogTitle>Settings</DialogTitle>
         </DialogHeader>
 
-        <Tabs key={settingsTab} defaultValue={settingsTab} orientation="vertical" className="flex gap-5">
-          <TabsList className="flex h-auto w-40 shrink-0 flex-col items-stretch justify-start gap-1 bg-transparent p-0">
-            <TabsTrigger value="appearance" className="justify-start gap-2 data-[state=active]:bg-muted data-[state=active]:shadow-none">
-              <Palette className="size-4" /> Appearance
-            </TabsTrigger>
-            <TabsTrigger value="terminal" className="justify-start gap-2 data-[state=active]:bg-muted data-[state=active]:shadow-none">
-              <TerminalSquare className="size-4" /> Terminal
-            </TabsTrigger>
-            <TabsTrigger value="sessions" className="justify-start gap-2 data-[state=active]:bg-muted data-[state=active]:shadow-none">
-              <FolderCog className="size-4" /> Sessions
-            </TabsTrigger>
-            <TabsTrigger value="notifications" className="justify-start gap-2 data-[state=active]:bg-muted data-[state=active]:shadow-none">
-              <Bell className="size-4" /> Notifications
-            </TabsTrigger>
-            <TabsTrigger value="profiles" className="justify-start gap-2 data-[state=active]:bg-muted data-[state=active]:shadow-none">
-              <Users className="size-4" /> Profiles
-            </TabsTrigger>
-            <TabsTrigger value="launchers" className="justify-start gap-2 data-[state=active]:bg-muted data-[state=active]:shadow-none">
-              <Rocket className="size-4" /> Launchers
-            </TabsTrigger>
-            <TabsTrigger value="keyboard" className="justify-start gap-2 data-[state=active]:bg-muted data-[state=active]:shadow-none">
-              <Keyboard className="size-4" /> Keyboard
-            </TabsTrigger>
-            <TabsTrigger value="about" className="justify-start gap-2 data-[state=active]:bg-muted data-[state=active]:shadow-none">
-              <Info className="size-4" /> About
-            </TabsTrigger>
+        <Tabs
+          key={settingsTab}
+          defaultValue={settingsTab}
+          orientation="vertical"
+          className="flex gap-5"
+        >
+          <TabsList
+            className="flex h-auto w-40 shrink-0 flex-col items-stretch justify-start gap-1 bg-transparent p-0"
+          >
+            {TABS.map(({ value, label, icon: Icon }) => (
+              <TabsTrigger
+                key={value}
+                value={value}
+                className="justify-start gap-2 data-[state=active]:bg-muted data-[state=active]:shadow-none"
+              >
+                <Icon className="size-4" /> {label}
+              </TabsTrigger>
+            ))}
           </TabsList>
 
           <div
             data-testid="settings-tab-content"
             className="thin-scrollbar h-[min(30rem,60vh)] flex-1 overflow-y-auto"
           >
-            <TabsContent value="appearance" className="mt-0 space-y-3">
-              <div className="flex gap-1">
-                <Button
-                  variant={theme === "light" ? "default" : "outline"}
-                  size="sm"
-                  onClick={() => setTheme("light")}
-                >
-                  <Sun className="size-4" /> Light
-                </Button>
-                <Button
-                  variant={theme === "dark" ? "default" : "outline"}
-                  size="sm"
-                  onClick={() => setTheme("dark")}
-                >
-                  <Moon className="size-4" /> Dark
-                </Button>
-              </div>
-              <label className="flex items-center gap-2 text-sm">
-                <Switch
-                  checked={customTitlebar}
-                  onCheckedChange={setCustomTitlebar}
-                />
-                Use thel's own window decoration
-              </label>
-            </TabsContent>
-
-            <TabsContent value="terminal" className="mt-0 space-y-3">
-              <label className="flex items-center gap-2 text-sm">
-                <Switch checked={copyToasts} onCheckedChange={setCopyToasts} />
-                Show a toast when copying
-              </label>
-              <label className="flex items-center gap-2 text-sm">
-                <Switch checked={copyOnSelect} onCheckedChange={setCopyOnSelect} />
-                Copy text when you select it with the mouse
-              </label>
-              <label className="flex items-center gap-2 text-sm">
-                <Switch
-                  checked={confirmMultilinePaste}
-                  onCheckedChange={setConfirmMultilinePaste}
-                />
-                Ask before pasting lines a program could run
-              </label>
-              <div className="flex items-center gap-2 text-sm">
-                <span>Colors</span>
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button variant="outline" size="sm" aria-label={`Terminal colors: ${TERMINAL_SCHEMES[terminalScheme].name}`}
-                      className="w-56 justify-start text-sm font-normal">
-                      <Swatch id={terminalScheme} />
-                      {TERMINAL_SCHEMES[terminalScheme].name}
-                      <ChevronDown className="ml-auto size-4 opacity-60" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" className="w-56">
-                    {(Object.keys(TERMINAL_SCHEMES) as TerminalSchemeId[]).map((id) => (
-                      <DropdownMenuCheckboxItem
-                        key={id}
-                        checked={terminalScheme === id}
-                        onSelect={() => setTerminalScheme(id)}
-                      >
-                        <Swatch id={id} />
-                        {TERMINAL_SCHEMES[id].name}
-                        <Check
-                          className={cn("ml-auto size-4", terminalScheme !== id && "opacity-0")}
-                        />
-                      </DropdownMenuCheckboxItem>
-                    ))}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              <label className="flex items-center gap-2 text-sm">
-                <span>Font</span>
-                <input
-                  // Re-mounts on a change from another window, so the field
-                  // shows it; edits apply on Enter or leaving the field.
-                  key={fontFamily}
-                  defaultValue={fontFamily}
-                  placeholder="System monospace font"
-                  spellCheck={false}
-                  onBlur={(e) => setFontFamily(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") setFontFamily(e.currentTarget.value);
-                  }}
-                  aria-label="Terminal font"
-                  className={cn(inputClass, "w-56")}
-                />
-              </label>
-              <div className="space-y-1">
-                <label className="flex items-center gap-2 text-sm">
-                  <span>Open paths with</span>
-                  <input
-                    key={editorCommand}
-                    defaultValue={editorCommand}
-                    placeholder="The default app"
-                    spellCheck={false}
-                    onBlur={(e) => setEditorCommand(e.currentTarget.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") setEditorCommand(e.currentTarget.value);
-                    }}
-                    aria-label="Editor command"
-                    className={cn(inputClass, "w-56 font-mono")}
-                  />
-                </label>
-                <p className="text-xs text-muted-foreground">
-                  {isMac ? "⌘-click" : "Ctrl+click"} a path like src/app.ts:12 in a terminal to open it.
-                  An editor command can use {"{file}"}, {"{line}"} and {"{col}"},
-                  e.g. <code>code -g {"{file}:{line}:{col}"}</code>. It runs
-                  without a shell, so pick a graphical editor.
-                </p>
-              </div>
-              <label className="flex items-center gap-2 text-sm">
-                <Switch checked={dimInactivePanes} onCheckedChange={setDimInactivePanes} />
-                Dim split panes without focus
-              </label>
-              <label className="flex items-center gap-2 text-sm">
-                <Switch checked={minimumContrast} onCheckedChange={setMinimumContrast} />
-                Adjust text colors that are hard to read
-              </label>
-              {isMac && (
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch checked={optionAsMeta} onCheckedChange={setOptionAsMeta} />
-                  Use Option as Meta
-                </label>
-              )}
-              <div className="flex items-center gap-2 text-sm">
-                <span>Default zoom</span>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  onClick={() => setTerminalZoom(terminalZoom - 1)}
-                  aria-label="Decrease default zoom"
-                >
-                  −
-                </Button>
-                <span className="w-12 text-center tabular-nums">
-                  {zoomedFontSize(terminalZoom)}px
-                </span>
-                <Button
-                  variant="outline"
-                  size="icon"
-                  onClick={() => setTerminalZoom(terminalZoom + 1)}
-                  aria-label="Increase default zoom"
-                >
-                  +
-                </Button>
-                {terminalZoom !== 0 && (
-                  <Button variant="ghost" size="sm" onClick={() => setTerminalZoom(0)}>
-                    Reset
-                  </Button>
-                )}
-              </div>
-              <div className="space-y-1">
-                <label className="flex items-center gap-2 text-sm">
-                  <span>Scrollback</span>
-                  <input
-                    key={scrollback}
-                    type="number"
-                    min={SCROLLBACK_MIN}
-                    max={SCROLLBACK_MAX}
-                    step={1000}
-                    defaultValue={scrollback}
-                    onBlur={(e) => commitScrollback(e.currentTarget)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") commitScrollback(e.currentTarget);
-                    }}
-                    aria-label="Scrollback lines"
-                    className={cn(inputClass, "w-28 tabular-nums")}
-                  />
-                  <span>lines</span>
-                </label>
-                <p className="text-xs text-muted-foreground">
-                  Up to {SCROLLBACK_MAX.toLocaleString()}. When you switch sessions, a
-                  terminal keeps about 512 bytes of output per line, 16 MB at most, so a
-                  long progress bar can cut it short.
-                </p>
-              </div>
-            </TabsContent>
-
-            <TabsContent value="sessions" className="mt-0 space-y-4">
-              {runsDaemon && (
-                <div className="space-y-1.5">
-                  <p className="text-sm">When you close a window</p>
-                  <div
-                    role="radiogroup"
-                    aria-label="When you close a window"
-                    className="flex gap-1.5"
-                  >
-                    {SESSIONS_ON_CLOSE.map((o) => (
-                      <button
-                        key={o.value}
-                        role="radio"
-                        aria-checked={sessionsOnClose === o.value}
-                        onClick={() => setSessionsOnClose(o.value)}
-                        className={cn(
-                          "rounded-md border px-2.5 py-1 text-xs transition-colors",
-                          sessionsOnClose === o.value
-                            ? "border-primary bg-primary/10 text-foreground"
-                            : "border-border text-muted-foreground hover:text-foreground",
-                        )}
-                      >
-                        {o.label}
-                      </button>
-                    ))}
-                  </div>
-                  <p className="text-xs text-muted-foreground">
-                    {
-                      SESSIONS_ON_CLOSE.find((o) => o.value === sessionsOnClose)
-                        ?.hint
-                    }{" "}
-                    If thel crashes instead, they survive either way and come
-                    back when you reopen it.
-                  </p>
-                </div>
-              )}
-              <div className="space-y-1.5">
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch
-                    checked={newTerminalInSessionDir}
-                    onCheckedChange={setNewTerminalInSessionDir}
-                  />
-                  Always open terminals in the session's folder
-                </label>
-                <p className="pl-9 text-xs text-muted-foreground">
-                  A new terminal otherwise opens wherever the one you were last
-                  in had got to, and falls back to the session's folder when the
-                  shell doesn't report its directory.
-                </p>
-              </div>
-              <div className="space-y-1.5">
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch
-                    checked={groupSessionsByRepo}
-                    onCheckedChange={setGroupSessionsByRepo}
-                  />
-                  Group sessions by repo
-                </label>
-                <p className="pl-9 text-xs text-muted-foreground">
-                  Sessions in the same git repo, its worktrees included, sit
-                  under a header named after the repo's folder. Click the
-                  header to fold them away.
-                </p>
-              </div>
-              <div className="space-y-1.5">
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch checked={markIdle} onCheckedChange={setMarkIdle} />
-                  Mark idle terminals
-                </label>
-                <p className="pl-9 text-xs text-muted-foreground">
-                  A terminal that has run nothing but its shell for five
-                  minutes shows a gray dot instead of green.
-                </p>
-              </div>
-              {runsDaemon && (
-                <div className="space-y-1.5">
-                  <label className="flex items-center gap-2 text-sm">
-                    <Switch checked={sessionCli} onCheckedChange={setSessionCli} />
-                    Let programs in terminals use{" "}
-                    <code className="rounded bg-muted px-1 font-mono">thel session</code>
-                  </label>
-                  <p className="pl-9 text-xs text-muted-foreground">
-                    Programs such as coding agents can then open sessions and
-                    terminals, type into them and edit session notes, with
-                    your user's authority.{" "}
-                    {isMac
-                      ? "On macOS that includes sandboxed programs."
-                      : "Sandboxed programs still ask you first."}{" "}
-                    <button
-                      className="underline underline-offset-2 hover:text-foreground"
-                      onClick={() =>
-                        void openUrl(
-                          "https://github.com/joaquimrocha/thel/blob/main/docs/session-cli.md",
-                        )
-                      }
-                    >
-                      Learn more
-                    </button>
-                  </p>
-                </div>
-              )}
-            </TabsContent>
-
-            <TabsContent value="notifications" className="mt-0 space-y-4">
-              <div className="space-y-1.5">
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch
-                    checked={notifyDesktop}
-                    onCheckedChange={setNotifyDesktop}
-                  />
-                  Desktop notifications
-                </label>
-                <p className="pl-9 text-xs text-muted-foreground">
-                  Show an OS notification when a background terminal wants you
-                  and the window isn't focused. The in-app notification list
-                  works regardless.
-                </p>
-              </div>
-              <div className="space-y-2 border-t border-border pt-3">
-                <p className="text-xs font-medium text-muted-foreground">
-                  Notify me when…
-                </p>
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch checked={notifyBell} onCheckedChange={setNotifyBell} />
-                  A program rings the terminal bell
-                </label>
-                <div className="space-y-1">
-                  <label className="flex items-center gap-2 text-sm">
-                    <Switch
-                      checked={notifyAgentWaiting}
-                      onCheckedChange={setNotifyAgentWaiting}
-                    />
-                    An agent finishes and waits for input
-                  </label>
-                  <p className="pl-9 text-xs text-muted-foreground">
-                    Best-effort: detected from the terminal going quiet after
-                    activity. Turn off if it fires at the wrong time.
-                  </p>
-                </div>
-                <label className="flex items-center gap-2 text-sm">
-                  <Switch
-                    checked={notifyCommandFinished}
-                    onCheckedChange={setNotifyCommandFinished}
-                  />
-                  A command finishes in a background terminal
-                </label>
-              </div>
-              <p className="border-t border-border pt-3 text-xs text-muted-foreground">
-                Notify from a script with{" "}
-                <code className="rounded bg-muted px-1 font-mono">thel notify</code>
-                .{" "}
-                <button
-                  className="underline underline-offset-2 hover:text-foreground"
-                  onClick={() =>
-                    void openUrl(
-                      "https://github.com/joaquimrocha/thel/blob/main/docs/notifications.md",
-                    )
-                  }
-                >
-                  Learn more
-                </button>
-              </p>
-            </TabsContent>
-
-            <TabsContent value="profiles" className="mt-0">
-              <ProfilesSettings />
-            </TabsContent>
-
-            <TabsContent value="launchers" className="mt-0 space-y-3">
-              <p className="text-sm text-muted-foreground">
-                Command profiles (Claude, a shell, …) you can launch into a
-                session.
-              </p>
-              <Button variant="outline" size="sm" onClick={go(openLaunchers)}>
-                <TerminalSquare className="size-4" /> Manage launchers…
-              </Button>
-            </TabsContent>
-
-            <TabsContent value="keyboard" className="mt-0 space-y-3">
-              <p className="text-sm text-muted-foreground">
-                View and rebind keyboard shortcuts.
-              </p>
-              <Button variant="outline" size="sm" onClick={go(openHelp)}>
-                <Keyboard className="size-4" /> Edit shortcuts…
-              </Button>
-            </TabsContent>
-
-            <TabsContent value="about" className="mt-0 space-y-4">
-              <div className="flex items-center gap-4">
-                <Logo className="size-14 shrink-0 text-emerald-500" />
-                <div className="space-y-1">
-                  <p className="text-base font-semibold">thel</p>
-                  <p className="text-sm text-muted-foreground">
-                    Terminal helper built for AI coding agents and other
-                    long-running sessions
-                  </p>
-                </div>
-              </div>
-              <dl className="space-y-1 text-sm">
-                <div className="flex gap-3">
-                  <dt className="w-16 text-muted-foreground">Version</dt>
-                  <dd className="font-mono">{__APP_VERSION__}</dd>
-                </div>
-                <div className="flex gap-3">
-                  <dt className="w-16 text-muted-foreground">Git tag</dt>
-                  <dd className="font-mono">{__GIT_TAG__ || "unknown"}</dd>
-                </div>
-                <div className="flex gap-3">
-                  <dt className="w-16 text-muted-foreground">Website</dt>
-                  <dd>
-                    <button
-                      className="underline underline-offset-2 hover:text-foreground"
-                      onClick={() =>
-                        void openUrl("https://github.com/joaquimrocha/thel")
-                      }
-                    >
-                      github.com/joaquimrocha/thel
-                    </button>
-                  </dd>
-                </div>
-                <div className="flex gap-3">
-                  <dt className="w-16 text-muted-foreground">Author</dt>
-                  <dd>
-                    <button
-                      className="underline underline-offset-2 hover:text-foreground"
-                      onClick={() => void openUrl("https://joaquimrocha.com")}
-                    >
-                      Joaquim Rocha
-                    </button>
-                  </dd>
-                </div>
-                <div className="flex gap-3">
-                  <dt className="w-16 text-muted-foreground">License</dt>
-                  <dd>Apache-2.0</dd>
-                </div>
-              </dl>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={go(() => setInitialScreenOpen(true))}
-              >
-                <Sparkles className="size-4" /> Show initial screen
-              </Button>
-            </TabsContent>
+            {TABS.map(({ value }) => (
+              <TabsContent key={value} value={value} className="mt-0 space-y-4">
+                {panels[value]}
+              </TabsContent>
+            ))}
           </div>
         </Tabs>
       </DialogContent>
