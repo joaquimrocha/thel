@@ -83,7 +83,8 @@ function AgentsPage() {
         </label>
         <p className="pl-9 text-xs text-muted-foreground">
           Off by default. Programs then act with your user's authority. Closing
-          a terminal or a session always asks you first.{" "}
+          a terminal or a session asks you first, unless you allowed that
+          session for an hour.{" "}
           {isMac
             ? "On macOS thel can't tell a sandboxed program apart, so this covers sandboxed programs too."
             : "A sandboxed program asks you before each request."}{" "}
@@ -142,14 +143,15 @@ const PAGES: Page[] = [
       <div className="space-y-4">
         <Feature icon={Bell} title="Status and notifications">
           A dot shows when a command runs. thel tells you when one finishes, a
-          bell rings, or an agent waits for input.
+          bell rings, or an agent waits for input. Settings &gt; Notifications
+          can also move a session that notifies to the top of the sidebar.
         </Feature>
         <Feature icon={NotebookPen} title="Session notes">
           A markdown scratchpad beside each session, with checklists.
         </Feature>
         <Feature icon={Search} title="Find and copy mode">
-          Search a terminal's scrollback, and select and copy it without the
-          mouse.
+          Search a terminal's scrollback, with case and regex matching and a
+          match count, and select and copy it without the mouse.
         </Feature>
         <Feature icon={Users} title="Profiles">
           Separate windows, each with its own sessions and accent color.
@@ -163,11 +165,12 @@ const PAGES: Page[] = [
     body: () => (
       <div className="space-y-4">
         <div className="space-y-2 rounded-md border border-border p-3">
-          <Keys id="palette" label="Command palette" />
+          <Keys id="palette" label="Command palette: run any action" />
           <Keys id="new-session" label="New session" />
           <Keys id="new-terminal" label="New terminal" />
           <Keys id="split-pane" label="Split pane" />
           <Keys id="terminal-find" label="Find in output" />
+          <Keys id="terminal-hints" label="Open a link or path by its label" />
         </div>
         <Feature icon={Keyboard} title="Make them yours">
           Rebind any shortcut in Settings &gt; Keyboard.
