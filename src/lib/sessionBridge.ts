@@ -231,6 +231,7 @@ export async function askApproval(a: Approval, windowLabel: string) {
     description: `${asker} in ${where} asks thel to${into} ${a.summary}.${outcome}`,
     choices: choices.length > 1 ? choices : undefined,
     guarded: true,
+    end: a.summary,
     confirmLabel: "Allow",
     cancelLabel: "Deny",
     onConfirm: (_, choice) => (choices[choice]?.run ?? (() => answer(true, false)))(),

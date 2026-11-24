@@ -20,6 +20,10 @@ import { ChevronDown } from "lucide-react";
 // Firefox puts on its install and permission prompts.
 const GUARD_MS = 1000;
 
+// How much of a request's end shows while its text is not scrolled to the
+// end: about two lines of the prompt's width.
+const END_CHARS = 120;
+
 // Allows a guarded confirm without a pointer, once its guard is over. A
 // program writing to a terminal can't press it: only keys the user presses on
 // the prompt reach it, and those held back while the guard runs.
@@ -35,12 +39,11 @@ export function ConfirmDialog() {
   const [checked, setChecked] = useState(false);
   const [choice, setChoice] = useState(0);
   const [armedFor, setArmedFor] = useState<typeof confirm>(null);
-  // A guarded prompt's text was scrolled to its end, so nothing it asks for
-  // hid below the fold.
+  // A guarded prompt's text was scrolled to its end. Until then a hint says
+  // more of it is below the fold; Allow does not wait for it.
   const [readFor, setReadFor] = useState<typeof confirm>(null);
   const read = !confirm?.guarded || !confirm.description || readFor === confirm;
   const settled = !confirm?.guarded || armedFor === confirm;
-  const armed = settled && read;
   // A guarded confirm's Allow and checkbox take a pointer, or ALLOW_KEYS for
   // Allow: keys typed for the terminal can't reach them by Tab, nor press
   // them once focused (a click from a key has no pointer, so detail is 0).
@@ -71,7 +74,7 @@ export function ConfirmDialog() {
     (d: HTMLParagraphElement | null) => {
       description.current = d;
       // The node stays when a queued confirm replaces the shown one, and so
-      // would its scroll, which could count as read text never seen.
+      // would its scroll, which would hide the hint for text never seen.
       if (d) d.scrollTop = 0;
       markRead();
     },
@@ -143,7 +146,7 @@ export function ConfirmDialog() {
           contentRef.current?.focus();
         }}
         onKeyDown={(e) => {
-          if (!confirm?.guarded || !armed || !comboMatches(e.nativeEvent, ALLOW_KEYS)) return;
+          if (!confirm?.guarded || !settled || !comboMatches(e.nativeEvent, ALLOW_KEYS)) return;
           e.preventDefault();
           accept();
         }}
@@ -175,10 +178,19 @@ export function ConfirmDialog() {
                   className="absolute inset-x-px bottom-px flex cursor-pointer items-end justify-center rounded-b-md bg-gradient-to-t from-background via-background/90 to-transparent pb-1.5 pt-8 text-xs font-medium text-foreground"
                 >
                   <ChevronDown className="mr-1 size-3.5" />
-                  More below. Scroll to the end to allow it.
+                  More below
                 </div>
               )}
             </div>
+          )}
+          {!read && confirm?.end && (
+            <p
+              data-testid="confirm-end"
+              className="rounded-md border border-border bg-muted p-2 text-left font-mono text-xs [overflow-wrap:anywhere]"
+            >
+              <span className="font-sans text-muted-foreground">Ends with </span>
+              {confirm.end.length > END_CHARS ? `…${confirm.end.slice(-END_CHARS)}` : confirm.end}
+            </p>
           )}
           {confirm?.preview && (
             <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted p-2 text-left font-mono text-xs [overflow-wrap:anywhere]">
@@ -259,7 +271,7 @@ export function ConfirmDialog() {
           )}
           <Button
             variant={confirm?.okOnly ? "default" : "destructive"}
-            disabled={!armed}
+            disabled={!settled}
             {...pointerOnly}
             aria-keyshortcuts={confirm?.guarded ? (isMac ? "Meta+Enter" : "Control+Shift+Enter") : undefined}
             onClick={accept}

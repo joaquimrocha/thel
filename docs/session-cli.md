@@ -117,8 +117,8 @@ and a check of the caller's uid). On top of that, `thel session`:
   nothing and keep it disabled until a second passes without one. The box that
   allows everything takes a click, never a key. So does Allow, except for
   Ctrl+Shift+Enter (Cmd+Enter on macOS) pressed on the prompt once that second
-  is over, which a program writing to a terminal can't press. Allow also waits
-  until you have scrolled to the end of a long request. Under X11, a sandbox
+  is over, which a program writing to a terminal can't press. A long request
+  says when more of it is below the fold. Under X11, a sandbox
   that can connect to the X server can click Allow for you; under Wayland it
   can't. What runs and where
   comes first in the prompt, then the session it acts on by name. Names the

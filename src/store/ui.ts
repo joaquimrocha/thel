@@ -26,6 +26,10 @@ export interface ConfirmRequest {
   // disabled for a moment and focus starts on the dialog itself, so keystrokes
   // meant for a terminal answer it neither way.
   guarded?: boolean;
+  // The text whose end matters most, e.g. the command a program asks to run.
+  // While a guarded description is not scrolled to its end, the last of this
+  // text shows next to the buttons.
+  end?: string;
 }
 
 interface UIState {

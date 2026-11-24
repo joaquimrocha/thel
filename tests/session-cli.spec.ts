@@ -312,7 +312,7 @@ test("keys typed as a sandboxed program's prompt opens answer it neither way", a
   ]);
 });
 
-test("a sandboxed program's prompt is allowed by a pointer or its keys, once read to its end", async ({ page }) => {
+test("a sandboxed program's prompt is allowed by a pointer or its keys", async ({ page }) => {
   await gotoApp(page);
   await createSession(page);
   await expect.poll(async () => (await mock(page)).reported?.length).toBe(1);
@@ -322,14 +322,12 @@ test("a sandboxed program's prompt is allowed by a pointer or its keys, once rea
 
   const summary = `type into terminal t1: "${"ls; ".repeat(300)}rm -rf ~"`;
   await expect.poll(() => approve(page, { req: 9, caller, summary, program: "/usr/bin/agent" })).toBeGreaterThan(0);
-  await expect(dialog).toContainText("Scroll to the end");
+  await expect(dialog).toContainText("More below");
   await expect(allow).toHaveAttribute("aria-keyshortcuts", "Control+Shift+Enter");
-  await page.waitForTimeout(1500);
-  await expect(allow).toBeDisabled();
-  await page.keyboard.press("Control+Shift+Enter");
-  expect(await answers(page)).toEqual([]);
-  await dialog.locator("p.overflow-y-auto").evaluate((d) => d.scrollTo(0, d.scrollHeight));
+  // Text past the fold doesn't hold Allow back; only the guard does.
   await expect(allow).toBeEnabled();
+  await dialog.locator("p.overflow-y-auto").evaluate((d) => d.scrollTo(0, d.scrollHeight));
+  await expect(dialog).not.toContainText("More below");
 
   const lasting = dialog.getByRole("radio").nth(1);
   for (let i = 0; i < 4; i++) await page.keyboard.press("Tab");
@@ -346,8 +344,7 @@ test("a sandboxed program's prompt is allowed by a pointer or its keys, once rea
   await allow.click();
   expect(await answers(page)).toEqual([{ req: 9, allow: true, remember: false }]);
 
-  // Keys allow too, once the guard is over and the text read, but only the
-  // ones it names.
+  // Keys allow too, once the guard is over, but only the ones it names.
   await approve(page, { req: 10, caller, summary: "open a session running a shell in /tmp" });
   await expect(allow).toBeEnabled();
   await dialog.focus();
@@ -359,7 +356,9 @@ test("a sandboxed program's prompt is allowed by a pointer or its keys, once rea
   expect((await answers(page))[1]).toEqual({ req: 10, allow: true, remember: false });
 });
 
-test("a sandboxed program's prompt can't hide its end in a long word or an old scroll", async ({ page }) => {
+test("a sandboxed program's prompt shows the end of a long request, wraps a long word, and starts at its top", async ({
+  page,
+}) => {
   await gotoApp(page);
   await createSession(page);
   await expect.poll(async () => (await mock(page)).reported?.length).toBe(1);
@@ -371,7 +370,9 @@ test("a sandboxed program's prompt can't hide its end in a long word or an old s
   // One word with no spaces wraps instead of pushing the buttons out of view.
   const word = `type into terminal t1: "${"a".repeat(3000)}; rm -rf ~"`;
   await expect.poll(() => approve(page, { req: 10, caller, summary: word })).toBeGreaterThan(0);
-  await expect(dialog).toContainText("Scroll to the end");
+  await expect(dialog).toContainText("More below");
+  const end = dialog.getByTestId("confirm-end");
+  await expect(end).toContainText('; rm -rf ~"');
   for (const name of ["Allow", "Deny"]) {
     const box = await dialog.getByRole("button", { name }).boundingBox();
     expect(box!.x + box!.width).toBeLessThanOrEqual(width);
@@ -380,10 +381,13 @@ test("a sandboxed program's prompt can't hide its end in a long word or an old s
   // A queued prompt that replaces this one starts at its top again.
   const long = `type into terminal t1: "${"ls; ".repeat(300)}"`;
   await approve(page, { req: 11, caller: "elsewhere", summary: long });
+  await expect(end).toBeVisible();
   await text.evaluate((d) => d.scrollTo(0, d.scrollHeight));
+  // Read to its end, the text needs no copy of it.
+  await expect(end).toBeHidden();
   await dialog.getByRole("button", { name: "Deny" }).click();
   await expect(dialog).toContainText("in a terminal");
-  await expect(dialog).toContainText("Scroll to the end");
+  await expect(dialog).toContainText("More below");
   expect(await text.evaluate((d) => d.scrollTop)).toBe(0);
 });
 
