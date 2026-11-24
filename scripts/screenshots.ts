@@ -31,7 +31,18 @@ const RC = join(RC_DIR, "bashrc");
 // No history file, so the typed commands stay out of ~/.bash_history. The
 // app binary is on PATH as `thel`, for the `thel session` scene.
 symlinkSync(APP, join(RC_DIR, "thel"));
-writeFileSync(RC, `PS1='\\u@\\h \\W\\$ '\nunset HISTFILE\nPATH=${RC_DIR}:$PATH\n`);
+// The shell integration from docs/shell-integration.md, for the prompt marks.
+const MARKS = [
+  "__thel_prompt() {",
+  "  local code=$?",
+  `  [[ -n $__thel_ran ]] && printf '\\e]133;D;%s\\a' "$code"`,
+  "  __thel_ran=",
+  "  printf '\\e]133;A\\a'",
+  "}",
+  "PROMPT_COMMAND=__thel_prompt",
+  "PS0+='${__thel_ran:0:$((__thel_ran=1, 0))}\\e]133;C\\a'",
+].join("\n");
+writeFileSync(RC, `PS1='\\u@\\h \\W\\$ '\nunset HISTFILE\nPATH=${RC_DIR}:$PATH\n${MARKS}`);
 const BASH_ARGS = ["--noprofile", "--rcfile", RC, "-i"];
 // The window size the published shots were taken at (2474x1542 at 2x).
 const SIZE = { width: 1237, height: 771 };
@@ -334,6 +345,46 @@ try {
     await app.find("//*[normalize-space()='Allow a sandboxed program?']", "xpath");
     await focus(app);
     await shot(app, "sandbox-prompt", null);
+  });
+
+  // Features new in 0.9.0, for its release notes.
+  await withApp(plain, async (app) => {
+    await app.click(await sessionRow(app, "thel"));
+    await focus(app, ".xterm-helper-textarea");
+    await app.run("ls -1 src/components src/lib", /\$ $/m);
+    await app.run("git log --oneline -4", /\$ $/m);
+    await app.run("grep -q nothing-here README.md", /\$ $/m);
+    // Scroll back a little: the listing's command line stays pinned on top,
+    // and the two prompts after it show their exit status.
+    await app.exec("document.querySelector('.xterm-viewport').scrollTop -= 20");
+    await app.find("[data-sticky-command]");
+    await focus(app);
+    await shot(app, "prompt-marks", null);
+
+    await focus(app, ".xterm-helper-textarea");
+    await app.press("End", { ctrl: true, shift: true });
+    await app.press("l", { ctrl: true });
+    await app.run(
+      "grep -rn 'export function' src/lib/ansi.ts src/lib/paths.ts; echo See https://github.com/joaquimrocha/thel/blob/main/docs/shell-integration.md",
+      /See https/,
+    );
+    await app.press("H", { ctrl: true, shift: true });
+    await app.find("[data-hint]");
+    await shot(app, "hints", null);
+    await app.press("Escape");
+
+    await app.press("F", { ctrl: true, shift: true });
+    await app.fill(await app.find('input[aria-label="Find in terminal output"]'), "export function \\w+");
+    await app.click(await app.find('button[aria-label="Use regular expression"]'));
+    await focus(app, 'input[aria-label="Find in terminal output"]', "export function \\w+".length);
+    await shot(app, "find", null);
+    await app.press("Escape");
+
+    await app.press(",", { ctrl: true, code: "Comma" });
+    await app.click(await app.button("Terminal"));
+    await app.click(await app.find('button[aria-label^="Terminal colors"]'));
+    await app.find("[role=menu]");
+    await shot(app, "terminal-settings", null);
   });
 } finally {
   rmSync(RC_DIR, { recursive: true, force: true });
