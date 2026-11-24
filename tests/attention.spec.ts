@@ -188,3 +188,33 @@ test("clicking the terminal clears its attention dot (no typing needed)", async 
   await page.locator(".xterm").first().click();
   await expect(firstSessionDot(page)).toHaveCount(0);
 });
+
+test("a session that notifies moves to the top when the setting is on", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  const rows = page.locator("[data-session-list] [data-row-id]");
+  await createSession(page);
+  await createSession(page);
+  const middleTerminal = await page
+    .getByTestId("terminal-tab")
+    .first()
+    .getAttribute("data-tab-id");
+  await engageActiveTerminal(page);
+  await createSession(page);
+  await waitTerminalListener(page, middleTerminal!);
+  const order = await rows.evaluateAll((els) => els.map((e) => e.getAttribute("data-row-id")));
+  expect(order).toHaveLength(3);
+
+  // Off by default: the list stays put.
+  await emitTerminal(page, middleTerminal!, "\x1b]9;first\x07");
+  await page.waitForTimeout(200);
+  await expect(rows.first()).toHaveAttribute("data-row-id", order[0]!);
+
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Notifications" }).click();
+  await page.getByText("Move a session to the top of the list when it notifies").click();
+  await page.keyboard.press("Escape");
+  await emitTerminal(page, middleTerminal!, "\x1b]9;second\x07");
+  await expect(rows.first()).toHaveAttribute("data-row-id", order[1]!);
+});

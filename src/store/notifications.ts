@@ -3,6 +3,7 @@ import { useSessions, sessionTerminals, terminalDisplayTitle } from "./sessions"
 import { usePrefs } from "./prefs";
 import { systemNotify } from "@/lib/systemNotify";
 import { appFocused } from "@/lib/focus";
+import { raisedToTop } from "@/lib/sessionGroups";
 
 export type NotificationKind = "bell" | "idle" | "message" | "waiting";
 
@@ -92,6 +93,13 @@ export function notify(
       // banner. Same idea as muting a browser tab.
       if (t.muted) return;
       setAttention(terminalId, true);
+      // Never the session you are in, or its repo group: the list would move
+      // under your pointer.
+      if (p.raiseOnAttention) {
+        useSessions.setState((st) => ({
+          sessions: raisedToTop(st.sessions, s.id, p.groupSessionsByRepo, st.activeSessionId),
+        }));
+      }
       const title = terminalDisplayTitle(t);
       useNotifications.getState().add({
         sessionId: s.id,

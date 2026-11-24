@@ -180,6 +180,7 @@ test("search shows matching settings from every tab", async ({ page }) => {
   await expect(content.getByText("Copy text when you select it with the mouse")).toBeVisible();
   await search.fill("session");
   await expect(content.getByRole("heading", { name: "Sessions" })).toBeVisible();
+  await expect(content.getByRole("heading", { name: "Notifications" })).toBeVisible();
 
   await search.fill("nothing like this");
   await expect(content.getByText(/No settings match/)).toBeVisible();

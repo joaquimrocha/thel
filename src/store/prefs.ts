@@ -24,6 +24,7 @@ const SESSION_DIR_KEY = "thel.newTerminalInSessionDir";
 const SESSIONS_ON_CLOSE_KEY = "thel.useDaemon";
 const NOTIFY_DESKTOP_KEY = "thel.notifyDesktop";
 const NOTIFY_BELL_KEY = "thel.notifyBell";
+const RAISE_KEY = "thel.raiseOnAttention";
 const NOTIFY_WAITING_KEY = "thel.notifyAgentWaiting";
 const NOTIFY_FINISHED_KEY = "thel.notifyCommandFinished";
 const GROUP_BY_REPO_KEY = "thel.groupSessionsByRepo";
@@ -168,6 +169,9 @@ interface PrefsState {
   // Notify when a program rings the terminal bell.
   notifyBell: boolean;
   setNotifyBell: (value: boolean) => void;
+  // Move a session to the top of the sidebar when it raises a notification.
+  raiseOnAttention: boolean;
+  setRaiseOnAttention: (value: boolean) => void;
   // Notify when a busy terminal (a resident agent) goes quiet, i.e. its turn
   // ended. Best-effort screen-activity heuristic.
   notifyAgentWaiting: boolean;
@@ -278,6 +282,11 @@ export const usePrefs = create<PrefsState>((set) => ({
     persistBool(NOTIFY_DESKTOP_KEY, notifyDesktop);
     set({ notifyDesktop });
   },
+  raiseOnAttention: readBool(RAISE_KEY, false),
+  setRaiseOnAttention: (raiseOnAttention) => {
+    persistBool(RAISE_KEY, raiseOnAttention);
+    set({ raiseOnAttention });
+  },
   notifyBell: readBool(NOTIFY_BELL_KEY, true),
   setNotifyBell: (notifyBell) => {
     persistBool(NOTIFY_BELL_KEY, notifyBell);
@@ -326,6 +335,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
     usePrefs.getState().setSessionsOnClose(toSessionsOnClose(String(v))),
   [NOTIFY_DESKTOP_KEY]: (v) => usePrefs.getState().setNotifyDesktop(Boolean(v)),
   [NOTIFY_BELL_KEY]: (v) => usePrefs.getState().setNotifyBell(Boolean(v)),
+  [RAISE_KEY]: (v) => usePrefs.getState().setRaiseOnAttention(Boolean(v)),
   [NOTIFY_WAITING_KEY]: (v) => usePrefs.getState().setNotifyAgentWaiting(Boolean(v)),
   [NOTIFY_FINISHED_KEY]: (v) =>
     usePrefs.getState().setNotifyCommandFinished(Boolean(v)),

@@ -96,3 +96,28 @@ function lastSegment(p: string): string {
   const parts = p.replace(/[/\\]+$/, "").split(/[/\\]/);
   return parts[parts.length - 1] || p;
 }
+
+/**
+ * `sessions` with `id` moved to the front. With `grouping`, the rest of its
+ * repo group follows it, so the group goes to the top with it. Nothing moves
+ * when that would move `activeId`, the session the user is in. Returns
+ * `sessions` itself when the order would not change.
+ */
+export function raisedToTop(
+  sessions: Session[],
+  id: string,
+  grouping: boolean,
+  activeId?: string,
+): Session[] {
+  const s = sessions.find((x) => x.id === id);
+  if (!s) return sessions;
+  const key = s.repoMain ?? s.repoRoot;
+  const mates =
+    grouping && key
+      ? sessions.filter((x) => x !== s && (x.repoMain ?? x.repoRoot) === key)
+      : [];
+  const front = [s, ...mates];
+  if (front.some((x) => x.id === activeId)) return sessions;
+  const out = [...front, ...sessions.filter((x) => !front.includes(x))];
+  return out.every((x, i) => x === sessions[i]) ? sessions : out;
+}

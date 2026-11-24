@@ -47,10 +47,11 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   a tab's right from its menu. A new terminal opens wherever the one you were
   last in had got to; a setting pins them to the session's own folder instead.
 - **Status and notifications.** A live "working" dot while a command runs, and
-  auto-detected attention: a finished command, a bell, a coding agent that's done
-  and waiting, or an exit. Raises an in-app dot plus an OS banner when the window
-  is unfocused; tune which events notify in settings, or mute a noisy terminal
-  from its tab. Programs reporting OSC progress get a bar on their tab.
+  auto-detected attention: a finished command, a bell, a coding agent that's
+  done and waiting, or an exit. Raises an in-app dot plus an OS banner when the
+  window is unfocused; tune which events notify in settings, or mute a noisy
+  terminal from its tab. An opt-in setting moves a session that notifies to the
+  top of the list. Programs reporting OSC progress get a bar on their tab.
 - **Find in output.** Search a terminal's scrollback forwards and backwards
   without leaving the keyboard, matching case or a regular expression if you
   like. Every match is highlighted and the bar counts them. The bar belongs to

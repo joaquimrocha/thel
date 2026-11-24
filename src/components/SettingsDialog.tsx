@@ -239,6 +239,8 @@ export function SettingsDialog() {
   const setTerminalZoom = usePrefs((s) => s.setTerminalZoom);
   const scrollback = usePrefs((s) => s.scrollback);
   const setScrollback = usePrefs((s) => s.setScrollback);
+  const raiseOnAttention = usePrefs((s) => s.raiseOnAttention);
+  const setRaiseOnAttention = usePrefs((s) => s.setRaiseOnAttention);
   const customTitlebar = usePrefs((s) => s.customTitlebar);
   const setCustomTitlebar = usePrefs((s) => s.setCustomTitlebar);
   const newTerminalInSessionDir = usePrefs((s) => s.newTerminalInSessionDir);
@@ -574,6 +576,12 @@ export function SettingsDialog() {
           help="Show an OS notification when a background terminal wants you and the window isn't focused. The in-app notification list works regardless."
           checked={notifyDesktop}
           onChange={setNotifyDesktop}
+        />
+        <Toggle
+          label="Move a session to the top of the list when it notifies"
+          find="sidebar order raise"
+          checked={raiseOnAttention}
+          onChange={setRaiseOnAttention}
         />
         <Section title="Notify me when…">
           <Toggle
