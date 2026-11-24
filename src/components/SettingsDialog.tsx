@@ -10,6 +10,7 @@ import {
   Info,
   Bell,
   Sparkles,
+  Search,
   Check,
   ChevronDown,
 } from "lucide-react";
@@ -19,7 +20,13 @@ import {
   DropdownMenuContent,
   DropdownMenuCheckboxItem,
 } from "@/components/ui/dropdown-menu";
-import type { ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useState,
+  type ReactNode,
+} from "react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -70,25 +77,43 @@ const SESSIONS_ON_CLOSE: {
 ];
 import { ProfilesSettings } from "@/components/ProfilesSettings";
 
-// One setting's row and its help.
-function Setting({ children }: { children: ReactNode }) {
-  return <div className="space-y-1">{children}</div>;
+// The settings search text, lowercased; empty when not searching.
+const Query = createContext("");
+
+// Whether every word of the query appears in `text`.
+const matches = (query: string, text: string) =>
+  query.split(/\s+/).every((w) => text.toLowerCase().includes(w));
+
+// One setting. Renders nothing while a search is on and `find` does not match.
+function Setting({ find, children }: { find: string; children: ReactNode }) {
+  const query = useContext(Query);
+  if (query && !matches(query, find)) return null;
+  return (
+    <div data-setting className="space-y-1">
+      {children}
+    </div>
+  );
 }
+
+const helpText = (help: ReactNode) => (typeof help === "string" ? help : "");
 
 // A switch with its label, and help below the label.
 function Toggle({
   label,
+  find = "",
   help,
   checked,
   onChange,
 }: {
   label: ReactNode;
+  find?: string;
   help?: ReactNode;
   checked: boolean;
   onChange: (on: boolean) => void;
 }) {
+  const text = `${typeof label === "string" ? label : ""} ${helpText(help)} ${find}`;
   return (
-    <Setting>
+    <Setting find={text}>
       <label className="flex items-center gap-2 text-sm">
         <Switch checked={checked} onCheckedChange={onChange} />
         {label}
@@ -101,15 +126,17 @@ function Toggle({
 // A label followed by its controls, and help below.
 function Field({
   label,
+  find = "",
   help,
   children,
 }: {
   label: string;
+  find?: string;
   help?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <Setting>
+    <Setting find={`${label} ${helpText(help)} ${find}`}>
       <div className="flex flex-wrap items-center gap-2 text-sm">
         <span>{label}</span>
         {children}
@@ -119,14 +146,40 @@ function Field({
   );
 }
 
-// A titled group of settings.
-function Section({ title, children }: { title: string; children: ReactNode }) {
+// A titled group of settings, or with `tab` a whole tab in search results.
+// Hidden when a search leaves it empty, and shown whole when the search names
+// its title.
+function Section({
+  title,
+  tab,
+  children,
+}: {
+  title: string;
+  tab?: boolean;
+  children: ReactNode;
+}) {
+  const query = useContext(Query);
   return (
-    <section className="space-y-3 pt-1">
-      <h3 className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
+    <section
+      className={cn(
+        "space-y-4 [&:not(:has([data-setting]))]:hidden",
+        // A rule between sections, except in search results, where the
+        // section before may be hidden.
+        !query && "[section+&]:border-t [section+&]:border-border [section+&]:pt-5",
+      )}
+    >
+      <h3
+        className={
+          tab
+            ? "border-b border-border pb-1 text-sm font-medium"
+            : "text-xs font-medium uppercase tracking-wide text-muted-foreground"
+        }
+      >
         {title}
       </h3>
-      {children}
+      <Query.Provider value={query && matches(query, title) ? "" : query}>
+        {children}
+      </Query.Provider>
     </section>
   );
 }
@@ -208,6 +261,13 @@ export function SettingsDialog() {
   const setNotifyAgentWaiting = usePrefs((s) => s.setNotifyAgentWaiting);
   const notifyCommandFinished = usePrefs((s) => s.notifyCommandFinished);
   const setNotifyCommandFinished = usePrefs((s) => s.setNotifyCommandFinished);
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+
+  useEffect(() => {
+    if (!open) setQuery("");
+  }, [open]);
+
   // The field shows what is stored: an empty field keeps the old value, and
   // one out of bounds shows the bound it was clamped to.
   const commitScrollback = (input: HTMLInputElement) => {
@@ -225,7 +285,7 @@ export function SettingsDialog() {
   const panels: Record<TabId, ReactNode> = {
     appearance: (
       <>
-        <Field label="Theme">
+        <Field label="Theme" find="light dark">
           <Button
             variant={theme === "light" ? "default" : "outline"}
             size="sm"
@@ -243,6 +303,7 @@ export function SettingsDialog() {
         </Field>
         <Toggle
           label="Use thel's own window decoration"
+          find="title bar titlebar"
           checked={customTitlebar}
           onChange={setCustomTitlebar}
         />
@@ -263,6 +324,7 @@ export function SettingsDialog() {
           />
           <Toggle
             label="Ask before pasting lines a program could run"
+            find="paste multiline"
             checked={confirmMultilinePaste}
             onChange={setConfirmMultilinePaste}
           />
@@ -270,6 +332,7 @@ export function SettingsDialog() {
         <Section title="Look">
           <Field
             label="Colors"
+            find={`scheme theme ${Object.values(TERMINAL_SCHEMES).map((t) => t.name).join(" ")}`}
           >
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
@@ -297,7 +360,7 @@ export function SettingsDialog() {
               </DropdownMenuContent>
             </DropdownMenu>
           </Field>
-          <Field label="Font">
+          <Field label="Font" find="typeface monospace">
             <input
               // Re-mounts on a change from another window, so the field
               // shows it; edits apply on Enter or leaving the field.
@@ -313,7 +376,7 @@ export function SettingsDialog() {
               className={cn(inputClass, "w-56")}
             />
           </Field>
-          <Field label="Default zoom">
+          <Field label="Default zoom" find="font size">
             <Button
               variant="outline"
               size="icon"
@@ -346,6 +409,7 @@ export function SettingsDialog() {
           />
           <Toggle
             label="Adjust text colors that are hard to read"
+            find="contrast"
             checked={minimumContrast}
             onChange={setMinimumContrast}
           />
@@ -353,6 +417,7 @@ export function SettingsDialog() {
         <Section title="Behavior">
           <Field
             label="Open paths with"
+            find="editor file click code"
             help={
               <>
                 {isMac ? "⌘-click" : "Ctrl+click"} a path like src/app.ts:12 in a
@@ -378,6 +443,7 @@ export function SettingsDialog() {
           </Field>
           <Field
             label="Scrollback"
+            find="history lines buffer"
             help={`Up to ${SCROLLBACK_MAX.toLocaleString()}. When you switch sessions, a terminal keeps about 512 bytes of output per line, 16 MB at most, so a long progress bar can cut it short.`}
           >
             <input
@@ -399,6 +465,7 @@ export function SettingsDialog() {
           {isMac && (
             <Toggle
               label="Use Option as Meta"
+              find="alt key"
               checked={optionAsMeta}
               onChange={setOptionAsMeta}
             />
@@ -411,6 +478,7 @@ export function SettingsDialog() {
         {runsDaemon && (
           <Field
             label="When you close a window"
+            find="quit keep stop ask background running"
             help={
               <>
                 {SESSIONS_ON_CLOSE.find((o) => o.value === sessionsOnClose)?.hint}{" "}
@@ -445,12 +513,14 @@ export function SettingsDialog() {
         )}
         <Toggle
           label="Always open terminals in the session's folder"
+          find="directory cwd"
           help="A new terminal otherwise opens wherever the one you were last in had got to, and falls back to the session's folder when the shell doesn't report its directory."
           checked={newTerminalInSessionDir}
           onChange={setNewTerminalInSessionDir}
         />
         <Toggle
           label="Group sessions by repo"
+          find="git worktree sidebar"
           help="Sessions in the same git repo, its worktrees included, sit under a header named after the repo's folder. Click the header to fold them away."
           checked={groupSessionsByRepo}
           onChange={setGroupSessionsByRepo}
@@ -469,6 +539,7 @@ export function SettingsDialog() {
                 <code className="rounded bg-muted px-1 font-mono">thel session</code>
               </span>
             }
+            find="let programs in terminals use thel session agents cli sandbox"
             help={
               <>
                 Programs such as coding agents can then open sessions and
@@ -499,6 +570,7 @@ export function SettingsDialog() {
       <>
         <Toggle
           label="Desktop notifications"
+          find="system os"
           help="Show an OS notification when a background terminal wants you and the window isn't focused. The in-app notification list works regardless."
           checked={notifyDesktop}
           onChange={setNotifyDesktop}
@@ -506,22 +578,25 @@ export function SettingsDialog() {
         <Section title="Notify me when…">
           <Toggle
             label="A program rings the terminal bell"
+            find="notify"
             checked={notifyBell}
             onChange={setNotifyBell}
           />
           <Toggle
             label="An agent finishes and waits for input"
+            find="notify"
             help="Best-effort: detected from the terminal going quiet after activity. Turn off if it fires at the wrong time."
             checked={notifyAgentWaiting}
             onChange={setNotifyAgentWaiting}
           />
           <Toggle
             label="A command finishes in a background terminal"
+            find="notify"
             checked={notifyCommandFinished}
             onChange={setNotifyCommandFinished}
           />
         </Section>
-        <Setting>
+        <Setting find="thel notify script notifications">
           <p className="text-xs text-muted-foreground">
             Notify from a script with{" "}
             <code className="rounded bg-muted px-1 font-mono">thel notify</code>
@@ -541,12 +616,12 @@ export function SettingsDialog() {
       </>
     ),
     profiles: (
-      <Setting>
+      <Setting find="profiles windows new profile">
         <ProfilesSettings />
       </Setting>
     ),
     launchers: (
-      <Setting>
+      <Setting find="launchers command claude shell">
         <p className="text-sm text-muted-foreground">
           Command profiles (Claude, a shell, …) you can launch into a session.
         </p>
@@ -556,7 +631,7 @@ export function SettingsDialog() {
       </Setting>
     ),
     keyboard: (
-      <Setting>
+      <Setting find="keyboard shortcuts keys bindings rebind">
         <p className="text-sm text-muted-foreground">
           View and rebind keyboard shortcuts.
         </p>
@@ -566,7 +641,7 @@ export function SettingsDialog() {
       </Setting>
     ),
     about: (
-      <Setting>
+      <Setting find="about version git tag license author website initial screen">
         <div className="space-y-4">
           <div className="flex items-center gap-4">
             <Logo className="size-14 shrink-0 text-emerald-500" />
@@ -631,24 +706,41 @@ export function SettingsDialog() {
   return (
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogContent className="max-w-2xl">
-        <DialogHeader>
+        <DialogHeader className="grid grid-cols-[1fr_auto_1fr] items-center gap-3 space-y-0">
           <DialogTitle>Settings</DialogTitle>
+          <div className="relative w-72">
+            <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.currentTarget.value)}
+              placeholder="Search settings"
+              aria-label="Search settings"
+              spellCheck={false}
+              className={cn(inputClass, "w-full pl-7")}
+            />
+          </div>
         </DialogHeader>
 
         <Tabs
           key={settingsTab}
           defaultValue={settingsTab}
+          onValueChange={() => setQuery("")}
           orientation="vertical"
           className="flex gap-5"
         >
           <TabsList
+            onClick={() => setQuery("")}
             className="flex h-auto w-40 shrink-0 flex-col items-stretch justify-start gap-1 bg-transparent p-0"
           >
             {TABS.map(({ value, label, icon: Icon }) => (
               <TabsTrigger
                 key={value}
                 value={value}
-                className="justify-start gap-2 data-[state=active]:bg-muted data-[state=active]:shadow-none"
+                className={cn(
+                  "justify-start gap-2 data-[state=active]:shadow-none",
+                  !q && "data-[state=active]:bg-muted",
+                )}
               >
                 <Icon className="size-4" /> {label}
               </TabsTrigger>
@@ -659,11 +751,26 @@ export function SettingsDialog() {
             data-testid="settings-tab-content"
             className="thin-scrollbar h-[min(30rem,60vh)] flex-1 overflow-y-auto"
           >
-            {TABS.map(({ value }) => (
-              <TabsContent key={value} value={value} className="mt-0 space-y-4">
-                {panels[value]}
-              </TabsContent>
-            ))}
+            <Query.Provider value={q}>
+              {q ? (
+                <div className="group/results space-y-5">
+                  {TABS.map(({ value, label }) => (
+                    <Section key={value} title={label} tab>
+                      {panels[value]}
+                    </Section>
+                  ))}
+                  <p className="hidden text-sm text-muted-foreground group-[:not(:has([data-setting]))]/results:block">
+                    No settings match “{query.trim()}”.
+                  </p>
+                </div>
+              ) : (
+                TABS.map(({ value }) => (
+                  <TabsContent key={value} value={value} className="mt-0 space-y-5">
+                    {panels[value]}
+                  </TabsContent>
+                ))
+              )}
+            </Query.Provider>
           </div>
         </Tabs>
       </DialogContent>

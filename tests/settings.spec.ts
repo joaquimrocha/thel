@@ -154,3 +154,38 @@ test("the terminal tab groups its settings", async ({ page }) => {
     await expect(content.getByRole("heading", { name })).toBeVisible();
   }
 });
+
+test("search shows matching settings from every tab", async ({ page }) => {
+  await gotoApp(page);
+  await openSettings(page);
+  const search = page.getByRole("searchbox", { name: "Search settings" });
+  const content = page.getByTestId("settings-tab-content");
+
+  await search.fill("scroll");
+  await expect(content.getByLabel("Scrollback lines")).toBeVisible();
+  await expect(content.getByText("Show a toast when copying")).toHaveCount(0);
+  await expect(content.getByRole("heading", { name: "Clipboard" })).toBeHidden();
+
+  // Words match anywhere, across tabs.
+  await search.fill("notify bell");
+  await expect(content.getByText("A program rings the terminal bell")).toBeVisible();
+  await expect(content.getByLabel("Scrollback lines")).toHaveCount(0);
+
+  // A tab's name brings up the whole tab.
+  await search.fill("terminal");
+  await expect(content.getByText("Show a toast when copying")).toBeVisible();
+
+  // So does a section's name, and a query can match in two tabs.
+  await search.fill("clipboard");
+  await expect(content.getByText("Copy text when you select it with the mouse")).toBeVisible();
+  await search.fill("session");
+  await expect(content.getByRole("heading", { name: "Sessions" })).toBeVisible();
+
+  await search.fill("nothing like this");
+  await expect(content.getByText(/No settings match/)).toBeVisible();
+
+  // Picking a tab ends the search.
+  await page.getByRole("tab", { name: "Appearance" }).click();
+  await expect(search).toHaveValue("");
+  await expect(page.getByRole("button", { name: "Light" })).toBeVisible();
+});
