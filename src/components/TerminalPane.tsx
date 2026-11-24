@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
 import { Terminal, type IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -84,6 +84,38 @@ type CopyMode = "raw" | "dedent" | "paragraph";
 // Spelled out beside a hovered link: the underline alone would suggest a plain
 // click opens it, which is exactly what it no longer does.
 const OPEN_LINK_HINT = isMac ? "⌘-click to open" : "Ctrl+click to open";
+
+interface LinkBadge {
+  url: string;
+  style: CSSProperties;
+}
+
+// Space between the badge and the hovered row, and the badge's height plus
+// that space, in px.
+const BADGE_GAP = 8;
+const BADGE_ROOM = 22 + BADGE_GAP;
+
+// Places a link's target badge on the row above the hovered one, or below it
+// when there is no room above, so it covers only the line next to the link and
+// never the prompt at the bottom of the pane.
+function linkBadge(
+  container: HTMLElement,
+  rows: number,
+  url: string,
+  e: MouseEvent,
+): LinkBadge {
+  const pane = container.getBoundingClientRect();
+  const screen = container.querySelector(".xterm-screen")?.getBoundingClientRect() ?? pane;
+  const rowH = screen.height / rows;
+  const row = Math.min(rows - 1, Math.max(0, Math.floor((e.clientY - screen.top) / rowH)));
+  const rowTop = screen.top - pane.top + row * rowH;
+  const x = Math.max(4, Math.min(e.clientX - pane.left, pane.width - 256));
+  const style: CSSProperties = { left: x, maxWidth: `calc(100% - ${x + 4}px)` };
+  if (rowTop >= BADGE_ROOM) style.bottom = pane.height - rowTop + BADGE_GAP;
+  else style.top = rowTop + rowH + BADGE_GAP;
+  return { url, style };
+}
+
 const FIND_ALT = isMac ? "⌥" : "Alt+";
 // Matches the search addon highlights and counts. It stops counting there,
 // so the bar shows "1000+".
@@ -186,12 +218,12 @@ function pasteChecked(term: Terminal, t: string) {
 // come from two places: OSC 8 sequences a program emits, and URLs the web-links
 // addon spots in plain output; both open in the system browser (file paths in
 // output get their own provider in TerminalPane). `onLinkHover`
-// tracks the URL under the pointer (null on leave) so the context menu can
-// offer "Copy URL".
+// tracks the URL under the pointer and the pointer event (null on leave), for
+// the target badge and the context menu's "Copy URL".
 function createXterm(
   container: HTMLDivElement,
   zoom: number,
-  onLinkHover: (uri: string | null) => void,
+  onLinkHover: (uri: string | null, e?: MouseEvent) => void,
 ): { term: Terminal; fit: FitAddon; search: SearchAddon } {
   // Open links in the system browser; the webview's default window.open (what
   // WebLinksAddon uses otherwise) does nothing under WebKitGTK.
@@ -210,8 +242,7 @@ function createXterm(
       toast(String(err).includes("would run") ? String(err) : "Couldn't open that link");
     });
   };
-  // React bails out when the value is unchanged, so per-move hovers are cheap.
-  const hover = (_e: MouseEvent, uri: string) => onLinkHover(uri);
+  const hover = (e: MouseEvent, uri: string) => onLinkHover(uri, e);
   const leave = () => onLinkHover(null);
   const term = new Terminal({
     fontFamily: terminalFontFamily(usePrefs.getState().fontFamily),
@@ -307,8 +338,15 @@ export const TerminalPane = memo(function TerminalPane({
   // Copy mode is on for this pane (drives the hint bar); the cursor itself
   // lives in a ref, since the key handler is registered once.
   const [copyModeOn, setCopyModeOn] = useState(false);
-  // The URL currently under the pointer (from the link addon's hover).
-  const [linkUrl, setLinkUrl] = useState<string | null>(null);
+  // The link under the pointer and where its target badge goes.
+  const [link, setLink] = useState<LinkBadge | null>(null);
+  const linkUrl = link?.url ?? null;
+  const showLink = (url: string | null, e?: MouseEvent) =>
+    setLink(
+      url && e && containerRef.current && termRef.current
+        ? linkBadge(containerRef.current, termRef.current.rows, url, e)
+        : null,
+    );
   // Tracked to show a spinner until the daemon accepts the open.
   const [attached, setAttached] = useState(false);
   // What the pointer was on when the menu opened. Opening it blanks pointer
@@ -378,7 +416,7 @@ export const TerminalPane = memo(function TerminalPane({
     const { term, fit, search } = createXterm(
       containerRef.current!,
       zoomRef.current,
-      setLinkUrl,
+      showLink,
     );
     termRef.current = term;
     fitRef.current = fit;
@@ -410,8 +448,8 @@ export const TerminalPane = memo(function TerminalPane({
                 if (e.button !== 0 || !(isMac ? e.metaKey : e.ctrlKey)) return;
                 void openPath(tab.id, m);
               },
-              hover: (_e: MouseEvent, t: string) => setLinkUrl(t),
-              leave: () => setLinkUrl(null),
+              hover: (e: MouseEvent, t: string) => showLink(t, e),
+              leave: () => showLink(null),
             }))
             .filter((l) => l.range.start.y <= y && y <= l.range.end.y),
         );
@@ -1378,13 +1416,17 @@ export const TerminalPane = memo(function TerminalPane({
               </button>
             </div>
           )}
-          {/* Where a link goes, browser-style, since a terminal has no status
-              bar to put it in. Sits outside the xterm element and takes no
-              pointer events, so it can never swallow a click meant for the
-              link it is describing. */}
-          {linkUrl && (
-            <div className="pointer-events-none absolute bottom-1 left-1 max-w-[calc(100%-0.5rem)] truncate rounded border border-border bg-popover/90 px-1.5 py-0.5 text-xs text-muted-foreground shadow-sm">
-              {linkUrl}
+          {/* Where a link goes, since a terminal has no status bar to put it
+              in. Sits outside the xterm element and takes no pointer events,
+              so it can never swallow a click meant for the link it is
+              describing. */}
+          {link && (
+            <div
+              data-link-target
+              style={link.style}
+              className="pointer-events-none absolute z-20 truncate rounded border border-border bg-popover/90 px-1.5 py-0.5 text-xs text-muted-foreground shadow-sm"
+            >
+              {link.url}
               <span className="pl-1.5 opacity-60">{OPEN_LINK_HINT}</span>
             </div>
           )}
