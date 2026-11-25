@@ -12,7 +12,7 @@ import {
   type Terminal,
 } from "@/store/sessions";
 import { shortcutLabel } from "@/store/keybindings";
-import { createSession, closeSession, seedBusy } from "@/lib/pty";
+import { createSession, closeSession } from "@/lib/pty";
 import { clearActivity, noteBurst } from "@/lib/activity";
 import { createTerminalActivity, AGENT_QUIET_MS } from "@/lib/termActivity";
 import { notify } from "@/store/notifications";
@@ -487,13 +487,6 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
       }, AGENT_QUIET_MS);
     };
 
-    // A core created after the daemon's last busy message (a remount, the
-    // handoff on a session switch) hears nothing and would keep whatever the
-    // store held, so ask for the state once.
-    const supersedeSeed = seedBusy(terminal.id, (busy) => {
-      if (!closed) activity.noteBusy(busy);
-    });
-
     const clipboard = createClipboardSink();
     createSession(
       {
@@ -535,7 +528,6 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
             if (agentArmed.current) armAgentTimer();
           }
         } else if (msg.kind === "busy") {
-          supersedeSeed();
           activity.noteBusy(msg.busy);
           // The command that owned the progress bar is over; see TerminalPane.
           if (!msg.busy) setProgress(terminal.id, undefined);

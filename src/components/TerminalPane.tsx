@@ -12,7 +12,6 @@ import { registerTerminal, unregisterTerminal } from "@/lib/automation";
 import { registerTerminalActions } from "@/lib/actions";
 import {
   createSession,
-  seedBusy,
   writeSession,
   resizeSession,
   closeSession,
@@ -874,13 +873,6 @@ export const TerminalPane = memo(function TerminalPane({
       }
     };
 
-    // A core created after the daemon's last busy message (a remount, the
-    // handoff on a session switch) hears nothing and would keep whatever the
-    // store held, so ask for the state once.
-    const supersedeSeed = seedBusy(tab.id, (busy) => {
-      if (!closed) activity.noteBusy(busy);
-    });
-
     const clipboard = createClipboardSink();
     createSession(
       {
@@ -905,8 +897,8 @@ export const TerminalPane = memo(function TerminalPane({
           activity.noteOutput(visible);
           clipboard(msg.data);
         } else if (msg.kind === "busy") {
-          // Pushed by the daemon (heartbeat while busy, once on going idle).
-          supersedeSeed();
+          // Pushed by the daemon: once on attach, as a heartbeat while busy,
+          // and once on going idle.
           activity.noteBusy(msg.busy);
           // A progress bar belongs to a running command. One that ends without
           // clearing its own (Ctrl+C, a crash, a program that just forgets)

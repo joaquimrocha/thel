@@ -82,5 +82,6 @@ In the daemon, a background thread (`busy_monitor`) polls all active tabs every 
 - If a tab is busy, it dispatches a `TabBusy` event over the socket to active subscribers.
 - This serves as a heartbeat so the GUI can keep its activity age fresh and trigger completion notifications when the state drops back to idle.
 
-The GUI can also ask directly (`terminal_status`), which the "command finished"
-heuristic polls per tab.
+A client that attaches is sent the last sampled state at once, so it does not
+wait for the next change. The GUI can also ask directly (`terminal_status`),
+which it does before closing a tab that may still be working.

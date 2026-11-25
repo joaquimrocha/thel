@@ -16,7 +16,7 @@ export interface MockConfig {
   spawned?: boolean;
   // Whether dir_exists reports folders as existing (default true).
   dirExists?: boolean;
-  // terminal_status responses.
+  // terminal_status responses, and the busy state each attach is sent.
   terminalBusy?: boolean;
   terminalDead?: boolean;
   // Listeners pushed to every terminal when it attaches. stop_port_process
@@ -203,6 +203,7 @@ function install(config: MockConfig) {
           } else {
             setTimeout(() => send({ kind: "data", data: "$ " }), delay);
           }
+          setTimeout(() => send({ kind: "busy", busy: m.terminalBusy ?? false }), delay);
           if (m.ports?.length) setTimeout(() => send({ kind: "ports", ports: m.ports }), delay);
         }
         if (m.createSessionDelayMs)

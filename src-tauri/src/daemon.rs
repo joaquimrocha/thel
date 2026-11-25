@@ -32,7 +32,7 @@ use tauri::ipc::Channel;
 use crate::pty::{decode_utf8_stream, CreateOpts, TermMsg};
 use crate::session::{Adopt, Approval, Closing, DirSession, Directory, NoteChange, Place, Reply, Request};
 
-const PROTOCOL_VERSION: u32 = 5;
+const PROTOCOL_VERSION: u32 = 6;
 const EMPTY_GRACE: Duration = Duration::from_secs(45);
 // How often the daemon samples each tab's foreground state to push busy
 // transitions. Foreground-pgroup changes have no kernel event, so this is a
@@ -795,6 +795,8 @@ struct TabShared {
     // and the VTE snapshot covers it).
     scrollback: Scrollback,
     subscribers: Vec<Subscriber>,
+    // Busy state as last sampled by busy_monitor, for a client that attaches.
+    busy: bool,
     // Listeners as last pushed by ports_monitor, for a client that attaches.
     ports: Vec<crate::pty::ListenPort>,
     // Idle state as last pushed by idle_monitor, for a client that attaches.
@@ -1029,7 +1031,6 @@ pub fn run() {
 /// while busy (a heartbeat, so the GUI's "busy age" stays fresh for a long quiet
 /// command) and once when it drops to idle; a steadily-idle tab sends nothing.
 fn busy_monitor(daemon: Arc<Daemon>) {
-    let mut last: HashMap<String, bool> = HashMap::new();
     loop {
         std::thread::sleep(BUSY_POLL);
         // Snapshot (id, busy, subscribers) under the tabs lock, then send after
@@ -1037,15 +1038,21 @@ fn busy_monitor(daemon: Arc<Daemon>) {
         // a shell that exited while a grandchild kept the pts open, so tab_reader
         // never saw EOF (e.g. Ctrl+D with a `sleep 300 &` still running).
         let mut exited: Vec<(String, Option<i32>)> = Vec::new();
-        let snap: Vec<(String, bool, Vec<Arc<Client>>)> = {
+        let snap: Vec<(String, bool, bool, Vec<Arc<Client>>)> = {
             let tabs = daemon.tabs.lock();
             tabs.iter()
                 .map(|(id, t)| {
                     if let Ok(Some(status)) = t.child.lock().try_wait() {
                         exited.push((id.clone(), Some(status.exit_code() as i32)));
                     }
-                    let subs = t.shared.lock().subscribers.iter().map(|s| s.client.clone()).collect();
-                    (id.clone(), tab_busy(t), subs)
+                    let busy = tab_busy(t);
+                    // Stored and the subscribers read under one lock, so a
+                    // client attaching meanwhile either gets this state from
+                    // reattach or is among those sent the next change.
+                    let mut sh = t.shared.lock();
+                    let was = std::mem::replace(&mut sh.busy, busy);
+                    let subs = sh.subscribers.iter().map(|s| s.client.clone()).collect();
+                    (id.clone(), busy, was, subs)
                 })
                 .collect()
         };
@@ -1054,22 +1061,14 @@ fn busy_monitor(daemon: Arc<Daemon>) {
         for (id, code) in exited {
             finish_tab(&daemon, &id, code);
         }
-        let mut next: HashMap<String, bool> = HashMap::new();
-        for (id, busy, subs) in snap {
-            let was = last.get(&id).copied().unwrap_or(false);
+        for (id, busy, was, subs) in snap {
             if busy || was {
-                let ev = Arc::new(control_json(&Event::TabBusy {
-                    id: id.clone(),
-                    busy,
-                }));
+                let ev = Arc::new(control_json(&Event::TabBusy { id, busy }));
                 for c in &subs {
                     c.enqueue(ev.clone());
                 }
             }
-            next.insert(id, busy);
         }
-        // Drop ids for tabs that went away, so `last` can't grow unbounded.
-        last = next;
     }
 }
 
@@ -1444,6 +1443,9 @@ fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>, replay: Replay) 
     for chunk in snap.chunks(SNAPSHOT_CHUNK) {
         client.enqueue(Arc::new(frame_bytes(OUTPUT, &id_payload(id, chunk))));
     }
+    // Always sent: a client that kept the tab's state across a detach must
+    // hear that it went idle meanwhile.
+    client.enqueue(Arc::new(control_json(&Event::TabBusy { id: id.to_string(), busy: sh.busy })));
     if !sh.ports.is_empty() {
         let ports = sh.ports.clone();
         client.enqueue(Arc::new(control_json(&Event::TabPorts { id: id.to_string(), ports })));
@@ -1541,6 +1543,7 @@ impl Daemon {
             parser: vt100::Parser::new(rows, cols, 0),
             scrollback: Scrollback::new(kept_lines(scrollback, rows)),
             subscribers: Vec::new(),
+            busy: false,
             ports: Vec::new(),
             idle: false,
             ended: None,
@@ -3182,6 +3185,7 @@ mod tests {
             parser: vt100::Parser::new(24, 80, 100),
             scrollback: Scrollback::new(DEFAULT_SCROLLBACK_LINES),
             subscribers: Vec::new(),
+            busy: false,
             ports: Vec::new(),
             idle: false,
             ended: None,
@@ -3415,17 +3419,19 @@ mod tests {
     }
 
     #[test]
-    fn reattach_queues_the_ports_after_the_snapshot() {
+    fn reattach_queues_the_busy_state_and_ports_after_the_snapshot() {
         let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
         b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let client = Client::spawn(&a).unwrap();
         let port = crate::pty::ListenPort { port: 5173, pid: 42, name: "node".into() };
-        let mut sh = TabShared { ports: vec![port.clone()], ..blank_tab() };
+        let mut sh = TabShared { busy: true, ports: vec![port.clone()], ..blank_tab() };
 
         reattach(&mut sh, "t1", &client, Replay::Screen);
 
         let (ty, p) = read_frame(&mut b).unwrap();
         assert_eq!((ty, parse_id_payload(&p).map(|(id, _)| id)), (OUTPUT, Some("t1".into())));
+        let (_, p) = read_frame(&mut b).unwrap();
+        assert!(matches!(parse_json::<Event>(&p), Some(Event::TabBusy { busy: true, .. })));
         let (ty, p) = read_frame(&mut b).unwrap();
         assert_eq!(ty, CONTROL);
         match parse_json::<Event>(&p) {
