@@ -29,10 +29,10 @@
     "@radix-ui/react-slot": "^1.5.0",
     "@radix-ui/react-tabs": "^1.2.1",
     "@radix-ui/react-tooltip": "^1.4.1",
-    "@tauri-apps/api": "~2.11.0",
-    "@tauri-apps/plugin-clipboard-manager": "~2.3.2",
-    "@tauri-apps/plugin-dialog": "~2.7.1",
-    "@tauri-apps/plugin-store": "~2.4.3",
+    "@tauri-apps/api": "~2.12.5",
+    "@tauri-apps/plugin-clipboard-manager": "~2.5.0",
+    "@tauri-apps/plugin-dialog": "~2.8.4",
+    "@tauri-apps/plugin-store": "~2.5.1",
     "@xterm/addon-fit": "^0.10.0",
     "@xterm/addon-search": "^0.16.0",
     "@xterm/addon-unicode11": "^0.8.0",
@@ -46,8 +46,8 @@
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "sonner": "^2.0.8",
-    "tailwind-merge": "^3.7.0",
-    "zustand": "^5.0.16"
+    "tailwind-merge": "^3.7.1",
+    "zustand": "^5.1.0"
   },
   "pnpm": {
     "onlyBuiltDependencies": [
@@ -60,18 +60,18 @@
     }
   },
   "devDependencies": {
-    "@playwright/test": "^1.64.1",
-    "@tauri-apps/cli": "^2.12.4",
-    "@types/react": "^18.3.31",
+    "@playwright/test": "^1.65.1",
+    "@tauri-apps/cli": "^2.12.6",
+    "@types/react": "^18.3.32",
     "@types/react-dom": "^18.3.7",
     "@vitejs/plugin-react": "^4.7.0",
-    "autoprefixer": "^10.6.1",
+    "autoprefixer": "^10.7.0",
     "monocart-coverage-reports": "^2.13.2",
-    "postcss": "^8.5.31",
+    "postcss": "^8.5.33",
     "tailwindcss": "^3.4.19",
     "tailwindcss-animate": "^1.0.7",
     "typescript": "^5.9.3",
-    "vite": "^6.4.5",
-    "vitest": "^5.0.5"
+    "vite": "^6.4.6",
+    "vitest": "^5.1.1"
   }
 }
