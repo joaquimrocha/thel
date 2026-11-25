@@ -66,7 +66,8 @@ const FEATURES: Feature[] = [
         Agents can open sessions and terminals, type into them and keep session
         notes with <code className="font-mono text-[13px]">thel session</code>,
         so a dev server or test watcher runs where you can see it. Off until you
-        turn it on; closing always asks you first.
+        turn it on; closing asks you first unless you allowed that session for
+        an hour.
       </>
     ),
     link: { label: "More on thel session ↗", href: `${REPO}#driving-thel-from-a-terminal` },
@@ -74,6 +75,11 @@ const FEATURES: Feature[] = [
   {
     title: "Keyboard-friendly",
     desc: "Every major action is reachable from a fuzzy command palette or direct shortcuts, and the keymap is fully rebindable and persisted.",
+  },
+  {
+    title: "Terminal tools",
+    desc: "Jump between prompts and see each command's exit status, open a path or link on screen by typing its label, search with case and regex matching, and pick from eight color schemes.",
+    link: { label: "Prompt features need shell integration ↗", href: `${REPO}/blob/main/docs/shell-integration.md` },
   },
   {
     title: "Session icons",
@@ -102,7 +108,12 @@ const SHOTS = [
   {
     src: "/shots/command-palette.png",
     title: "Command palette",
-    desc: "Jump to any session or launcher.",
+    desc: "Run any action, or jump to a session or launcher.",
+  },
+  {
+    src: "/shots/hints.png",
+    title: "Hints",
+    desc: "Open a path or link on screen by typing its label.",
   },
   {
     src: "/shots/new-session-worktree.png",
@@ -336,7 +347,8 @@ function Features() {
       </div>
       <div className="mt-9 grid gap-px overflow-hidden rounded-2xl border border-white/5 bg-white/5 sm:grid-cols-2">
         {FEATURES.map((f) => (
-          <div key={f.title} className="bg-panel px-6 py-7">
+          // An odd last card spans both columns, so no empty cell shows.
+          <div key={f.title} className="bg-panel px-6 py-7 sm:[&:last-child:nth-child(odd)]:col-span-2">
             <h3 className="mb-2 flex items-baseline gap-2.5 text-lg font-semibold tracking-tight text-ink-bright">
               <span className="font-mono text-accent">/</span>
               {f.title}

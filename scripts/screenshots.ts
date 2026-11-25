@@ -347,7 +347,7 @@ try {
     await shot(app, "sandbox-prompt", null);
   });
 
-  // Features new in 0.9.0, for its release notes.
+  // Features new in 0.9.0.
   await withApp(plain, async (app) => {
     await app.click(await sessionRow(app, "thel"));
     await focus(app, ".xterm-helper-textarea");
@@ -370,7 +370,7 @@ try {
     );
     await app.press("H", { ctrl: true, shift: true });
     await app.find("[data-hint]");
-    await shot(app, "hints", null);
+    await shot(app, "hints");
     await app.press("Escape");
 
     await app.press("F", { ctrl: true, shift: true });
