@@ -776,6 +776,13 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            // Without an app set, mac-notification-sys asks AppleScript for
+            // the id of an app named "use_default" before the first
+            // notification, and macOS shows a picker to find that app.
+            #[cfg(target_os = "macos")]
+            if let Err(e) = notify_rust::set_application(&app.config().identifier) {
+                eprintln!("[thel] notifications: {e}");
+            }
             // Paint the webview dark from the start so the window never flashes
             // white before the page loads. Matches the app's --background.
             if let Some(w) = app.get_webview_window("main") {
