@@ -39,6 +39,10 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   sessions off and a window's terminals stop with it instead.
 - **Worktree-aware sessions.** Anchor a session to a folder or git worktree, or
   create a new worktree right from the New Session dialog.
+- **Worktree cleanup.** Worktrees… in a session's menu lists the repo's
+  linked worktrees and says which have a session, which have uncommitted
+  changes and which are unused. One button removes every unused one. A
+  worktree with changes asks first, and branches are always kept.
 - **Worktree setup command.** Give a repo a setup command under Options in
   New Session, like `pnpm install && cp $THEL_REPO_DIR/.env .`, and every
   new worktree of that repo runs it in a Setup tab beside its first
