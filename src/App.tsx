@@ -24,6 +24,7 @@ import { SessionNotesPanel } from "@/components/SessionNotesPanel";
 import { AddIconDialog } from "@/components/AddIconDialog";
 import { QueueInputDialog } from "@/components/QueueInputDialog";
 import { SaveLayoutDialog } from "@/components/SaveLayoutDialog";
+import { StatusBoardDialog } from "@/components/StatusBoardDialog";
 import { Toaster } from "@/components/ui/sonner";
 import {
   hydrateSessions,
@@ -311,6 +312,7 @@ export default function App() {
       <CloseAllDialog />
       <QueueInputDialog />
       <SaveLayoutDialog />
+      <StatusBoardDialog />
       <AppProfileDialog />
       <Toaster />
     </div>

@@ -511,6 +511,16 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => ui().toggleSidebarMenu(),
   },
   {
+    id: "status-board",
+    description: "Status board",
+    // A for all sessions, or agents.
+    defaultCombo: def(
+      { code: "KeyA", meta: true, shift: true },
+      { code: "KeyA", ctrl: true, shift: true },
+    ),
+    run: () => ui().setBoardOpen(!ui().boardOpen),
+  },
+  {
     id: "notifications",
     description: "Notifications",
     defaultCombo: def(

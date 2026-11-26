@@ -57,6 +57,11 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   open another session the same way: an agent beside a dev server and a
   shell, on a new worktree, in one step. Delete layouts in Settings >
   Sessions.
+- **Status board.** Ctrl+Shift+A (⌘⇧A) shows every session of the window
+  in three columns: needs you, working and idle. A card that needs you says
+  which terminal asked, what it said and how long ago, and cards show the
+  branch and any queued input. Pick a card with the mouse or the arrow keys
+  to go to that terminal.
 - **Status and notifications.** A live "working" dot while a command runs, and
   auto-detected attention: a finished command, a bell, a coding agent that's
   done and waiting, or an exit. Raises an in-app dot plus an OS banner when the

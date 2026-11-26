@@ -27,7 +27,8 @@ function Icon({ kind }: { kind: Notification["kind"] }) {
   return <CircleX className={cls + " text-muted-foreground"} />;
 }
 
-function ago(at: number): string {
+/** How long ago `at` (ms since the epoch) was, like "5m ago". */
+export function ago(at: number): string {
   const s = Math.floor((Date.now() - at) / 1000);
   if (s < 60) return `${s}s ago`;
   const m = Math.floor(s / 60);
