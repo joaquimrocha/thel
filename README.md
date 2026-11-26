@@ -66,8 +66,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Saved layouts.** Save a session's panes, splits and the launcher of each
   terminal from its sidebar menu, then pick that layout in New Session to
   open another session the same way: an agent beside a dev server and a
-  shell, on a new worktree, in one step. Delete layouts in Settings >
-  Sessions.
+  shell, on a new worktree, in one step. Star a layout in Settings >
+  Sessions and New Session starts with it, so new sessions can open with
+  another launcher than the one `+` uses. Layouts are deleted there too.
 - **Status board.** Ctrl+Shift+A (⌘⇧A) shows every session of the window
   in three columns: needs you, working and idle. A card that needs you says
   which terminal asked, what it said and how long ago, and cards show the

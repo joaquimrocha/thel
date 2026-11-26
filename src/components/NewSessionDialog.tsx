@@ -88,10 +88,13 @@ export function NewSessionDialog() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const layouts = usePrefs((s) => s.sessionLayouts);
-  // Picked per session: a layout left selected would surprise the next one.
+  // Starts from the default each time: a layout left selected would surprise
+  // the next session.
   const [layoutId, setLayoutId] = useState<string | null>(null);
   useEffect(() => {
-    if (open_) setLayoutId(null);
+    if (!open_) return;
+    const { sessionLayouts, defaultSessionLayout } = usePrefs.getState();
+    setLayoutId(sessionLayouts.find((l) => l.name === defaultSessionLayout)?.id ?? null);
   }, [open_]);
   const layout = layouts.find((l) => l.id === layoutId);
   // Setup commands belong to the repo, whichever of its worktrees is picked.

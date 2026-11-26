@@ -69,3 +69,25 @@ test("saved layouts persist, replace by name and delete in Settings", async ({ p
   await page.getByRole("button", { name: "Delete layout solo" }).click();
   await expect(saved).toHaveCount(0);
 });
+
+test("New Session starts with the starred layout", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await page.keyboard.press("Control+Shift+D");
+  await expect(panes(page)).toHaveCount(2);
+  await saveLayout(page, "pair");
+
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Sessions" }).click();
+  const star = page.getByRole("button", { name: "Start new sessions with pair" });
+  await star.click();
+  await expect(star).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+
+  await page.keyboard.press("Control+Shift+N");
+  await expect(page.getByRole("button", { name: "Layout: pair" })).toBeVisible();
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator("[data-session-list] [data-row-id]")).toHaveCount(2);
+  await expect(panes(page)).toHaveCount(2);
+});

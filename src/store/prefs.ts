@@ -43,6 +43,7 @@ const EDITOR_KEY = "thel.editorCommand";
 const TRIGGERS_KEY = "thel.outputTriggers";
 const LAYOUTS_KEY = "thel.sessionLayouts";
 const WORKTREE_SETUP_KEY = "thel.worktreeSetup";
+const DEFAULT_LAYOUT_KEY = "thel.defaultSessionLayout";
 
 function toScheme(v: unknown): TerminalSchemeId {
   return typeof v === "string" && Object.prototype.hasOwnProperty.call(TERMINAL_SCHEMES, v)
@@ -167,6 +168,10 @@ interface PrefsState {
   setSessionLayouts: (value: SessionLayout[]) => void;
   // The command to run in each new worktree of a repo, keyed by the repo's
   // main checkout.
+  // Name of the saved layout New Session starts from ("" = one terminal).
+  // By name, since saving a layout again under its name gives it a new id.
+  defaultSessionLayout: string;
+  setDefaultSessionLayout: (name: string) => void;
   worktreeSetup: Record<string, string>;
   // An empty command forgets the repo's.
   setWorktreeSetup: (repo: string, command: string) => void;
@@ -282,6 +287,12 @@ export const usePrefs = create<PrefsState>((set) => ({
   setSessionLayouts: (sessionLayouts) => {
     persistStr(LAYOUTS_KEY, JSON.stringify(sessionLayouts));
     set({ sessionLayouts });
+  },
+  defaultSessionLayout:
+    (typeof localStorage === "undefined" ? null : localStorage.getItem(DEFAULT_LAYOUT_KEY)) ?? "",
+  setDefaultSessionLayout: (defaultSessionLayout) => {
+    persistStr(DEFAULT_LAYOUT_KEY, defaultSessionLayout);
+    set({ defaultSessionLayout });
   },
   worktreeSetup: toWorktreeSetup(
     typeof localStorage === "undefined" ? null : localStorage.getItem(WORKTREE_SETUP_KEY),
@@ -414,6 +425,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
   [SCROLLBACK_KEY]: (v) => usePrefs.getState().setScrollback(Number(v)),
   [EDITOR_KEY]: (v) => usePrefs.getState().setEditorCommand(String(v ?? "")),
+  [DEFAULT_LAYOUT_KEY]: (v) => usePrefs.setState({ defaultSessionLayout: String(v ?? "") }),
   [WORKTREE_SETUP_KEY]: (v) =>
     usePrefs.setState({ worktreeSetup: toWorktreeSetup(String(v ?? "")) }),
   [LAYOUTS_KEY]: (v) =>
