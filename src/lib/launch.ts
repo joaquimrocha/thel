@@ -17,6 +17,7 @@ import {
   useLaunchers,
   SHELL_LAUNCHER,
 } from "@/store/launchers";
+import { enqueueInput } from "@/store/inputQueue";
 import { buildLayout, type SessionLayout } from "@/lib/sessionLayouts";
 
 /** A path's last part. `\` separates parts on Windows only: elsewhere a
@@ -189,10 +190,14 @@ export async function createSessionInDir(opts: {
   // Run this command line in a Setup tab, for a worktree just created from
   // the main checkout `repo`.
   setup?: { command: string; repo: string };
+  // Queued for the session's first terminal: the task for its agent.
+  firstInput?: string;
 }) {
   const session = await (opts.layout
     ? createSessionWithLayout({ ...opts, layout: opts.layout })
     : createSessionWithLauncher(opts));
+  const first = session && useSessions.getState().sessions.find((s) => s.id === session.id)?.groups[0];
+  if (first?.activeTerminalId && opts.firstInput) enqueueInput(first.activeTerminalId, opts.firstInput);
   if (session && opts.setup?.command.trim()) await addSetupTerminal(session, opts.setup);
   return session;
 }

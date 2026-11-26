@@ -75,6 +75,10 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   in the terminal yourself holds the queue back the same way. A turn the
   queue answers raises no "waiting" alert. The tab shows how many lines are
   waiting.
+- **First input.** New Session takes a first input, like the task for a
+  coding agent. It is queued for the session's first terminal and typed in
+  once the program there has started and gone quiet, so a new worktree and
+  its agent's task are one step.
 - **Output triggers.** Give thel regular expressions in Settings >
   Notifications, like `error|FAILED` or `\(y/n\)`, and a terminal you are
   not watching notifies when it prints a matching line, with that line as

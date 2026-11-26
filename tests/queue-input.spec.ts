@@ -63,3 +63,13 @@ test("the shortcut opens the queue and an entry can be removed", async ({ page }
   await page.waitForTimeout(3500);
   expect(await written(page)).not.toContain("never sent");
 });
+
+test("a new session's first input is queued for its first terminal", async ({ page }) => {
+  await gotoApp(page);
+  await page.keyboard.press("Control+Shift+N");
+  await page.getByLabel("First input").fill("fix the login test");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.getByTestId("tab-queue")).toHaveText("1");
+  await expect.poll(() => written(page), { timeout: 8000 }).toContain("fix the login test\r");
+  await expect(page.getByTestId("tab-queue")).toHaveCount(0);
+});

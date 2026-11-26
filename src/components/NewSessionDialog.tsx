@@ -98,6 +98,10 @@ export function NewSessionDialog() {
   const repoMain = worktrees.find((w) => w.is_main)?.path ?? repoRoot;
   const savedSetup = usePrefs((s) => (repoMain ? s.worktreeSetup[repoMain] : undefined)) ?? "";
   const [setup, setSetup] = useState("");
+  const [firstInput, setFirstInput] = useState("");
+  useEffect(() => {
+    if (open_) setFirstInput("");
+  }, [open_]);
   useEffect(() => setSetup(savedSetup), [savedSetup, open_]);
 
   const typeTimer = useRef<number>();
@@ -311,6 +315,7 @@ export function NewSessionDialog() {
         const info = await gitInfo(dir).catch(() => null);
         await createSessionInDir({
           layout,
+          firstInput,
           cwd: dir,
           repoRoot: info?.repo_root,
           name: sessionNameForDir(dir),
@@ -337,6 +342,7 @@ export function NewSessionDialog() {
         if (repoMain) usePrefs.getState().setWorktreeSetup(repoMain, setup);
         await createSessionInDir({
           layout,
+          firstInput,
           cwd: created,
           repoRoot: repoRoot!,
           name: basename(created),
@@ -353,6 +359,7 @@ export function NewSessionDialog() {
     if (!selected) return;
     await createSessionInDir({
       layout,
+      firstInput,
       cwd: selected,
       repoRoot: repoRoot ?? undefined,
       name: sessionNameForDir(selected),
@@ -586,6 +593,22 @@ export function NewSessionDialog() {
             <p className="text-sm text-muted-foreground">
               Not a git repository. The session will use this folder.
             </p>
+          )}
+
+          {(cwd || notFound) && (
+            <Field label="First input">
+              <input
+                value={firstInput}
+                onChange={(e) => setFirstInput(e.target.value)}
+                placeholder="Fix the flaky login test"
+                spellCheck={false}
+                className={inputClass}
+              />
+              <span className="block text-xs text-muted-foreground">
+                Typed into the first terminal, with Enter, once it has started
+                and gone quiet. For a coding agent, this is its task.
+              </span>
+            </Field>
           )}
         </div>
 
