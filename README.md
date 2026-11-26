@@ -60,6 +60,10 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   in the terminal yourself holds the queue back the same way. A turn the
   queue answers raises no "waiting" alert. The tab shows how many lines are
   waiting.
+- **Output triggers.** Give thel regular expressions in Settings >
+  Notifications, like `error|FAILED` or `\(y/n\)`, and a terminal you are
+  not watching notifies when it prints a matching line, with that line as
+  the message. A prompt that waits without a line break matches too.
 - **Find in output.** Search a terminal's scrollback forwards and backwards
   without leaving the keyboard, matching case or a regular expression if you
   like. Every match is highlighted and the bar counts them. The bar belongs to

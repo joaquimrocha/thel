@@ -23,6 +23,7 @@ import {
   terminalTitleFromOutput,
 } from "@/lib/ansi";
 import { createClipboardSink } from "@/lib/clipboard";
+import { createTriggerScanner } from "@/lib/triggers";
 import { TerminalPane } from "./TerminalPane";
 import { usePrefs } from "@/store/prefs";
 import { terminalScheme } from "@/lib/theme";
@@ -488,6 +489,7 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
     };
 
     const clipboard = createClipboardSink();
+    const scanTriggers = createTriggerScanner(() => usePrefs.getState().outputTriggers);
     createSession(
       {
         id: terminal.id,
@@ -520,6 +522,8 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
           // A program can copy from a tab you aren't looking at, same as it
           // can from the one you are.
           clipboard(msg.data);
+          if (visible && activity.isReplaySettled())
+            for (const text of scanTriggers(msg.data)) activity.noteMessage(text);
           // Waiting-for-input fallback: a sustained work burst arms it, then
           // AGENT_QUIET_MS of silence while still busy fires it once. No screen
           // buffer here, so it works off output bursts rather than screen text.

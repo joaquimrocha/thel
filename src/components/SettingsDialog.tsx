@@ -36,6 +36,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { TriggersSettings } from "./TriggersSettings";
 import { useUI } from "@/store/ui";
 import { useTheme } from "@/store/theme";
 import { usePrefs, type SessionsOnClose } from "@/store/prefs";
@@ -603,6 +604,11 @@ export function SettingsDialog() {
             checked={notifyCommandFinished}
             onChange={setNotifyCommandFinished}
           />
+        </Section>
+        <Section title="Output triggers">
+          <Setting find="output triggers regex regular expression pattern match notify">
+            <TriggersSettings />
+          </Setting>
         </Section>
         <Setting find="thel notify script notifications">
           <p className="text-xs text-muted-foreground">

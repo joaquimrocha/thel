@@ -71,6 +71,7 @@ import {
   zoomedFontSize,
 } from "@/lib/theme";
 import { hasVisibleOutput, progressFromOsc9 } from "@/lib/ansi";
+import { createTriggerScanner } from "@/lib/triggers";
 import {
   step as copyModeStep,
   selection as copyModeSelection,
@@ -874,6 +875,7 @@ export const TerminalPane = memo(function TerminalPane({
     };
 
     const clipboard = createClipboardSink();
+    const scanTriggers = createTriggerScanner(() => usePrefs.getState().outputTriggers);
     createSession(
       {
         id: tab.id,
@@ -896,6 +898,9 @@ export const TerminalPane = memo(function TerminalPane({
           term.write(msg.data);
           activity.noteOutput(visible);
           clipboard(msg.data);
+          // Not the replayed scrollback: its matches are old news.
+          if (visible && activity.isReplaySettled())
+            for (const text of scanTriggers(msg.data)) activity.noteMessage(text);
         } else if (msg.kind === "busy") {
           // Pushed by the daemon: once on attach, as a heartbeat while busy,
           // and once on going idle.
