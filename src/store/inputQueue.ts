@@ -16,6 +16,8 @@ interface QueueState {
   // ponytail: in memory, so a restart drops what is queued; persist with the
   // layout if queues are ever left overnight across restarts.
   queues: Record<string, string[]>;
+  // Epoch ms before which a terminal's queue sends nothing.
+  notBefore: Record<string, number>;
   // The terminal whose queue dialog is open (null = closed).
   editing: string | null;
   setEditing: (terminalId: string | null) => void;
@@ -23,6 +25,7 @@ interface QueueState {
 
 export const useInputQueue = create<QueueState>((set) => ({
   queues: {},
+  notBefore: {},
   editing: null,
   setEditing: (editing) => set({ editing }),
 }));
@@ -37,7 +40,10 @@ function setQueue(id: string, items: string[]) {
     const queues = { ...s.queues };
     if (items.length) queues[id] = items;
     else delete queues[id];
-    return { queues };
+    if (items.length) return { queues };
+    const notBefore = { ...s.notBefore };
+    delete notBefore[id];
+    return { queues, notBefore };
   });
   if (!items.length) {
     clearTimeout(timers.get(id));
@@ -72,6 +78,7 @@ function deliver(id: string): boolean {
     return false;
   }
   if (Date.now() - (lastSent.get(id) ?? 0) < QUEUE_QUIET_MS) return false;
+  if (Date.now() < (useInputQueue.getState().notBefore[id] ?? 0)) return false;
   // The user is typing there: the line would land in the middle of theirs.
   // ponytail: a line left half typed for longer still gets the input added
   // to it; track the unsent line if that bites.
@@ -100,6 +107,26 @@ export function removeQueuedInput(id: string, index: number) {
     id,
     queued(id).filter((_, i) => i !== index),
   );
+}
+
+/** Hold terminal `id`'s queue until `at` (epoch ms); null sends as usual. */
+export function holdQueueUntil(id: string, at: number | null) {
+  useInputQueue.setState((s) => {
+    const notBefore = { ...s.notBefore };
+    if (at === null) delete notBefore[id];
+    else notBefore[id] = at;
+    return { notBefore };
+  });
+}
+
+/** The next time the clock reads `hhmm` ("15:05"): today, or tomorrow when
+ * that has passed. */
+export function nextTimeOfDay(hhmm: string, now = new Date()): number {
+  const [h, m] = hhmm.split(":").map(Number);
+  const at = new Date(now);
+  at.setHours(h, m, 0, 0);
+  if (at <= now) at.setDate(at.getDate() + 1);
+  return at.getTime();
 }
 
 /** Terminal `id` printed something visible, so it is not quiet yet. */

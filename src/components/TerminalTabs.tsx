@@ -9,6 +9,7 @@ import {
   Maximize2,
   Minimize2,
   ListEnd,
+  Clock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -66,6 +67,7 @@ export function TerminalTabs({
   const moveTerminalToGroup = useSessions((s) => s.moveTerminalToGroup);
   const setMuted = useSessions((s) => s.setMuted);
   const queues = useInputQueue((s) => s.queues);
+  const queueHolds = useInputQueue((s) => s.notBefore);
   const setQueueEditing = useInputQueue((s) => s.setEditing);
   const maximized = useSessions(
     (s) => s.sessions.find((x) => x.id === sessionId)?.maximized ?? false,
@@ -380,7 +382,7 @@ export function TerminalTabs({
               )}
             />
             {queues[t.id] && (
-              <ActionTooltip label="Queued input">
+              <ActionTooltip label={queueHolds[t.id] ? "Queued input, held until a set time" : "Queued input"}>
                 <button
                   data-testid="tab-queue"
                   onClick={(e) => {
@@ -390,7 +392,7 @@ export function TerminalTabs({
                   className="flex items-center gap-0.5 rounded text-xs hover:bg-background/60"
                   aria-label={`${queues[t.id].length} queued input`}
                 >
-                  <ListEnd className="size-3.5" />
+                  {queueHolds[t.id] ? <Clock className="size-3.5" /> : <ListEnd className="size-3.5" />}
                   {queues[t.id].length}
                 </button>
               </ActionTooltip>

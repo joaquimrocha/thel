@@ -15,9 +15,16 @@ import {
   enqueueInput,
   removeQueuedInput,
   QUEUE_QUIET_MS,
+  holdQueueUntil,
+  nextTimeOfDay,
 } from "@/store/inputQueue";
 
 const NONE: string[] = [];
+
+const timeOfDay = (at: number) => {
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
 
 /** Lines to type into a terminal later, one each time it goes quiet. */
 export function QueueInputDialog() {
@@ -27,6 +34,7 @@ export function QueueInputDialog() {
     const t = id && s.sessions.flatMap(sessionTerminals).find((x) => x.id === id);
     return t ? terminalDisplayTitle(t) : "";
   });
+  const notBefore = useInputQueue((s) => (id ? s.notBefore[id] : undefined));
   const [text, setText] = useState("");
 
   const add = () => {
@@ -96,6 +104,24 @@ export function QueueInputDialog() {
             Queue
           </Button>
         </div>
+
+        {items.length > 0 && (
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            Not before
+            <input
+              type="time"
+              aria-label="Not before"
+              value={notBefore ? timeOfDay(notBefore) : ""}
+              onChange={(e) =>
+                id && holdQueueUntil(id, e.target.value ? nextTimeOfDay(e.target.value) : null)
+              }
+              className="rounded-md border border-input bg-transparent px-1.5 py-0.5 text-foreground outline-none focus:ring-1 focus:ring-ring"
+            />
+            {notBefore
+              ? `Held until ${new Date(notBefore).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" })}.`
+              : "Hold the queue until a time, like when a usage limit resets."}
+          </label>
+        )}
       </DialogContent>
     </Dialog>
   );

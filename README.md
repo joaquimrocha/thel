@@ -74,7 +74,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   a coding agent gets its next task when it finishes the current one. Typing
   in the terminal yourself holds the queue back the same way. A turn the
   queue answers raises no "waiting" alert. The tab shows how many lines are
-  waiting.
+  waiting. A queue can be held until a time of day, so `continue` goes to an
+  agent once its usage limit has reset.
 - **First input.** New Session takes a first input, like the task for a
   coding agent. It is queued for the session's first terminal and typed in
   once the program there has started and gone quiet, so a new worktree and

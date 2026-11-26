@@ -15,6 +15,8 @@ import {
   noteQueueOutput,
   queueTurnEnded,
   QUEUE_QUIET_MS,
+  holdQueueUntil,
+  nextTimeOfDay,
 } from "./inputQueue";
 
 const writes = () => vi.mocked(writeSession).mock.calls.map((c) => c[1]);
@@ -25,7 +27,7 @@ beforeEach(() => {
   vi.mocked(writeSession).mockClear();
   clearActivity(id);
   useSessions.setState({ sessions: [] });
-  useInputQueue.setState({ queues: {} });
+  useInputQueue.setState({ queues: {}, notBefore: {} });
   const s = useSessions.getState().addSession({ name: "s" });
   id = crypto.randomUUID();
   useSessions.getState().addTerminal(s.id, { id, title: "t", command: "sh", args: [] });
@@ -37,6 +39,23 @@ afterEach(() => {
 });
 
 describe("input queue", () => {
+  it("sends nothing before the time it is held until", async () => {
+    enqueueInput(id, "continue");
+    holdQueueUntil(id, Date.now() + 60_000);
+    await vi.advanceTimersByTimeAsync(55_000);
+    expect(writes()).toEqual([]);
+    expect(queueTurnEnded(id)).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(writes()).toEqual(["continue", "\r"]);
+    expect(useInputQueue.getState().notBefore[id]).toBeUndefined();
+  });
+
+  it("reads a time of day as its next occurrence", () => {
+    const now = new Date(2026, 0, 1, 14, 0);
+    expect(nextTimeOfDay("15:05", now)).toBe(new Date(2026, 0, 1, 15, 5).getTime());
+    expect(nextTimeOfDay("09:00", now)).toBe(new Date(2026, 0, 2, 9, 0).getTime());
+  });
+
   it("types the text, then Enter, after a quiet spell", async () => {
     enqueueInput(id, "make test");
     await vi.advanceTimersByTimeAsync(QUEUE_QUIET_MS - 1);

@@ -73,3 +73,20 @@ test("a new session's first input is queued for its first terminal", async ({ pa
   await expect.poll(() => written(page), { timeout: 8000 }).toContain("fix the login test\r");
   await expect(page.getByTestId("tab-queue")).toHaveCount(0);
 });
+
+test("a queue held until a time sends nothing before it", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await page.locator(".xterm").first().click();
+  await page.keyboard.press("Control+Alt+Enter");
+  const dialog = page.getByRole("dialog", { name: /Queue input for/ });
+  const input = dialog.getByRole("textbox", { name: "Input to queue" });
+  await input.fill("continue");
+  await input.press("Enter");
+  await dialog.getByLabel("Not before").fill("23:59");
+  await expect(dialog.getByText(/Held until/)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(4500);
+  expect(await written(page)).not.toContain("continue");
+  await expect(page.getByTestId("tab-queue")).toHaveText("1");
+});
