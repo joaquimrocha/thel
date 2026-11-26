@@ -41,6 +41,7 @@ const SCROLLBACK_KEY = "thel.scrollback";
 const EDITOR_KEY = "thel.editorCommand";
 const TRIGGERS_KEY = "thel.outputTriggers";
 const LAYOUTS_KEY = "thel.sessionLayouts";
+const WORKTREE_SETUP_KEY = "thel.worktreeSetup";
 
 function toScheme(v: unknown): TerminalSchemeId {
   return typeof v === "string" && Object.prototype.hasOwnProperty.call(TERMINAL_SCHEMES, v)
@@ -99,6 +100,19 @@ function readNum(key: string, def: number): number {
   return Number.isFinite(n) ? n : def;
 }
 
+/** The stored setup commands: a JSON object of strings by repo path. */
+function toWorktreeSetup(json: string | null): Record<string, string> {
+  try {
+    const v: unknown = JSON.parse(json ?? "{}");
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    return Object.fromEntries(
+      Object.entries(v).filter((e): e is [string, string] => typeof e[1] === "string" && !!e[1]),
+    );
+  } catch {
+    return {};
+  }
+}
+
 /** What a window closing does to the terminals it was showing. */
 export type SessionsOnClose = "keep" | "stop" | "ask";
 
@@ -147,6 +161,11 @@ interface PrefsState {
   // Pane arrangements saved from sessions, offered for new ones.
   sessionLayouts: SessionLayout[];
   setSessionLayouts: (value: SessionLayout[]) => void;
+  // The command to run in each new worktree of a repo, keyed by the repo's
+  // main checkout.
+  worktreeSetup: Record<string, string>;
+  // An empty command forgets the repo's.
+  setWorktreeSetup: (repo: string, command: string) => void;
 
   // Show an in-app toast when copying from a terminal.
   copyToasts: boolean;
@@ -255,6 +274,17 @@ export const usePrefs = create<PrefsState>((set) => ({
     persistStr(LAYOUTS_KEY, JSON.stringify(sessionLayouts));
     set({ sessionLayouts });
   },
+  worktreeSetup: toWorktreeSetup(
+    typeof localStorage === "undefined" ? null : localStorage.getItem(WORKTREE_SETUP_KEY),
+  ),
+  setWorktreeSetup: (repo, command) =>
+    set((s) => {
+      const worktreeSetup = { ...s.worktreeSetup };
+      if (command.trim()) worktreeSetup[repo] = command.trim();
+      else delete worktreeSetup[repo];
+      persistStr(WORKTREE_SETUP_KEY, JSON.stringify(worktreeSetup));
+      return { worktreeSetup };
+    }),
   setFontFamily: (value) => {
     const fontFamily = value.trim();
     persistStr(FONT_FAMILY_KEY, fontFamily);
@@ -374,6 +404,8 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
   [SCROLLBACK_KEY]: (v) => usePrefs.getState().setScrollback(Number(v)),
   [EDITOR_KEY]: (v) => usePrefs.getState().setEditorCommand(String(v ?? "")),
+  [WORKTREE_SETUP_KEY]: (v) =>
+    usePrefs.setState({ worktreeSetup: toWorktreeSetup(String(v ?? "")) }),
   [LAYOUTS_KEY]: (v) =>
     usePrefs.getState().setSessionLayouts(parseLayouts(String(v ?? ""))),
   [TRIGGERS_KEY]: (v) =>

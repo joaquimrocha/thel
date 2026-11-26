@@ -94,6 +94,11 @@ export function NewSessionDialog() {
     if (open_) setLayoutId(null);
   }, [open_]);
   const layout = layouts.find((l) => l.id === layoutId);
+  // Setup commands belong to the repo, whichever of its worktrees is picked.
+  const repoMain = worktrees.find((w) => w.is_main)?.path ?? repoRoot;
+  const savedSetup = usePrefs((s) => (repoMain ? s.worktreeSetup[repoMain] : undefined)) ?? "";
+  const [setup, setSetup] = useState("");
+  useEffect(() => setSetup(savedSetup), [savedSetup, open_]);
 
   const typeTimer = useRef<number>();
   // Guards against out-of-order resolution when the user keeps typing.
@@ -329,11 +334,13 @@ export function NewSessionDialog() {
           trimmedBranch,
           base.trim() || "HEAD",
         );
+        if (repoMain) usePrefs.getState().setWorktreeSetup(repoMain, setup);
         await createSessionInDir({
           layout,
           cwd: created,
           repoRoot: repoRoot!,
           name: basename(created),
+          setup: repoMain ? { command: setup, repo: repoMain } : undefined,
         });
         setOpen(false);
       } catch (e) {
@@ -502,7 +509,25 @@ export function NewSessionDialog() {
                             className={cn(inputClass, "font-mono text-xs")}
                           />
                         </Field>
+                        <Field label="Setup command">
+                          <input
+                            value={setup}
+                            onChange={(e) => setSetup(e.target.value)}
+                            placeholder="pnpm install && cp $THEL_REPO_DIR/.env ."
+                            spellCheck={false}
+                            className={cn(inputClass, "font-mono text-xs")}
+                          />
+                          <span className="block text-xs text-muted-foreground">
+                            Runs in a Setup tab of each new worktree of this
+                            repo. $THEL_REPO_DIR is the main checkout.
+                          </span>
+                        </Field>
                       </div>
+                    )}
+                    {!showOpts && setup.trim() && (
+                      <p className="mt-1 truncate pl-[18px] text-xs text-muted-foreground">
+                        Setup: <code className="font-mono">{setup}</code>
+                      </p>
                     )}
                   </div>
 
