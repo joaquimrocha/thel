@@ -47,6 +47,11 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   a tab's right from its menu. A shortcut reopens the last terminal you closed,
   in the folder it had got to. A new terminal opens wherever the one you were
   last in had got to; a setting pins them to the session's own folder instead.
+- **Saved layouts.** Save a session's panes, splits and the launcher of each
+  terminal from its sidebar menu, then pick that layout in New Session to
+  open another session the same way: an agent beside a dev server and a
+  shell, on a new worktree, in one step. Delete layouts in Settings >
+  Sessions.
 - **Status and notifications.** A live "working" dot while a command runs, and
   auto-detected attention: a finished command, a bell, a coding agent that's
   done and waiting, or an exit. Raises an in-app dot plus an OS banner when the

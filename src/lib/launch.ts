@@ -11,7 +11,13 @@ import {
 } from "@/store/sessions";
 import { usePrefs } from "@/store/prefs";
 import { useUI } from "@/store/ui";
-import { type Launcher, getDefaultLauncher } from "@/store/launchers";
+import {
+  type Launcher,
+  getDefaultLauncher,
+  useLaunchers,
+  SHELL_LAUNCHER,
+} from "@/store/launchers";
+import { buildLayout, type SessionLayout } from "@/lib/sessionLayouts";
 
 /** A path's last part. `\` separates parts on Windows only: elsewhere a
  * folder name can hold it. */
@@ -178,7 +184,10 @@ export async function createSessionInDir(opts: {
   repoRoot?: string;
   name?: string;
   launcher?: Launcher;
+  // Open the session with this saved layout's panes and launchers.
+  layout?: SessionLayout;
 }) {
+  if (opts.layout) return createSessionWithLayout({ ...opts, layout: opts.layout });
   const store = useSessions.getState();
   const launcher = opts.launcher ?? getDefaultLauncher();
   // A no-shell launcher just launches an app in the chosen dir -- no session,
@@ -215,6 +224,42 @@ export async function createSessionInDir(opts: {
     return null;
   }
   store.addTerminal(session.id, term);
+  void refreshSessionGit(session.id);
+  return session;
+}
+
+// A launcher that is gone since the layout was saved becomes a plain shell,
+// and one that no longer opens a terminal is left out.
+async function createSessionWithLayout(opts: {
+  cwd: string;
+  repoRoot?: string;
+  name?: string;
+  layout: SessionLayout;
+}) {
+  const store = useSessions.getState();
+  const session = store.addSession({
+    name: opts.name ?? sessionNameForDir(opts.cwd),
+    cwd: opts.cwd,
+    repoRoot: opts.repoRoot,
+  });
+  const ctx = { id: session.id, name: session.name, cwd: opts.cwd };
+  const { launchers } = useLaunchers.getState();
+  try {
+    const panes = await buildLayout(opts.layout, async (name) => {
+      const launcher = launchers.find((l) => l.name === name) ?? SHELL_LAUNCHER;
+      return isAppLauncher(launcher) ? null : makeTerminal(launcher, ctx);
+    });
+    store.setSessionPanes(session.id, panes);
+  } catch (e) {
+    useSessions.getState().removeSession(session.id);
+    useUI.getState().requestConfirm({
+      title: `Couldn't open the layout “${opts.layout.name}”`,
+      description: e instanceof Error ? e.message : String(e),
+      okOnly: true,
+      onConfirm: () => {},
+    });
+    return null;
+  }
   void refreshSessionGit(session.id);
   return session;
 }

@@ -140,6 +140,10 @@ interface UIState {
   openSessionNotes: (sessionId: string) => void;
   closeSessionNotes: () => void;
 
+  // The session whose layout is being saved (null = dialog closed).
+  saveLayoutFor: string | null;
+  setSaveLayoutFor: (sessionId: string | null) => void;
+
   // The "add an icon to the library" dialog (global, not session-specific).
   addIconOpen: boolean;
   setAddIconOpen: (open: boolean) => void;
@@ -306,6 +310,9 @@ export const useUI = create<UIState>((set) => ({
   sessionNotes: null,
   openSessionNotes: (sessionId) => set({ sessionNotes: sessionId }),
   closeSessionNotes: () => set({ sessionNotes: null }),
+
+  saveLayoutFor: null,
+  setSaveLayoutFor: (saveLayoutFor) => set({ saveLayoutFor }),
 
   addIconOpen: false,
   setAddIconOpen: (open) => set({ addIconOpen: open }),

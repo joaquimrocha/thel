@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Folder, GitBranch, Check, ChevronRight, RefreshCw } from "lucide-react";
+import {
+  Folder,
+  GitBranch,
+  Check,
+  ChevronRight,
+  ChevronDown,
+  LayoutPanelLeft,
+  RefreshCw,
+} from "lucide-react";
 import { cn, inputClass } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -28,6 +36,14 @@ import { createSessionInDir, basename, sessionNameForDir } from "@/lib/launch";
 import { abbreviatePath, expandPath } from "@/lib/paths";
 import { useUI } from "@/store/ui";
 import { useSessions } from "@/store/sessions";
+import { usePrefs } from "@/store/prefs";
+import { layoutSummary } from "@/lib/sessionLayouts";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuCheckboxItem,
+} from "@/components/ui/dropdown-menu";
 import {
   Tabs,
   TabsList,
@@ -71,6 +87,13 @@ export function NewSessionDialog() {
   const [wtPathEdited, setWtPathEdited] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const layouts = usePrefs((s) => s.sessionLayouts);
+  // Picked per session: a layout left selected would surprise the next one.
+  const [layoutId, setLayoutId] = useState<string | null>(null);
+  useEffect(() => {
+    if (open_) setLayoutId(null);
+  }, [open_]);
+  const layout = layouts.find((l) => l.id === layoutId);
 
   const typeTimer = useRef<number>();
   // Guards against out-of-order resolution when the user keeps typing.
@@ -282,6 +305,7 @@ export function NewSessionDialog() {
         // The new folder can sit inside an existing repo, so ask git either way.
         const info = await gitInfo(dir).catch(() => null);
         await createSessionInDir({
+          layout,
           cwd: dir,
           repoRoot: info?.repo_root,
           name: sessionNameForDir(dir),
@@ -306,6 +330,7 @@ export function NewSessionDialog() {
           base.trim() || "HEAD",
         );
         await createSessionInDir({
+          layout,
           cwd: created,
           repoRoot: repoRoot!,
           name: basename(created),
@@ -320,6 +345,7 @@ export function NewSessionDialog() {
     }
     if (!selected) return;
     await createSessionInDir({
+      layout,
       cwd: selected,
       repoRoot: repoRoot ?? undefined,
       name: sessionNameForDir(selected),
@@ -539,6 +565,37 @@ export function NewSessionDialog() {
         </div>
 
         <DialogFooter>
+          {layouts.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  aria-label={`Layout: ${layout?.name ?? "One terminal"}`}
+                  className="mr-auto max-w-56 justify-start font-normal"
+                >
+                  <LayoutPanelLeft className="size-4 opacity-60" />
+                  <span className="truncate">{layout?.name ?? "One terminal"}</span>
+                  <ChevronDown className="ml-auto size-4 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-72">
+                {[null, ...layouts].map((l) => (
+                  <DropdownMenuCheckboxItem
+                    key={l?.id ?? "none"}
+                    checked={(l?.id ?? null) === layoutId}
+                    onSelect={() => setLayoutId(l?.id ?? null)}
+                  >
+                    <span className="truncate">{l?.name ?? "One terminal"}</span>
+                    {l && (
+                      <span className="ml-auto pl-2 text-xs text-muted-foreground">
+                        {layoutSummary(l)}
+                      </span>
+                    )}
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <DialogClose asChild>
             <Button variant="ghost">Cancel</Button>
           </DialogClose>

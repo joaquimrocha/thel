@@ -300,6 +300,11 @@ export interface SessionState {
   ) => void;
 
   // groupId defaults to the session's active group.
+  // Replace a session's panes and split tree, as a saved layout opens them.
+  setSessionPanes: (
+    sessionId: string,
+    panes: Pick<Session, "groups" | "layout" | "activeGroupId">,
+  ) => void;
   addTerminal: (sessionId: string, term: Terminal, groupId?: string) => void;
   // Shows a terminal something else started (`thel session`) without taking
   // the user away from what they look at: into an existing session's active
@@ -532,6 +537,11 @@ export const useSessions = create<SessionState>((set, get) => ({
         ),
       };
     }),
+
+  setSessionPanes: (sessionId, panes) =>
+    set((s) => ({
+      sessions: s.sessions.map((x) => (x.id === sessionId ? { ...x, ...panes } : x)),
+    })),
 
   addTerminal: (sessionId, term, groupId) =>
     set((s) => ({

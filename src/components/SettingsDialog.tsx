@@ -37,6 +37,7 @@ import {
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { TriggersSettings } from "./TriggersSettings";
+import { LayoutsSettings } from "./LayoutsSettings";
 import { useUI } from "@/store/ui";
 import { useTheme } from "@/store/theme";
 import { usePrefs, type SessionsOnClose } from "@/store/prefs";
@@ -567,6 +568,11 @@ export function SettingsDialog() {
             onChange={setSessionCli}
           />
         )}
+        <Section title="Saved layouts">
+          <Setting find="saved layouts panes splits template preset">
+            <LayoutsSettings />
+          </Setting>
+        </Section>
       </>
     ),
     notifications: (
