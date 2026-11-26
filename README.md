@@ -122,6 +122,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Copy mode.** Select and copy scrollback without touching the mouse: vi-style
   motions (`hjkl`, `w`/`b`, `0`/`$`, `g`/`G`), Space to start the selection, `y`
   to copy. Entered from a find match, it starts with that match selected.
+  The find shortcut works inside it too: find the text you see, press Esc,
+  and you are back in copy mode on that match, with a selection you had
+  started grown to it.
 - **Copy all output.** Copy a terminal's whole scrollback from the right-click
   menu or a shortcut, with wrapped lines joined back together. Another item
   copies only the last command's output, when the shell marks its prompts with

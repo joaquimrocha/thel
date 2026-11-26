@@ -303,7 +303,9 @@ export const TerminalPane = memo(function TerminalPane({
   const searchRef = useRef<SearchAddon | null>(null);
   // Set by the mount effect, which owns copy mode's state; lets the find bar
   // (rendered out here) start the mode on the match it just highlighted.
-  const enterCopyModeRef = useRef<(() => void) | null>(null);
+  const enterCopyModeRef = useRef<((resume?: CopyModeState | null) => void) | null>(null);
+  // The copy mode the find bar was opened from, to go back to when it closes.
+  const findFromCopy = useRef<CopyModeState | null>(null);
   const copyLastOutputRef = useRef<(() => void) | null>(null);
   // The prompt of the command whose output fills the top of a scrolled-up pane.
   const [sticky, setSticky] = useState<{ line: number; text: string } | null>(null);
@@ -508,16 +510,21 @@ export const TerminalPane = memo(function TerminalPane({
     // already selected and the cursor at its end. Nothing selected means the
     // shell cursor, as before. xterm reports the selection 0-based with an
     // exclusive end column.
-    const enterCopy = () => {
+    // `resume` is the copy mode the find bar was opened from: a selection it
+    // had started grows to the match, and with no match it comes back as it was.
+    const enterCopy = (resume?: CopyModeState | null) => {
       const buf = term.buffer.active;
       const sel = term.hasSelection() ? term.getSelectionPosition() : undefined;
-      copy = sel
-        ? {
-            x: Math.max(0, sel.end.x - 1),
-            y: sel.end.y,
-            anchor: { x: sel.start.x, y: sel.start.y },
-          }
-        : { x: buf.cursorX, y: buf.baseY + buf.cursorY, anchor: null };
+      const end = sel && { x: Math.max(0, sel.end.x - 1), y: sel.end.y };
+      const a = resume?.anchor;
+      copy =
+        sel && end && a
+          ? a.y < sel.start.y || (a.y === sel.start.y && a.x <= sel.start.x)
+            ? { ...end, anchor: a }
+            : { x: sel.start.x, y: sel.start.y, anchor: a }
+          : sel && end
+            ? { ...end, anchor: { x: sel.start.x, y: sel.start.y } }
+            : resume ?? { x: buf.cursorX, y: buf.baseY + buf.cursorY, anchor: null };
       setCopyModeOn(true);
       showCopy();
     };
@@ -786,6 +793,12 @@ export const TerminalPane = memo(function TerminalPane({
       }
       if (copy) {
         e.preventDefault();
+        if (matches(e, "terminal-find")) {
+          findFromCopy.current = copy;
+          exitCopy();
+          openFindRef.current?.();
+          return false;
+        }
         const r = copyModeStep(copy, e, grid());
         if (r.kind === "exit") exitCopy();
         else if (r.kind === "copy") {
@@ -1262,6 +1275,13 @@ export const TerminalPane = memo(function TerminalPane({
     termRef.current?.focus();
   };
 
+  const backToCopyMode = () => {
+    const resume = findFromCopy.current;
+    findFromCopy.current = null;
+    closeFind(true);
+    enterCopyModeRef.current?.(resume);
+  };
+
   // The copy-mode shortcut works from the find bar too: the terminal's own key
   // handler never sees it while the query field has focus, so match it here and
   // hand the highlighted match to copy mode instead of dropping it.
@@ -1269,8 +1289,7 @@ export const TerminalPane = memo(function TerminalPane({
     const combo = effectiveCombo("terminal-copy-mode");
     if (!combo || !comboMatches(e.nativeEvent, combo)) return false;
     e.preventDefault();
-    closeFind(true);
-    enterCopyModeRef.current?.();
+    backToCopyMode();
     return true;
   };
 
@@ -1359,7 +1378,8 @@ export const TerminalPane = memo(function TerminalPane({
                     find(e.shiftKey ? "prev" : "next");
                   } else if (e.key === "Escape") {
                     e.preventDefault();
-                    closeFind();
+                    if (findFromCopy.current) backToCopyMode();
+                    else closeFind();
                   }
                 }}
                 className={cn(
@@ -1434,8 +1454,8 @@ export const TerminalPane = memo(function TerminalPane({
               data-copy-mode
               className="pointer-events-none absolute bottom-1 right-1 rounded border bg-popover/90 px-2 py-0.5 text-xs text-muted-foreground backdrop-blur-sm"
             >
-              Copy mode · hjkl/arrows move · w/b word · Space select · y copy ·
-              Esc exit
+              Copy mode · arrows move · Space select ·{" "}
+              {shortcutLabel("terminal-find")} find · Enter copy · Esc exit
             </div>
           )}
         </div>
