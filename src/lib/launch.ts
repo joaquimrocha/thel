@@ -186,8 +186,48 @@ export async function createSessionInDir(opts: {
   launcher?: Launcher;
   // Open the session with this saved layout's panes and launchers.
   layout?: SessionLayout;
+  // Run this command line in a Setup tab, for a worktree just created from
+  // the main checkout `repo`.
+  setup?: { command: string; repo: string };
 }) {
-  if (opts.layout) return createSessionWithLayout({ ...opts, layout: opts.layout });
+  const session = await (opts.layout
+    ? createSessionWithLayout({ ...opts, layout: opts.layout })
+    : createSessionWithLauncher(opts));
+  if (session && opts.setup?.command.trim()) await addSetupTerminal(session, opts.setup);
+  return session;
+}
+
+// The setup command gets a tab of its own, behind the session's first
+// terminal: its output stays readable, and the tab notifies when it is done.
+async function addSetupTerminal(session: Session, setup: { command: string; repo: string }) {
+  const store = useSessions.getState();
+  const live = store.sessions.find((s) => s.id === session.id);
+  const pane = live?.groups.find((g) => g.id === live.activeGroupId);
+  const launcher: Launcher = {
+    id: "setup",
+    name: "Setup",
+    // Exported, so the shell left open after the command has it too.
+    command: `export THEL_REPO_DIR=${shQuote(setup.repo)}; ${setup.command}`,
+  };
+  try {
+    const term = await makeTerminal(launcher, {
+      id: session.id,
+      name: session.name,
+      cwd: session.cwd,
+    });
+    store.addTerminal(session.id, term, pane?.id);
+    if (pane?.activeTerminalId) store.setActiveTerminal(session.id, pane.activeTerminalId);
+  } catch (e) {
+    showLaunchError(launcher, e);
+  }
+}
+
+async function createSessionWithLauncher(opts: {
+  cwd: string;
+  repoRoot?: string;
+  name?: string;
+  launcher?: Launcher;
+}) {
   const store = useSessions.getState();
   const launcher = opts.launcher ?? getDefaultLauncher();
   // A no-shell launcher just launches an app in the chosen dir -- no session,

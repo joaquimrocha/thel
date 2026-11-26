@@ -39,6 +39,11 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   sessions off and a window's terminals stop with it instead.
 - **Worktree-aware sessions.** Anchor a session to a folder or git worktree, or
   create a new worktree right from the New Session dialog.
+- **Worktree setup command.** Give a repo a setup command under Options in
+  New Session, like `pnpm install && cp $THEL_REPO_DIR/.env .`, and every
+  new worktree of that repo runs it in a Setup tab beside its first
+  terminal. `$THEL_REPO_DIR` is the repo's main checkout. The tab notifies
+  when the command is done.
 - **Splits and tabs.** Divide a session into split panes, each with its own tab
   strip of terminals. Drag tabs to reorder them or move them between panes, and
   drag the line between panes to resize them, or even them all out with a
