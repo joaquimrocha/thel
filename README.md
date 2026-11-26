@@ -53,6 +53,13 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   window is unfocused; tune which events notify in settings, or mute a noisy
   terminal from its tab. An opt-in setting moves a session that notifies to the
   top of the list. Programs reporting OSC progress get a bar on their tab.
+- **Queued input.** Line up input for a terminal from its tab menu or with
+  Ctrl+Alt+Enter (⌘⌥Enter): each line is typed in, with Enter, the next
+  time the terminal prints nothing for 3 seconds. One line per quiet spell, so
+  a coding agent gets its next task when it finishes the current one. Typing
+  in the terminal yourself holds the queue back the same way. A turn the
+  queue answers raises no "waiting" alert. The tab shows how many lines are
+  waiting.
 - **Find in output.** Search a terminal's scrollback forwards and backwards
   without leaving the keyboard, matching case or a regular expression if you
   like. Every match is highlighted and the bar counts them. The bar belongs to

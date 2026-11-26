@@ -14,6 +14,7 @@ import {
   moveSession,
   renameActiveTerminal,
   toggleActiveTerminalMute,
+  queueInputForActiveTerminal,
   openActiveSessionSettings,
   toggleActiveSessionUsage,
   toggleActiveSessionNotes,
@@ -167,6 +168,16 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyM", ctrl: true, alt: true },
     ),
     run: () => toggleActiveTerminalMute(),
+  },
+  {
+    id: "queue-input",
+    description: "Queue input for the terminal",
+    // Enter, since it sends a line, only later.
+    defaultCombo: def(
+      { code: "Enter", meta: true, alt: true },
+      { code: "Enter", ctrl: true, alt: true },
+    ),
+    run: () => queueInputForActiveTerminal(),
   },
   {
     id: "close-session",

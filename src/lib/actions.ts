@@ -7,6 +7,7 @@ import {
   type Terminal,
 } from "@/store/sessions";
 import { useUI } from "@/store/ui";
+import { useInputQueue } from "@/store/inputQueue";
 import { usePrefs } from "@/store/prefs";
 import { clampZoomOffset } from "@/lib/theme";
 import { openUrl, terminalBusy, terminalCwd, terminalCwdWithin } from "@/lib/pty";
@@ -420,6 +421,12 @@ export function toggleActiveSessionNotes() {
 export function renameActiveTerminal() {
   const id = activeTerminalId();
   if (id) useUI.getState().requestTerminalRename(id);
+}
+
+/** Open the queued-input dialog for the active terminal. */
+export function queueInputForActiveTerminal() {
+  const id = activeTerminalId();
+  if (id) useInputQueue.getState().setEditing(id);
 }
 
 /** Mute or unmute the active terminal's notifications. */
