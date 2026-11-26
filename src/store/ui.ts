@@ -140,6 +140,10 @@ interface UIState {
   openSessionNotes: (sessionId: string) => void;
   closeSessionNotes: () => void;
 
+  // The status board: every session by what it is doing.
+  boardOpen: boolean;
+  setBoardOpen: (open: boolean) => void;
+
   // The session whose layout is being saved (null = dialog closed).
   saveLayoutFor: string | null;
   setSaveLayoutFor: (sessionId: string | null) => void;
@@ -310,6 +314,9 @@ export const useUI = create<UIState>((set) => ({
   sessionNotes: null,
   openSessionNotes: (sessionId) => set({ sessionNotes: sessionId }),
   closeSessionNotes: () => set({ sessionNotes: null }),
+
+  boardOpen: false,
+  setBoardOpen: (boardOpen) => set({ boardOpen }),
 
   saveLayoutFor: null,
   setSaveLayoutFor: (saveLayoutFor) => set({ saveLayoutFor }),
