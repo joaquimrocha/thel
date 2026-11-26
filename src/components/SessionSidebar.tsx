@@ -26,6 +26,7 @@ import {
   closeSessionConfirmed,
   closeSessionsConfirmed,
   copyFolderPath,
+  copySessionPort,
   moveSessionsToProfileToasted,
   openFolder,
 } from "@/lib/actions";
@@ -1106,6 +1107,8 @@ function SessionRow({
         },
       ]
     : [];
+  const port = session.port;
+  if (port) folder.push({ label: `Copy port ${port}`, run: () => copySessionPort(port) });
   const settings = [
     { label: "Save layout…", run: () => useUI.getState().setSaveLayoutFor(session.id) },
     { label: "Settings", shortcut: "session-settings", run: () => openSessionSettings(session.id) },

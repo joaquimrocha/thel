@@ -155,6 +155,10 @@ export interface Session {
   // sessions apart. Replaces the status dot while idle; the dot returns (pulsing)
   // while a command runs.
   icon?: string;
+  // First of SESSION_PORT_STEP TCP ports no other session of this window has.
+  // Its terminals get it as $THEL_PORT, so two worktrees' dev servers do not
+  // fight over one port.
+  port?: number;
   // Runtime-only (refreshed from git, not persisted).
   branch?: string;
   dirty?: boolean;
@@ -173,6 +177,39 @@ export interface SessionInit {
   cwd?: string;
   repoRoot?: string;
   repoMain?: string;
+}
+
+export const SESSION_PORT_BASE = 3100;
+export const SESSION_PORT_STEP = 10;
+
+// ponytail: unique within this window only, and never checked against what is
+// listening. Ask the daemon for a free block if another profile's sessions or
+// outside programs collide.
+function freePort(sessions: Session[]): number {
+  const taken = new Set(sessions.map((s) => s.port));
+  let port = SESSION_PORT_BASE;
+  while (taken.has(port)) port += SESSION_PORT_STEP;
+  return port;
+}
+
+/** `sessions` with each port held by one session only. The first holder
+ * keeps it; a later one, or a session without a port, gets a free block.
+ * Sessions saved or moved by another window can bring a taken port. */
+export function withFreePorts(sessions: Session[]): Session[] {
+  const out: Session[] = [];
+  for (const s of sessions) {
+    const taken = s.port === undefined || out.some((o) => o.port === s.port);
+    out.push(taken ? { ...s, port: freePort([...out, ...sessions.slice(out.length + 1)]) } : s);
+  }
+  return out;
+}
+
+/** The environment for terminal `id`, from the session that holds it. */
+export function terminalEnv(id: string): Record<string, string> | undefined {
+  const port = useSessions
+    .getState()
+    .sessions.find((s) => sessionTerminals(s).some((t) => t.id === id))?.port;
+  return port ? { THEL_PORT: String(port) } : undefined;
 }
 
 // A session with one pane that holds `terminals`.
@@ -457,7 +494,10 @@ export const useSessions = create<SessionState>((set, get) => ({
   hydrated: false,
 
   addSession: (init) => {
-    const session = newSession({ ...init, name: init?.name ?? `Session ${get().sessions.length + 1}` });
+    const session = {
+      ...newSession({ ...init, name: init?.name ?? `Session ${get().sessions.length + 1}` }),
+      port: freePort(get().sessions),
+    };
     set((s) => ({
       sessions: [...s.sessions, session],
       activeSessionId: session.id,
@@ -496,7 +536,7 @@ export const useSessions = create<SessionState>((set, get) => ({
       s.sessions.some((x) => x.id === session.id)
         ? s
         : {
-            sessions: [...s.sessions, session],
+            sessions: withFreePorts([...s.sessions, session]),
             activeSessionId: s.activeSessionId ?? session.id,
           },
     ),
@@ -590,7 +630,7 @@ export const useSessions = create<SessionState>((set, get) => ({
       }));
       return place.sessionId;
     }
-    const session = newSession(place, [term]);
+    const session = { ...newSession(place, [term]), port: freePort(get().sessions) };
     set((s) => ({
       sessions: [...s.sessions, session],
       activeSessionId: s.activeSessionId ?? session.id,

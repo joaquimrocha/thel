@@ -44,6 +44,11 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   new worktree of that repo runs it in a Setup tab beside its first
   terminal. `$THEL_REPO_DIR` is the repo's main checkout. The tab notifies
   when the command is done.
+- **A port per session.** Every session gets a block of 10 TCP ports no
+  other session of the window has, and its terminals see the first one as
+  `$THEL_PORT` (3100, 3110, and so on). Start dev servers with it, or write
+  it to `.env` in the setup command, and two worktrees stop fighting over
+  port 3000. The session's menu copies it.
 - **Splits and tabs.** Divide a session into split panes, each with its own tab
   strip of terminals. Drag tabs to reorder them or move them between panes, and
   drag the line between panes to resize them, or even them all out with a
