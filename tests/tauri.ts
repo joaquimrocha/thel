@@ -332,7 +332,14 @@ function install(config: MockConfig) {
         return null;
       }
       case "list_worktrees":
-        return (m.git?.worktrees || []).map((wt) => ({
+        return (m.git?.worktrees || [])
+          .filter(
+            (wt) =>
+              !(((w.__MOCK__ as Record<string, unknown>).removed as { path: string }[]) || []).some(
+                (r) => r.path === wt.path,
+              ),
+          )
+          .map((wt) => ({
           head: "0000000",
           is_main: false,
           detached: false,

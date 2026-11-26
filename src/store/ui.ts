@@ -144,6 +144,10 @@ interface UIState {
   boardOpen: boolean;
   setBoardOpen: (open: boolean) => void;
 
+  // The main checkout of the repo whose worktrees are listed (null = closed).
+  worktreesFor: string | null;
+  setWorktreesFor: (repo: string | null) => void;
+
   // The session whose layout is being saved (null = dialog closed).
   saveLayoutFor: string | null;
   setSaveLayoutFor: (sessionId: string | null) => void;
@@ -318,6 +322,8 @@ export const useUI = create<UIState>((set) => ({
   boardOpen: false,
   setBoardOpen: (boardOpen) => set({ boardOpen }),
 
+  worktreesFor: null,
+  setWorktreesFor: (worktreesFor) => set({ worktreesFor }),
   saveLayoutFor: null,
   setSaveLayoutFor: (saveLayoutFor) => set({ saveLayoutFor }),
 

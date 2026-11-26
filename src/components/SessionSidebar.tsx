@@ -1109,7 +1109,11 @@ function SessionRow({
     : [];
   const port = session.port;
   if (port) folder.push({ label: `Copy port ${port}`, run: () => copySessionPort(port) });
+  const repo = session.repoMain;
   const settings = [
+    ...(repo
+      ? [{ label: "Worktrees…", run: () => useUI.getState().setWorktreesFor(repo) }]
+      : []),
     { label: "Save layout…", run: () => useUI.getState().setSaveLayoutFor(session.id) },
     { label: "Settings", shortcut: "session-settings", run: () => openSessionSettings(session.id) },
   ];
