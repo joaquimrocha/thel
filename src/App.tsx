@@ -43,6 +43,8 @@ import { activateNotification } from "@/store/notifications";
 import { useUI } from "@/store/ui";
 import { usePrefs, initPrefsSync } from "@/store/prefs";
 import { askQuitSessions } from "@/lib/quitPrompt";
+import { takeCloseOrder, listenForCloseOrders } from "@/lib/closeAll";
+import { CloseAllDialog } from "@/components/CloseAllDialog";
 import {
   useProfiles,
   restoreOpenProfiles,
@@ -116,6 +118,11 @@ export default function App() {
     return () => void unlisten.then((f) => f());
   }, []);
 
+  useEffect(() => {
+    const unlisten = listenForCloseOrders();
+    return () => void unlisten.then((f) => f());
+  }, []);
+
   // Writes are debounced, so flush any pending change before the window closes
   // (e.g. a session created right before quitting). onCloseRequested awaits this
   // handler and destroys the window afterwards unless we preventDefault, which
@@ -137,11 +144,13 @@ export default function App() {
         .sessions.map((s) => sessionTerminals(s).filter((t) => !t.exited))
         .filter((ts) => ts.length);
       const terminals = live.flat();
+      const order = takeCloseOrder();
       // Something running needs a decision first, since the window may yet stay.
       if (terminals.length) {
         const setting = usePrefs.getState().sessionsOnClose;
-        const choice =
-          setting === "ask"
+        const choice = order
+          ? order.choice
+          : setting === "ask"
             ? await askQuitSessions({
                 terminals: terminals.length,
                 sessions: live.length,
@@ -154,10 +163,12 @@ export default function App() {
             terminals.map((t) => killTerminalWindow(t.id)),
           );
       }
+      // Every window is going, as on a quit: each stays in the list to reopen.
+      if (order?.quit) return;
       // The window is closing for real now, so take it out of the list of
-      // profiles to reopen on the next launch, and its sessions out of what
-      // `thel session` can reach.
-      if (await releaseProfileWindow()) await withdrawSessions();
+      // profiles to reopen on the next launch (a Close all order already did),
+      // and its sessions out of what `thel session` can reach.
+      if (order || (await releaseProfileWindow())) await withdrawSessions();
     });
     return () => void unlisten.then((f) => f());
   }, []);
@@ -295,6 +306,7 @@ export default function App() {
       <SessionUsageDialog />
       <SessionNotesPanel />
       <AddIconDialog />
+      <CloseAllDialog />
       <AppProfileDialog />
       <Toaster />
     </div>

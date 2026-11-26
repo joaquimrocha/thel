@@ -176,6 +176,17 @@ export async function releaseProfileWindow(): Promise<boolean> {
   return true;
 }
 
+/** The profile id of the window labelled `label`. */
+export const profileIdOf = idFromLabel;
+
+/** Drop the windows labelled `labels` from the open list in one write, as
+ * they close together. Each of them writing its own copy would let the last
+ * write put the others back. */
+export async function releaseProfileWindows(labels: string[]): Promise<void> {
+  const gone = new Set(labels.map(idFromLabel));
+  await writeOpen((await readOpen()).filter((x) => !gone.has(x)));
+}
+
 interface ProfilesState {
   profiles: Profile[];
   currentId: string;

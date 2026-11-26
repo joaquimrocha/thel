@@ -111,6 +111,10 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   run with or without a login shell.
 - **Profiles.** Independent profiles, each in its own window with its own layout
   and accent color.
+- **Close all windows.** Ctrl+click (⌘-click) the title bar's Close button,
+  or press Ctrl+Shift+Q (⌘⌥Q), to close every profile window at once. One
+  answer keeps all their sessions running in the background or stops them,
+  and a checkbox per window leaves some open.
 
 ## Notifications
 

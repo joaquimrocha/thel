@@ -74,7 +74,14 @@ export function Titlebar() {
         <ControlButton label="Maximize" onClick={(w) => w.toggleMaximize()}>
           <Square className="size-2.5" />
         </ControlButton>
-        <ControlButton label="Close" danger onClick={(w) => w.close()}>
+        <ControlButton
+          label="Close"
+          tooltip="Close (Ctrl+click: close all windows)"
+          danger
+          onClick={(w, e) =>
+            e.ctrlKey || e.metaKey ? Promise.resolve(useUI.getState().setCloseAllOpen(true)) : w.close()
+          }
+        >
           <X className="size-3" />
         </ControlButton>
       </div>
@@ -191,20 +198,23 @@ export function ProfileMenu({ withName = true }: { withName?: boolean }) {
 
 function ControlButton({
   label,
+  tooltip,
   danger,
   onClick,
   children,
 }: {
   label: string;
+  tooltip?: string;
   danger?: boolean;
-  onClick: (w: ReturnType<typeof getCurrentWindow>) => Promise<void>;
+  onClick: (w: ReturnType<typeof getCurrentWindow>, e: React.MouseEvent) => Promise<void>;
   children: React.ReactNode;
 }) {
   return (
     <button
       aria-label={label}
       // Resolve the window lazily so importing this file never touches Tauri.
-      onClick={() => void onClick(getCurrentWindow())}
+      title={tooltip}
+      onClick={(e) => void onClick(getCurrentWindow(), e)}
       className={cn(
         "flex size-6 items-center justify-center rounded text-muted-foreground hover:bg-secondary",
         danger && "hover:bg-destructive hover:text-destructive-foreground",

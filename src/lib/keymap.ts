@@ -168,6 +168,16 @@ export const SHORTCUTS: Shortcut[] = [
     repeatThrottleMs: 500,
   },
   {
+    id: "close-all-windows",
+    description: "Close all windows",
+    // Not Cmd+Shift+Q, which logs out on macOS.
+    defaultCombo: def(
+      { code: "KeyQ", meta: true, alt: true },
+      { code: "KeyQ", ctrl: true, shift: true },
+    ),
+    run: () => ui().setCloseAllOpen(true),
+  },
+  {
     id: "terminal-copy",
     description: "Copy",
     terminalOnly: true,

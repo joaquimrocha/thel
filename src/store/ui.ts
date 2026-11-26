@@ -126,6 +126,9 @@ interface UIState {
   openSessionSettings: (sessionId: string) => void;
   closeSessionSettings: () => void;
 
+  // The Close all windows dialog is open.
+  closeAllOpen: boolean;
+  setCloseAllOpen: (open: boolean) => void;
   // The session whose resource usage dialog is open (null = closed). Nothing is
   // sampled unless this is set.
   sessionUsage: string | null;
@@ -294,6 +297,8 @@ export const useUI = create<UIState>((set) => ({
   openSessionSettings: (sessionId) => set({ sessionSettings: sessionId }),
   closeSessionSettings: () => set({ sessionSettings: null }),
 
+  closeAllOpen: false,
+  setCloseAllOpen: (open) => set({ closeAllOpen: open }),
   sessionUsage: null,
   openSessionUsage: (sessionId) => set({ sessionUsage: sessionId }),
   closeSessionUsage: () => set({ sessionUsage: null }),

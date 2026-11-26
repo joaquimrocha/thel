@@ -139,3 +139,76 @@ test.describe("ask each time", () => {
     await expect(dialog(page)).toBeHidden();
   });
 });
+
+test.describe("close all windows", () => {
+  type AllMock = QuitMock & {
+    closed?: boolean;
+    emitted?: { target: string; event: string; payload: unknown }[];
+  };
+
+  test("Ctrl+click on Close closes every checked window with one answer", async ({ page }) => {
+    await seedOnClose(page, "ask");
+    await gotoApp(page, { windows: ["profile-work", "profile-play"] });
+    const id = await createSession(page);
+    await closeRequestedReady(page);
+
+    await page.getByRole("button", { name: "Close", exact: true }).click({ modifiers: ["Control"] });
+    const dialog = page.getByRole("dialog", { name: "Close all windows?" });
+    const boxes = dialog.getByRole("checkbox");
+    await expect(boxes).toHaveCount(3);
+    for (const b of await boxes.all()) await expect(b).toBeChecked();
+    await dialog.getByRole("listitem").filter({ hasText: "play" }).getByRole("checkbox").click();
+    await dialog.getByRole("button", { name: "Stop sessions" }).click();
+
+    let state = (await outcome(page)) as AllMock;
+    expect(state.emitted).toEqual([
+      { target: "profile-work", event: "close-window", payload: { choice: "stop", quit: false } },
+    ]);
+    expect(state.closed).toBe(true);
+
+    // The close that follows takes the dialog's answer instead of asking.
+    await fireClose(page);
+    state = (await outcome(page)) as AllMock;
+    expect(state.killed).toEqual([id]);
+    expect(state.destroyed).toBe(true);
+    await expect(page.getByText("Keep these terminals running?")).toBeHidden();
+  });
+
+  test("the windows it closes leave the list to reopen in one write", async ({ page }) => {
+    await gotoApp(page, { windows: ["profile-work", "profile-play"] });
+    await page.evaluate(() => {
+      const key = "__store__thel-profiles.json";
+      const data = JSON.parse(localStorage.getItem(key) || "{}");
+      localStorage.setItem(key, JSON.stringify({ ...data, open: ["default", "work", "play"] }));
+    });
+    await closeRequestedReady(page);
+
+    await page.getByRole("button", { name: "Close", exact: true }).click({ modifiers: ["Control"] });
+    const dialog = page.getByRole("dialog", { name: "Close all windows?" });
+    await dialog.getByRole("listitem").filter({ hasText: "play" }).getByRole("checkbox").click();
+    await dialog.getByRole("button", { name: "Keep running" }).click();
+    await fireClose(page);
+
+    // One write for all: each window writing its own copy would let the last
+    // write put the others back.
+    const open = await page.evaluate(
+      () => JSON.parse(localStorage.getItem("__store__thel-profiles.json")!).open,
+    );
+    expect(open).toEqual(["play"]);
+  });
+
+  test("a shortcut opens the same dialog", async ({ page }) => {
+    await gotoApp(page, { windows: ["profile-work"] });
+    await page.keyboard.press("Control+Shift+KeyQ");
+    await expect(page.getByRole("dialog", { name: "Close all windows?" })).toBeVisible();
+  });
+
+  test("a plain click on Close still closes only this window", async ({ page }) => {
+    await gotoApp(page, { windows: ["profile-work"] });
+    await page.getByRole("button", { name: "Close", exact: true }).click();
+    const state = (await outcome(page)) as AllMock;
+    expect(state.closed).toBe(true);
+    expect(state.emitted ?? []).toEqual([]);
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+  });
+});
