@@ -131,6 +131,41 @@ export function resizeSplitAt(
   return { ...node, children };
 }
 
+/** The share of a split that the child holding the focused pane takes when
+ * the focused pane grows. */
+export const GROWN_SHARE = 0.7;
+
+const grownCache = new WeakMap<LayoutNode, Map<string, LayoutNode>>();
+
+/**
+ * The layout as drawn while the focused pane grows: in every split around
+ * pane `group`, the child that holds it takes GROWN_SHARE and the others
+ * keep their proportions in what is left. A child already larger stays as
+ * it is. One result object per layout and pane, so callers can cache on it.
+ */
+export function growPane(layout: LayoutNode, group: string): LayoutNode {
+  let byGroup = grownCache.get(layout);
+  if (!byGroup) grownCache.set(layout, (byGroup = new Map()));
+  let grown = byGroup.get(group);
+  if (!grown) byGroup.set(group, (grown = grow(layout, group) ?? layout));
+  return grown;
+}
+
+// Undefined when `node` does not hold the pane.
+function grow(node: LayoutNode, group: string): LayoutNode | undefined {
+  if (node.t === "leaf") return node.group === group ? node : undefined;
+  const grownChildren = node.children.map((c) => grow(c, group));
+  const at = grownChildren.findIndex(Boolean);
+  if (at < 0) return undefined;
+  const shares = splitShares(node);
+  const rest = (1 - GROWN_SHARE) / (1 - shares[at]);
+  const sizes =
+    shares[at] >= GROWN_SHARE
+      ? shares
+      : shares.map((s, i) => (i === at ? GROWN_SHARE : s * rest));
+  return { ...node, sizes, children: node.children.map((c, i) => grownChildren[i] ?? c) };
+}
+
 /** The layout with every split even. Returns `node` itself when nothing changes. */
 export function evenLayout(node: LayoutNode): LayoutNode {
   if (node.t === "leaf") return node;
