@@ -7,6 +7,7 @@ import { load } from "@/lib/storeFile";
 import {
   useSessions,
   sessionTerminals,
+  withFreePorts,
   type SessionState,
   type LayoutNode,
   type Session,
@@ -91,6 +92,7 @@ interface PersistedSession {
   repoRoot?: string;
   repoMain?: string;
   icon?: string;
+  port?: number;
   groups?: PersistedGroup[];
   layout?: LayoutNode;
   activeGroupId?: string;
@@ -151,6 +153,7 @@ function restoreSession(s: PersistedSession): Session {
     repoRoot: s.repoRoot,
     repoMain: s.repoMain,
     icon: s.icon,
+    port: s.port,
     groups,
     layout,
     activeGroupId: s.activeGroupId ?? groups[0].id,
@@ -165,6 +168,7 @@ function persistSession(s: Session): PersistedSession {
     repoRoot: s.repoRoot,
     repoMain: s.repoMain,
     icon: s.icon,
+    port: s.port,
     layout: s.layout,
     activeGroupId: s.activeGroupId,
     groups: s.groups.map((g) => ({
@@ -197,7 +201,7 @@ export async function hydrateSessions(): Promise<void> {
     if (!raw?.sessions?.length) return;
     useSessions.setState({
       activeSessionId: raw.activeSessionId,
-      sessions: raw.sessions.map(restoreSession),
+      sessions: withFreePorts(raw.sessions.map(restoreSession)),
     });
   } catch (e) {
     console.error("failed to restore layout", e);

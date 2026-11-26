@@ -6,6 +6,7 @@ import {
   dividerShare,
   swapLeaves,
   useSessions,
+  withFreePorts,
   type LayoutNode,
   type Session,
   type Terminal,
@@ -304,4 +305,43 @@ test("a divider drag keeps both panes above zero, even in a small pair", () => {
       expect(pair - first).toBeGreaterThan(0);
     }
   }
+});
+
+describe("session ports", () => {
+  test("gives each session the lowest block no other session has", () => {
+    useSessions.setState({ sessions: [] });
+    const store = useSessions.getState();
+    const a = store.addSession({ name: "a" });
+    const b = store.addSession({ name: "b" });
+    expect([a.port, b.port]).toEqual([3100, 3110]);
+    store.removeSession(a.id);
+    expect(store.addSession({ name: "c" }).port).toBe(3100);
+  });
+
+  test("gives a session started from outside the window a block too", () => {
+    useSessions.setState({ sessions: [] });
+    const store = useSessions.getState();
+    store.addSession({ name: "a" });
+    const id = store.adoptTerminal(term("t9"), { name: "b", cwd: "/tmp" });
+    expect(S().find((s) => s.id === id)?.port).toBe(3110);
+  });
+
+  test("moves a session that arrives with a taken block to a free one", () => {
+    useSessions.setState({ sessions: [] });
+    const store = useSessions.getState();
+    store.addSession({ name: "a" });
+    const [moved] = seed();
+    store.receiveSession({ ...moved, port: 3100 });
+    expect(S().map((s) => s.port)).toEqual([3100, 3110]);
+  });
+
+  test("gives restored sessions with a taken or no block a free one", () => {
+    const [a, b, c] = [...seed(), seed()[0]].map((s, i) => ({ ...s, id: `x${i}` }));
+    const ports = withFreePorts([
+      { ...a, port: 3110 },
+      { ...b, port: 3110 },
+      { ...c, port: undefined },
+    ]).map((s) => s.port);
+    expect(ports).toEqual([3110, 3100, 3120]);
+  });
 });
