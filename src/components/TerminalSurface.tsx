@@ -6,6 +6,7 @@ import {
   useSessions,
   splitShares,
   dividerShare,
+  growPane,
   terminalEnv,
   type Session,
   type PaneGroup,
@@ -263,6 +264,7 @@ export function TerminalArea() {
   const hasActive = active !== undefined;
   const schemeBg = terminalScheme(usePrefs((s) => s.terminalScheme)).background;
   const dimInactive = usePrefs((s) => s.dimInactivePanes);
+  const growActive = usePrefs((s) => s.growActivePane);
   const setActiveGroup = useSessions((s) => s.setActiveGroup);
   useMaximizeAnimation(active);
   // Append-only order of mounted pane ids, so a tab reorder or cross-pane move
@@ -313,7 +315,9 @@ export function TerminalArea() {
       {rendered.map((session) => {
         const rects = session.maximized
           ? { [session.activeGroupId]: FULL_RECT }
-          : layoutRects(session.layout);
+          : layoutRects(
+              growActive ? growPane(session.layout, session.activeGroupId) : session.layout,
+            );
         const sessionActive = session.id === activeSessionId;
         // The session's mounted panes with their group's rect + view state, in
         // the stable render order.
@@ -358,6 +362,8 @@ export function TerminalArea() {
             })}
             {sessionActive &&
               !session.maximized &&
+              // A drag would store the grown sizes as the pane's own.
+              !growActive &&
               layoutDividers(session.layout).map((d) => (
                 <SplitHandle
                   key={`${d.path.join(".")}:${d.index}`}

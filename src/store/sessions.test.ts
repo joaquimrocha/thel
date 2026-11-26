@@ -5,6 +5,7 @@ import {
   splitShares,
   dividerShare,
   swapLeaves,
+  growPane,
   useSessions,
   type LayoutNode,
   type Session,
@@ -315,5 +316,40 @@ describe("session ports", () => {
     expect([a.port, b.port]).toEqual([3100, 3110]);
     store.removeSession(a.id);
     expect(store.addSession({ name: "c" }).port).toBe(3100);
+  });
+});
+
+describe("growPane", () => {
+  const tree: LayoutNode = {
+    t: "split",
+    dir: "row",
+    children: [
+      { t: "leaf", group: "a" },
+      {
+        t: "split",
+        dir: "col",
+        children: [
+          { t: "leaf", group: "b" },
+          { t: "leaf", group: "c" },
+          { t: "leaf", group: "d" },
+        ],
+      },
+    ],
+  };
+  const shares = (n: LayoutNode) => (n.t === "split" ? splitShares(n).map((s) => +s.toFixed(2)) : []);
+
+  test("grows every split around the pane and keeps the rest in proportion", () => {
+    const grown = growPane(tree, "c");
+    expect(shares(grown)).toEqual([0.3, 0.7]);
+    expect(shares((grown as Extract<LayoutNode, { t: "split" }>).children[1])).toEqual([0.15, 0.7, 0.15]);
+    expect(growPane(tree, "c")).toBe(grown);
+  });
+
+  test("leaves splits beside the pane, and a pane already larger, alone", () => {
+    const grown = growPane(tree, "a") as Extract<LayoutNode, { t: "split" }>;
+    expect(grown.children[1]).toBe(tree.children[1]);
+    const wide: LayoutNode = { ...tree, sizes: [9, 1] };
+    expect(shares(growPane(wide, "a"))).toEqual([0.9, 0.1]);
+    expect(growPane(tree, "gone")).toBe(tree);
   });
 });

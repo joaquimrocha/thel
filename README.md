@@ -52,7 +52,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Splits and tabs.** Divide a session into split panes, each with its own tab
   strip of terminals. Drag tabs to reorder them or move them between panes, and
   drag the line between panes to resize them, or even them all out with a
-  shortcut. Panes without focus are dimmed (a setting turns it off). Maximize a
+  shortcut. Panes without focus are dimmed (a setting turns it off), and an
+  opt-in setting grows the pane with focus to most of the room, so you can
+  keep many agents in view and read the one you are in. Maximize a
   pane to see it alone, swap a pane with the next one, or close the terminals to
   a tab's right from its menu. A shortcut reopens the last terminal you closed,
   in the folder it had got to. A new terminal opens wherever the one you were

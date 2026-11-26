@@ -33,6 +33,7 @@ const GROUP_BY_REPO_KEY = "thel.groupSessionsByRepo";
 const MARK_IDLE_KEY = "thel.markIdle";
 const SESSION_CLI_KEY = "thel.sessionCli";
 const DIM_PANES_KEY = "thel.dimInactivePanes";
+const GROW_PANE_KEY = "thel.growActivePane";
 const OPTION_META_KEY = "thel.optionAsMeta";
 const MIN_CONTRAST_KEY = "thel.minimumContrast";
 const FONT_FAMILY_KEY = "thel.fontFamily";
@@ -133,6 +134,9 @@ function readSessionsOnClose(): SessionsOnClose {
 }
 
 interface PrefsState {
+  // The split pane with focus takes most of the room; the others shrink.
+  growActivePane: boolean;
+  setGrowActivePane: (value: boolean) => void;
   // Fade the split panes that do not have focus.
   dimInactivePanes: boolean;
   setDimInactivePanes: (value: boolean) => void;
@@ -232,6 +236,11 @@ export const usePrefs = create<PrefsState>((set) => ({
   setOptionAsMeta: (optionAsMeta) => {
     persistBool(OPTION_META_KEY, optionAsMeta);
     set({ optionAsMeta });
+  },
+  growActivePane: readBool(GROW_PANE_KEY, false),
+  setGrowActivePane: (growActivePane) => {
+    persistBool(GROW_PANE_KEY, growActivePane);
+    set({ growActivePane });
   },
   dimInactivePanes: readBool(DIM_PANES_KEY, true),
   setDimInactivePanes: (dimInactivePanes) => {
@@ -398,6 +407,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [MARK_IDLE_KEY]: (v) => usePrefs.getState().setMarkIdle(Boolean(v)),
   [SESSION_CLI_KEY]: (v) => usePrefs.getState().setSessionCli(Boolean(v)),
   [DIM_PANES_KEY]: (v) => usePrefs.getState().setDimInactivePanes(Boolean(v)),
+  [GROW_PANE_KEY]: (v) => usePrefs.getState().setGrowActivePane(Boolean(v)),
   [OPTION_META_KEY]: (v) => usePrefs.getState().setOptionAsMeta(Boolean(v)),
   [MIN_CONTRAST_KEY]: (v) => usePrefs.getState().setMinimumContrast(Boolean(v)),
   [SCHEME_KEY]: (v) => usePrefs.getState().setTerminalScheme(toScheme(v)),

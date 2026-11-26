@@ -232,6 +232,8 @@ export function SettingsDialog() {
   const editorCommand = usePrefs((s) => s.editorCommand);
   const setEditorCommand = usePrefs((s) => s.setEditorCommand);
   const dimInactivePanes = usePrefs((s) => s.dimInactivePanes);
+  const growActivePane = usePrefs((s) => s.growActivePane);
+  const setGrowActivePane = usePrefs((s) => s.setGrowActivePane);
   const optionAsMeta = usePrefs((s) => s.optionAsMeta);
   const minimumContrast = usePrefs((s) => s.minimumContrast);
   const setMinimumContrast = usePrefs((s) => s.setMinimumContrast);
@@ -410,6 +412,12 @@ export function SettingsDialog() {
             label="Dim split panes without focus"
             checked={dimInactivePanes}
             onChange={setDimInactivePanes}
+          />
+          <Toggle
+            label="Grow the split pane with focus"
+            help="The pane you are in takes most of the room and the others shrink. Dragging the line between panes is off while this is on."
+            checked={growActivePane}
+            onChange={setGrowActivePane}
           />
           <Toggle
             label="Adjust text colors that are hard to read"
