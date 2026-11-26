@@ -9,6 +9,7 @@ import {
   type TerminalSchemeId,
 } from "@/lib/theme";
 import { isMac, runsDaemon } from "@/lib/platform";
+import { parseLayouts, type SessionLayout } from "@/lib/sessionLayouts";
 
 // Small persisted UI preferences (localStorage, like the theme).
 const COPY_TOASTS_KEY = "thel.copyToasts";
@@ -37,6 +38,7 @@ const FONT_FAMILY_KEY = "thel.fontFamily";
 const SCHEME_KEY = "thel.terminalScheme";
 const SCROLLBACK_KEY = "thel.scrollback";
 const EDITOR_KEY = "thel.editorCommand";
+const LAYOUTS_KEY = "thel.sessionLayouts";
 
 function toScheme(v: unknown): TerminalSchemeId {
   return typeof v === "string" && Object.prototype.hasOwnProperty.call(TERMINAL_SCHEMES, v)
@@ -137,6 +139,9 @@ interface PrefsState {
   // empty means the default app.
   editorCommand: string;
   setEditorCommand: (value: string) => void;
+  // Pane arrangements saved from sessions, offered for new ones.
+  sessionLayouts: SessionLayout[];
+  setSessionLayouts: (value: SessionLayout[]) => void;
 
   // Show an in-app toast when copying from a terminal.
   copyToasts: boolean;
@@ -230,6 +235,13 @@ export const usePrefs = create<PrefsState>((set) => ({
     const editorCommand = value.trim();
     persistStr(EDITOR_KEY, editorCommand);
     set({ editorCommand });
+  },
+  sessionLayouts: parseLayouts(
+    typeof localStorage === "undefined" ? null : localStorage.getItem(LAYOUTS_KEY),
+  ),
+  setSessionLayouts: (sessionLayouts) => {
+    persistStr(LAYOUTS_KEY, JSON.stringify(sessionLayouts));
+    set({ sessionLayouts });
   },
   setFontFamily: (value) => {
     const fontFamily = value.trim();
@@ -350,6 +362,8 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
   [SCROLLBACK_KEY]: (v) => usePrefs.getState().setScrollback(Number(v)),
   [EDITOR_KEY]: (v) => usePrefs.getState().setEditorCommand(String(v ?? "")),
+  [LAYOUTS_KEY]: (v) =>
+    usePrefs.getState().setSessionLayouts(parseLayouts(String(v ?? ""))),
 };
 
 /** Mirror preference changes made in other app windows. No-op outside Tauri. */

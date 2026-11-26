@@ -1107,6 +1107,7 @@ function SessionRow({
       ]
     : [];
   const settings = [
+    { label: "Save layout…", run: () => useUI.getState().setSaveLayoutFor(session.id) },
     { label: "Settings", shortcut: "session-settings", run: () => openSessionSettings(session.id) },
   ];
   const close = [{ label: "Close", shortcut: "close-session", run: onClose, destructive: true }];
