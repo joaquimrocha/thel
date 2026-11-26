@@ -6,6 +6,7 @@ import {
   useSessions,
   splitShares,
   dividerShare,
+  terminalEnv,
   type Session,
   type PaneGroup,
   type LayoutNode,
@@ -496,6 +497,7 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
         command: terminal.command,
         args: terminal.args,
         cwd: terminal.cwd,
+        env: terminalEnv(terminal.id),
         cols: 80,
         rows: 24,
         // The listener only needs the title out of the past output, not the

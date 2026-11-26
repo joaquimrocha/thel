@@ -176,10 +176,16 @@ function install(config: MockConfig) {
         // tab going to the background re-opens by id right after, which would
         // overwrite it.
         {
-          const o = args.opts as { id: string; cwd?: string; args?: string[] };
+          const o = args.opts as {
+            id: string;
+            cwd?: string;
+            args?: string[];
+            env?: Record<string, string>;
+          };
           const store = w.__MOCK__ as Record<string, unknown>;
           const seen = (store.spawns ??= {}) as Record<string, unknown>;
           seen[o.id] = { cwd: o.cwd, args: o.args };
+          ((store.envs ??= {}) as Record<string, unknown>)[o.id] = o.env;
         }
         const ch = args.onData as
           | { onmessage?: (msg: unknown) => void; id?: number }

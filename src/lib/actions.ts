@@ -46,6 +46,14 @@ export function copyFolderPath(dir: string): Promise<void> {
   );
 }
 
+/** Copy a session's port; a failure ends in a toast. */
+export function copySessionPort(port: number): Promise<void> {
+  return copyTextOrFail(String(port)).then(
+    () => void toast(`Copied port ${port}`),
+    (e) => void toast.error(`Could not copy the port: ${e}`),
+  );
+}
+
 /** Open the folder `dir` in the file manager; a failure ends in a toast. */
 export function openFolder(dir: string): Promise<void> {
   return openUrl(fileUrl(dir)).catch((e) => void toast.error(`Could not open the folder: ${e}`));

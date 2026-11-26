@@ -155,6 +155,10 @@ export interface Session {
   // sessions apart. Replaces the status dot while idle; the dot returns (pulsing)
   // while a command runs.
   icon?: string;
+  // First of SESSION_PORT_STEP TCP ports no other session of this window has.
+  // Its terminals get it as $THEL_PORT, so two worktrees' dev servers do not
+  // fight over one port.
+  port?: number;
   // Runtime-only (refreshed from git, not persisted).
   branch?: string;
   dirty?: boolean;
@@ -173,6 +177,27 @@ export interface SessionInit {
   cwd?: string;
   repoRoot?: string;
   repoMain?: string;
+}
+
+export const SESSION_PORT_BASE = 3100;
+export const SESSION_PORT_STEP = 10;
+
+// ponytail: unique within this window only, and never checked against what is
+// listening. Ask the daemon for a free block if another profile's sessions or
+// outside programs collide.
+function freePort(sessions: Session[]): number {
+  const taken = new Set(sessions.map((s) => s.port));
+  let port = SESSION_PORT_BASE;
+  while (taken.has(port)) port += SESSION_PORT_STEP;
+  return port;
+}
+
+/** The environment for terminal `id`, from the session that holds it. */
+export function terminalEnv(id: string): Record<string, string> | undefined {
+  const port = useSessions
+    .getState()
+    .sessions.find((s) => sessionTerminals(s).some((t) => t.id === id))?.port;
+  return port ? { THEL_PORT: String(port) } : undefined;
 }
 
 // A session with one pane that holds `terminals`.
@@ -457,7 +482,10 @@ export const useSessions = create<SessionState>((set, get) => ({
   hydrated: false,
 
   addSession: (init) => {
-    const session = newSession({ ...init, name: init?.name ?? `Session ${get().sessions.length + 1}` });
+    const session = {
+      ...newSession({ ...init, name: init?.name ?? `Session ${get().sessions.length + 1}` }),
+      port: freePort(get().sessions),
+    };
     set((s) => ({
       sessions: [...s.sessions, session],
       activeSessionId: session.id,

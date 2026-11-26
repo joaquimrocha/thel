@@ -305,3 +305,15 @@ test("a divider drag keeps both panes above zero, even in a small pair", () => {
     }
   }
 });
+
+describe("session ports", () => {
+  test("gives each session the lowest block no other session has", () => {
+    useSessions.setState({ sessions: [] });
+    const store = useSessions.getState();
+    const a = store.addSession({ name: "a" });
+    const b = store.addSession({ name: "b" });
+    expect([a.port, b.port]).toEqual([3100, 3110]);
+    store.removeSession(a.id);
+    expect(store.addSession({ name: "c" }).port).toBe(3100);
+  });
+});

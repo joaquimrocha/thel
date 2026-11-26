@@ -91,6 +91,7 @@ interface PersistedSession {
   repoRoot?: string;
   repoMain?: string;
   icon?: string;
+  port?: number;
   groups?: PersistedGroup[];
   layout?: LayoutNode;
   activeGroupId?: string;
@@ -151,6 +152,7 @@ function restoreSession(s: PersistedSession): Session {
     repoRoot: s.repoRoot,
     repoMain: s.repoMain,
     icon: s.icon,
+    port: s.port,
     groups,
     layout,
     activeGroupId: s.activeGroupId ?? groups[0].id,
@@ -165,6 +167,7 @@ function persistSession(s: Session): PersistedSession {
     repoRoot: s.repoRoot,
     repoMain: s.repoMain,
     icon: s.icon,
+    port: s.port,
     layout: s.layout,
     activeGroupId: s.activeGroupId,
     groups: s.groups.map((g) => ({

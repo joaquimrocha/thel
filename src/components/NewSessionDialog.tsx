@@ -526,7 +526,8 @@ export function NewSessionDialog() {
                           />
                           <span className="block text-xs text-muted-foreground">
                             Runs in a Setup tab of each new worktree of this
-                            repo. $THEL_REPO_DIR is the main checkout.
+                            repo. $THEL_REPO_DIR is the main checkout, and
+                            $THEL_PORT a port only this session has.
                           </span>
                         </Field>
                       </div>

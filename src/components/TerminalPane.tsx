@@ -20,6 +20,7 @@ import {
 import {
   useSessions,
   sessionTerminals,
+  terminalEnv,
   type FindFlags,
   type Terminal as TerminalTab,
 } from "@/store/sessions";
@@ -882,6 +883,7 @@ export const TerminalPane = memo(function TerminalPane({
         command: tab.command,
         args: tab.args,
         cwd: tab.cwd,
+        env: terminalEnv(tab.id),
         cols: term.cols,
         rows: term.rows,
         scrollback: term.options.scrollback,
