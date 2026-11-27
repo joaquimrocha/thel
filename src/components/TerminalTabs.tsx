@@ -352,7 +352,9 @@ export function TerminalTabs({
                 <div
                   className={cn(
                     "h-full bg-primary",
-                    t.progress === "indeterminate" && "animate-pulse",
+                    // Finite for the same repaint cost as the status dot's ping.
+                    t.progress === "indeterminate" &&
+                      "animate-pulse [animation-iteration-count:3] motion-reduce:animate-none",
                   )}
                   style={{
                     width:

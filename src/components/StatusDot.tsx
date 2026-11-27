@@ -63,6 +63,11 @@ const STYLE: Record<
   attention: { label: "Needs attention", dot: "bg-blue-500", hex: "#3b82f6" },
 };
 
+// Each animation frame repaints the whole window, and on WebKitGTK that costs
+// a full window buffer per frame, so the echo plays a few times, not forever.
+// The span remounts when the state turns busy again, which replays it.
+const PING = "animate-ping [animation-iteration-count:3] motion-reduce:animate-none";
+
 // `className` carries the size (e.g. "size-2"); defaults to the tab/row size.
 // `icon` (an SVG string, sessions only) replaces the dot in every state, and
 // turns amber and pulses when busy.
@@ -93,7 +98,7 @@ export function StatusDot({
           <SvgIcon
             svg={icon}
             color={color}
-            className="absolute inset-0 animate-ping opacity-75"
+            className={cn("absolute inset-0 opacity-75", PING)}
           />
           <SvgIcon
             svg={icon}
@@ -120,7 +125,8 @@ export function StatusDot({
       <span role="img" aria-label={style.label} className={cn("relative flex shrink-0", size)}>
         <span
           className={cn(
-            "absolute inline-flex h-full w-full animate-ping rounded-full opacity-75",
+            "absolute inline-flex h-full w-full rounded-full opacity-75",
+            PING,
             style.ping,
           )}
         />
