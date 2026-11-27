@@ -14,7 +14,7 @@ import {
   type Terminal,
 } from "@/store/sessions";
 import { shortcutLabel } from "@/store/keybindings";
-import { createSession, closeSession } from "@/lib/pty";
+import { createSession, closeSession, liveTerminals } from "@/lib/pty";
 import { clearActivity, noteBurst } from "@/lib/activity";
 import { createTerminalActivity, AGENT_QUIET_MS } from "@/lib/termActivity";
 import { notify } from "@/store/notifications";
@@ -292,6 +292,29 @@ export function TerminalArea() {
     return () => clearTimeout(t);
   }, []);
 
+  // Restored terminals the daemon no longer runs, as after a reboot, stay
+  // dormant until shown, so a large restore starts only what is on screen.
+  // Asked once, before any background listener attaches and starts one.
+  const [restoreChecked, setRestoreChecked] = useState(false);
+  useEffect(() => {
+    if (!warm || !hydrated || restoreChecked) return;
+    const { sessions, activeSessionId } = useSessions.getState();
+    const hidden = sessions.flatMap((session) =>
+      session.groups.flatMap((g) =>
+        g.terminals
+          .filter((t) => !t.exited && !(session.id === activeSessionId && paneShows(session, g, t)))
+          .map((t) => t.id),
+      ),
+    );
+    void liveTerminals(hidden)
+      .then((live) => {
+        const alive = new Set(live);
+        useSessions.getState().markDormant(hidden.filter((id) => !alive.has(id)));
+      })
+      .catch(() => {})
+      .finally(() => setRestoreChecked(true));
+  }, [warm, hydrated, restoreChecked]);
+
   const rendered = active ? [active] : [];
 
   // Refresh the append-only pane order: keep still-mounted ids in place, append
@@ -400,7 +423,7 @@ export function TerminalArea() {
           </div>
         );
       })}
-      {warm && <DaemonBackgroundListeners />}
+      {restoreChecked && <DaemonBackgroundListeners />}
 
       {!hydrated ? (
         <LoadingPulse />
@@ -425,7 +448,7 @@ function useBackgroundTerminals(): ListenedTerminal[] {
       const sessionActive = session.id === s.activeSessionId;
       for (const group of session.groups) {
         for (const t of group.terminals) {
-          if (sessionActive && paneShows(session, group, t)) continue;
+          if (t.dormant || (sessionActive && paneShows(session, group, t))) continue;
           const o = old.get(t.id);
           next.push(
             o && o.command === t.command && o.args === t.args && o.cwd === t.cwd

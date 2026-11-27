@@ -22,6 +22,9 @@ export interface MockConfig {
   // terminal_status responses, and the busy state each attach is sent.
   terminalBusy?: boolean;
   terminalDead?: boolean;
+  // live_terminals reports none, as from a daemon that started after the
+  // sessions were saved. Default: every terminal asked about is live.
+  freshDaemon?: boolean;
   // Listeners pushed to every terminal when it attaches. stop_port_process
   // drops the one it stops, pushes the rest, and records it in __MOCK__.stopped.
   ports?: { port: number; pid: number; name: string }[];
@@ -230,6 +233,8 @@ function install(config: MockConfig) {
         store.killed = killed;
         return null;
       }
+      case "live_terminals":
+        return m.freshDaemon ? [] : (args.ids as string[]) || [];
       case "terminal_status":
         return {
           busy: m.terminalBusy ?? false,

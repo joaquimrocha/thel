@@ -207,6 +207,17 @@ describe("runtime setters that change nothing", () => {
   });
 });
 
+test("a terminal woken before markDormant lands stays awake", () => {
+  useSessions.setState({ sessions: seed() });
+  const { wake, markDormant } = useSessions.getState();
+  wake("t1");
+  markDormant(["t1"]);
+  const t1 = S()
+    .flatMap((s) => s.groups.flatMap((g) => g.terminals))
+    .find((t) => t.id === "t1");
+  expect(t1?.dormant).toBe(false);
+});
+
 test("swapLeaves trades two panes' places across nested splits", () => {
   const leaf = (group: string) => ({ t: "leaf" as const, group });
   const tree = {
