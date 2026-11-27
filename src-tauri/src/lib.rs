@@ -583,7 +583,10 @@ fn open_url(url: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let mut cmd = std::process::Command::new("explorer");
     cmd.arg(&url);
-    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+    let mut child = cmd.spawn().map_err(|e| e.to_string())?;
+    // Reaped off the main thread, or every opened link leaves a zombie.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Where session notes live: thel's config dir. Debug builds get their own
