@@ -59,6 +59,7 @@ interface PersistedTerminal {
   cwd?: string;
   zoom?: number;
   muted?: boolean;
+  launcher?: string;
 }
 
 // Project a live terminal down to just its persisted fields, dropping runtime
@@ -75,6 +76,7 @@ export function toPersistedTerminal(t: Terminal): PersistedTerminal {
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,
+    launcher: t.launcher,
   };
 }
 
@@ -116,6 +118,7 @@ function restoreTerminal(t: PersistedTerminal): Terminal {
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,
+    launcher: t.launcher,
   };
 }
 

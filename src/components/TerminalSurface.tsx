@@ -15,6 +15,7 @@ import {
 } from "@/store/sessions";
 import { shortcutLabel } from "@/store/keybindings";
 import { createSession, closeSession, liveTerminals } from "@/lib/pty";
+import { launchersLoaded, useLaunchers } from "@/store/launchers";
 import { clearActivity, noteBurst } from "@/lib/activity";
 import { createTerminalActivity, AGENT_QUIET_MS } from "@/lib/termActivity";
 import { notify } from "@/store/notifications";
@@ -302,14 +303,22 @@ export function TerminalArea() {
     const hidden = sessions.flatMap((session) =>
       session.groups.flatMap((g) =>
         g.terminals
-          .filter((t) => !t.exited && !(session.id === activeSessionId && paneShows(session, g, t)))
-          .map((t) => t.id),
+          .filter((t) => !t.exited && !(session.id === activeSessionId && paneShows(session, g, t))),
       ),
     );
-    void liveTerminals(hidden)
-      .then((live) => {
+    void Promise.all([liveTerminals(hidden.map((t) => t.id)), launchersLoaded])
+      .then(([live]) => {
         const alive = new Set(live);
-        useSessions.getState().markDormant(hidden.filter((id) => !alive.has(id)));
+        const eager = new Set(
+          useLaunchers.getState().launchers.filter((l) => l.startOnRestore).map((l) => l.id),
+        );
+        useSessions
+          .getState()
+          .markDormant(
+            hidden
+              .filter((t) => !alive.has(t.id) && !(t.launcher && eager.has(t.launcher)))
+              .map((t) => t.id),
+          );
       })
       .catch(() => {})
       .finally(() => setRestoreChecked(true));

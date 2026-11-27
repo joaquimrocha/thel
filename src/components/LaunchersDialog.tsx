@@ -127,6 +127,7 @@ function LauncherEditDialog({
   const [name, setName] = useState(base?.name ?? "");
   const [command, setCommand] = useState(base?.command ?? "");
   const [shell, setShell] = useState(base?.shell ?? true);
+  const [startOnRestore, setStartOnRestore] = useState(base?.startOnRestore ?? false);
 
   // Names identify launchers in the palette and tab titles, so two launchers
   // with the same name would be indistinguishable there.
@@ -139,7 +140,7 @@ function LauncherEditDialog({
   const save = () => {
     const n = name.trim();
     if (!n || nameClash) return;
-    const patch = { name: n, command: command.trim(), shell };
+    const patch = { name: n, command: command.trim(), shell, startOnRestore };
     if (base) update(base.id, patch);
     else add(patch);
     onClose();
@@ -206,6 +207,21 @@ function LauncherEditDialog({
             </p>
           </div>
           <Switch checked={shell} onCheckedChange={setShell} />
+        </div>
+
+        <div className="mt-1 flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm">Start on restore</p>
+            <p className="text-xs text-muted-foreground">
+              After a restart, its terminals start again right away. Otherwise
+              they wait until you open their session. For dev servers.
+            </p>
+          </div>
+          <Switch
+            aria-label="Start on restore"
+            checked={startOnRestore}
+            onCheckedChange={setStartOnRestore}
+          />
         </div>
 
         <DialogFooter>

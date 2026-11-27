@@ -38,3 +38,33 @@ test("a daemon that kept running reattaches every terminal", async ({ page, cont
   await gotoApp(again);
   await expect.poll(() => spawned(again).then((ids) => ids.sort())).toEqual([first, second].sort());
 });
+
+test("a launcher set to start on restore starts its terminals at once", async ({
+  page,
+  context,
+}) => {
+  await gotoApp(page);
+  const shown = await createSession(page);
+  const waiting = await createSession(page);
+  await page.keyboard.press("Control+Shift+P");
+  await page.getByText("Launchers…").click();
+  await page.getByRole("button", { name: "Create launcher…" }).click();
+  await page.getByPlaceholder("e.g. Claude").fill("server");
+  await page.getByPlaceholder(/empty = shell/).fill("npm run dev");
+  await page.getByRole("switch", { name: "Start on restore" }).click();
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Set as default" }).click();
+  await page.keyboard.press("Escape");
+  const server = await createSession(page);
+  await page.locator("[data-session-list] [data-row-id]").first().click();
+  await page.waitForTimeout(500);
+  await page.goto("about:blank");
+
+  const again = await context.newPage();
+  await gotoApp(again, { freshDaemon: true });
+  await expect.poll(() => spawned(again).then((ids) => ids.sort())).toEqual(
+    [shown, server].sort(),
+  );
+  await again.waitForTimeout(500);
+  expect(await spawned(again)).not.toContain(waiting);
+});
