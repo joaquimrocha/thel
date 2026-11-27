@@ -203,7 +203,9 @@ function pasteChecked(term: Terminal, t: string) {
       description: "The program in this terminal may run each line as it arrives.",
       preview: pastePreview(t),
       confirmLabel: "Paste",
-      onConfirm: () => {
+      checkbox: { label: "Don't ask again" },
+      onConfirm: (dontAsk) => {
+        if (dontAsk) usePrefs.getState().setConfirmMultilinePaste(false);
         term.paste(t);
         focusTerminal();
       },
