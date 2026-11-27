@@ -82,6 +82,23 @@ async fn terminal_status(id: String) -> TermStatus {
     blocking(move || pty::status(&id)).await
 }
 
+/// The ones among `ids` the daemon is running. A restored terminal left out
+/// would start a new process on attach, so the GUI waits until it is shown.
+#[tauri::command]
+async fn live_terminals(ids: Vec<String>) -> Vec<String> {
+    #[cfg(unix)]
+    return blocking(move || {
+        let live = daemon::statuses();
+        ids.into_iter().filter(|id| live.contains_key(id)).collect()
+    })
+    .await;
+    #[cfg(not(unix))]
+    {
+        let _ = ids;
+        Vec::new()
+    }
+}
+
 /// CPU time and memory of each terminal's process tree. Sampled only while the
 /// session usage dialog is open; the /proc walk runs off the main thread, where
 /// it would compete with terminal input.
@@ -819,6 +836,7 @@ pub fn run() {
             resize_session,
             close_session,
             terminal_status,
+            live_terminals,
             session_usage,
             stop_port_process,
             watch_sessions,

@@ -61,7 +61,9 @@ export function boardCards(
             ? "No terminals"
             : state === "exited"
               ? "Exited"
-              : count(terminals.length, "terminal"),
+              : state === "dormant"
+                ? "Not started"
+                : count(terminals.length, "terminal"),
       });
     }
   }
