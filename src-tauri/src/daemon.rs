@@ -3172,13 +3172,14 @@ fn spawn_daemon() -> Result<(), String> {
     } else {
         std::process::Stdio::null()
     };
-    std::process::Command::new(exe)
+    let mut child = std::process::Command::new(exe)
         .arg(DAEMON_ARG)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(stderr)
         .spawn()
         .map_err(|e| format!("failed to spawn thel daemon: {e}"))?;
+    std::thread::spawn(move || child.wait());
     Ok(())
 }
 
