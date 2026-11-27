@@ -44,6 +44,7 @@ const TRIGGERS_KEY = "thel.outputTriggers";
 const LAYOUTS_KEY = "thel.sessionLayouts";
 const WORKTREE_SETUP_KEY = "thel.worktreeSetup";
 const DEFAULT_LAYOUT_KEY = "thel.defaultSessionLayout";
+const LAST_LAYOUT_KEY = "thel.lastSessionLayout";
 
 function toScheme(v: unknown): TerminalSchemeId {
   return typeof v === "string" && Object.prototype.hasOwnProperty.call(TERMINAL_SCHEMES, v)
@@ -172,6 +173,9 @@ interface PrefsState {
   // By name, since saving a layout again under its name gives it a new id.
   defaultSessionLayout: string;
   setDefaultSessionLayout: (name: string) => void;
+  // Name of the layout the last New Session used, picked when none is starred.
+  lastSessionLayout: string;
+  setLastSessionLayout: (name: string) => void;
   worktreeSetup: Record<string, string>;
   // An empty command forgets the repo's.
   setWorktreeSetup: (repo: string, command: string) => void;
@@ -293,6 +297,12 @@ export const usePrefs = create<PrefsState>((set) => ({
   setDefaultSessionLayout: (defaultSessionLayout) => {
     persistStr(DEFAULT_LAYOUT_KEY, defaultSessionLayout);
     set({ defaultSessionLayout });
+  },
+  lastSessionLayout:
+    (typeof localStorage === "undefined" ? null : localStorage.getItem(LAST_LAYOUT_KEY)) ?? "",
+  setLastSessionLayout: (lastSessionLayout) => {
+    persistStr(LAST_LAYOUT_KEY, lastSessionLayout);
+    set({ lastSessionLayout });
   },
   worktreeSetup: toWorktreeSetup(
     typeof localStorage === "undefined" ? null : localStorage.getItem(WORKTREE_SETUP_KEY),
@@ -426,6 +436,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [SCROLLBACK_KEY]: (v) => usePrefs.getState().setScrollback(Number(v)),
   [EDITOR_KEY]: (v) => usePrefs.getState().setEditorCommand(String(v ?? "")),
   [DEFAULT_LAYOUT_KEY]: (v) => usePrefs.setState({ defaultSessionLayout: String(v ?? "") }),
+  [LAST_LAYOUT_KEY]: (v) => usePrefs.setState({ lastSessionLayout: String(v ?? "") }),
   [WORKTREE_SETUP_KEY]: (v) =>
     usePrefs.setState({ worktreeSetup: toWorktreeSetup(String(v ?? "")) }),
   [LAYOUTS_KEY]: (v) =>

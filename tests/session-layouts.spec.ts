@@ -37,13 +37,20 @@ test("a saved layout opens a new session with the same panes and tabs", async ({
   await expect(panes(page).first().getByTestId("terminal-tab")).toHaveCount(1);
   await expect(panes(page).last().getByTestId("terminal-tab")).toHaveCount(2);
 
-  // The picker starts from one terminal again.
+  // The picker starts from the layout the last session used.
   await page.keyboard.press("Control+Shift+N");
-  await expect(page.getByRole("button", { name: "Layout: One terminal" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Layout: agent and shells" })).toBeVisible();
+  await page.getByRole("button", { name: "Layout: agent and shells" }).click();
+  await page.getByRole("menuitemcheckbox", { name: /One terminal/ }).click();
   await page.getByRole("button", { name: "Create session" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(panes(page)).toHaveCount(1);
   await expect(tabs(page)).toHaveCount(1);
+
+  // One terminal counts as a choice too, and it survives a reload.
+  await page.reload();
+  await page.keyboard.press("Control+Shift+N");
+  await expect(page.getByRole("button", { name: "Layout: One terminal" })).toBeVisible();
 });
 
 test("saved layouts persist, replace by name and delete in Settings", async ({ page }) => {
@@ -90,4 +97,13 @@ test("New Session starts with the starred layout", async ({ page }) => {
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator("[data-session-list] [data-row-id]")).toHaveCount(2);
   await expect(panes(page)).toHaveCount(2);
+
+  // The star wins over the layout the last session used.
+  await page.keyboard.press("Control+Shift+N");
+  await page.getByRole("button", { name: "Layout: pair" }).click();
+  await page.getByRole("menuitemcheckbox", { name: /One terminal/ }).click();
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await page.keyboard.press("Control+Shift+N");
+  await expect(page.getByRole("button", { name: "Layout: pair" })).toBeVisible();
 });

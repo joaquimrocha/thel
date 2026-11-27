@@ -88,13 +88,13 @@ export function NewSessionDialog() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const layouts = usePrefs((s) => s.sessionLayouts);
-  // Starts from the default each time: a layout left selected would surprise
-  // the next session.
+  // Starts from the starred layout, else the one the last session used.
   const [layoutId, setLayoutId] = useState<string | null>(null);
   useEffect(() => {
     if (!open_) return;
-    const { sessionLayouts, defaultSessionLayout } = usePrefs.getState();
-    setLayoutId(sessionLayouts.find((l) => l.name === defaultSessionLayout)?.id ?? null);
+    const { sessionLayouts, defaultSessionLayout, lastSessionLayout } = usePrefs.getState();
+    const named = (name: string) => sessionLayouts.find((l) => l.name === name);
+    setLayoutId((named(defaultSessionLayout) ?? named(lastSessionLayout))?.id ?? null);
   }, [open_]);
   const layout = layouts.find((l) => l.id === layoutId);
   // Setup commands belong to the repo, whichever of its worktrees is picked.
@@ -303,6 +303,11 @@ export function NewSessionDialog() {
       ? !!trimmedBranch && !creating && !blockReason
       : !!selected;
 
+  const done = () => {
+    usePrefs.getState().setLastSessionLayout(layout?.name ?? "");
+    setOpen(false);
+  };
+
   const confirm = async () => {
     if (notFound) {
       // The path field, not the last debounced load, so a click right after
@@ -323,7 +328,7 @@ export function NewSessionDialog() {
           repoRoot: info?.repo_root,
           name: sessionNameForDir(dir),
         });
-        setOpen(false);
+        done();
       } catch (e) {
         setError(String(e));
       } finally {
@@ -351,7 +356,7 @@ export function NewSessionDialog() {
           name: basename(created),
           setup: repoMain ? { command: setup, repo: repoMain } : undefined,
         });
-        setOpen(false);
+        done();
       } catch (e) {
         setError(String(e));
       } finally {
@@ -367,7 +372,7 @@ export function NewSessionDialog() {
       repoRoot: repoRoot ?? undefined,
       name: sessionNameForDir(selected),
     });
-    setOpen(false);
+    done();
   };
 
   const folderIsWorktree = worktrees.some((w) => w.path === cwd);
