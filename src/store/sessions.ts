@@ -14,6 +14,8 @@ export interface Terminal {
   // Runtime-only (not persisted): the title the running program set via the OSC
   // title escape (like GNOME Terminal shows). Drives the tab name unless renamed.
   procTitle?: string;
+  // Id of the launcher that made it, for its start-on-restore setting.
+  launcher?: string;
   // Resolved spawn parameters; set once when the terminal is created.
   command: string;
   args: string[];

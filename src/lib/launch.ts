@@ -133,6 +133,7 @@ async function makeTerminal(
     id: crypto.randomUUID(),
     title: launcher.name,
     defaultTitle: launcher.name,
+    launcher: launcher.id,
     command,
     args,
     cwd: session.startIn ?? session.cwd,
