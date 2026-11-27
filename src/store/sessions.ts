@@ -429,7 +429,7 @@ export interface SessionState {
   setBusy: (terminalId: string, value: boolean) => void;
   setPorts: (terminalId: string, ports: ListenPort[]) => void;
   setIdle: (terminalId: string, value: boolean) => void;
-  // A dormant terminal shows as idle; waking one lets it start.
+  // Waking a dormant terminal lets it start.
   markDormant: (terminalIds: string[]) => void;
   wake: (terminalId: string) => void;
   markInteracted: (terminalId: string) => void;
@@ -965,7 +965,7 @@ export const useSessions = create<SessionState>((set, get) => ({
   markDormant: (terminalIds) =>
     set((s) => {
       const sessions = terminalIds.reduce(
-        (acc, id) => patchTerminal(acc, id, { dormant: true, idle: true }),
+        (acc, id) => patchTerminal(acc, id, { dormant: true }),
         s.sessions,
       );
       return sessions === s.sessions ? s : { sessions };

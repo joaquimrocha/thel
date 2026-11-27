@@ -19,9 +19,12 @@ test("a fresh daemon starts only the terminals on screen", async ({ page, contex
   // Past the background listeners' start.
   await again.waitForTimeout(1000);
   expect(await spawned(again)).toEqual([second]);
+  const rows = again.locator("[data-session-list] [data-row-id]");
+  await expect(rows.first().getByRole("img", { name: "Not started" })).toBeVisible();
 
-  await again.locator("[data-session-list] [data-row-id]").first().click();
+  await rows.first().click();
   await expect.poll(() => spawned(again)).toEqual([second, first]);
+  await expect(again.getByRole("img", { name: "Not started" })).toHaveCount(0);
 });
 
 test("a daemon that kept running reattaches every terminal", async ({ page, context }) => {
