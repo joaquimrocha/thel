@@ -890,6 +890,7 @@ export const TerminalPane = memo(function TerminalPane({
 
     const clipboard = createClipboardSink();
     const scanTriggers = createTriggerScanner(() => usePrefs.getState().outputTriggers);
+    useSessions.getState().wake(tab.id);
     createSession(
       {
         id: tab.id,
