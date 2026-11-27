@@ -78,3 +78,15 @@ test("a paste event from the page is checked too", async ({ page }) => {
   await prompt(page).getByRole("button", { name: "Paste" }).click();
   await expect.poll(() => written(page)).toContain("one\rtwo\r");
 });
+
+test("don't ask again turns the prompt off", async ({ page }) => {
+  await openTerminal(page, "one\ntwo\n");
+  await page.keyboard.press("Control+Shift+V");
+  await prompt(page).getByRole("checkbox", { name: "Don't ask again" }).click();
+  await prompt(page).getByRole("button", { name: "Paste" }).click();
+  await expect.poll(() => written(page)).toContain("one\rtwo\r");
+
+  await page.keyboard.press("Control+Shift+V");
+  await expect.poll(() => written(page)).toContain("one\rtwo\rone\rtwo\r");
+  await expect(prompt(page)).toBeHidden();
+});
