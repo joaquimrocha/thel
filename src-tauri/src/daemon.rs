@@ -964,6 +964,7 @@ pub fn run() {
         libc::setsid();
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
+    raise_fd_limit();
 
     let dir = runtime_dir();
     if std::fs::create_dir_all(&dir).is_err() {
@@ -3090,6 +3091,74 @@ fn is_thel_daemon(_pid: i32) -> bool {
     true // best-effort elsewhere; restart is only offered after a live probe
 }
 
+/// The open file limit the daemon started with, which its terminals get back
+/// (see `restore_fd_limit`). Unset when the daemon kept that limit.
+static STARTING_FD_LIMIT: OnceLock<libc::rlimit> = OnceLock::new();
+
+/// Each terminal holds a few fds, so the usual soft limit of 1024 runs out at
+/// about 340 terminals. The hard limit is the ceiling the system allows.
+fn raise_fd_limit() {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit only writes into `lim`.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return;
+    }
+    let raised = libc::rlimit {
+        rlim_cur: fd_ceiling(lim.rlim_max),
+        rlim_max: lim.rlim_max,
+    };
+    if raised.rlim_cur <= lim.rlim_cur {
+        return;
+    }
+    // SAFETY: setrlimit only reads `raised`.
+    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+        let _ = STARTING_FD_LIMIT.set(lim);
+    } else {
+        eprintln!(
+            "[thel-daemon] cannot raise the open file limit: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+/// macOS refuses a soft limit above OPEN_MAX (10240, from <sys/syslimits.h>)
+/// even when the hard limit is unlimited.
+#[cfg(target_os = "macos")]
+fn fd_ceiling(hard: libc::rlim_t) -> libc::rlim_t {
+    hard.min(10240)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn fd_ceiling(hard: libc::rlim_t) -> libc::rlim_t {
+    hard
+}
+
+/// Gives the terminal process `pid` the open file limit the daemon started
+/// with. A soft limit in the hundreds of thousands breaks programs that use
+/// select() past fd 1024 and slows ones that close every fd up to it.
+///
+/// It runs just after the spawn, so the shell may exec with the raised limit,
+/// but every program it starts after this gets the usual one. macOS has no
+/// prlimit, and its ceiling there is only 10240.
+#[cfg(target_os = "linux")]
+pub(crate) fn restore_fd_limit(pid: u32) {
+    if let Some(lim) = STARTING_FD_LIMIT.get() {
+        // SAFETY: prlimit only reads `lim`; a pid that already exited fails
+        // with ESRCH, which leaves nothing to fix.
+        unsafe {
+            libc::prlimit(
+                pid as libc::pid_t,
+                libc::RLIMIT_NOFILE,
+                lim,
+                std::ptr::null_mut(),
+            );
+        }
+    }
+}
+
 fn spawn_daemon() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let _ = std::fs::create_dir_all(runtime_dir());
@@ -3117,6 +3186,36 @@ fn spawn_daemon() -> Result<(), String> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_terminal_gets_the_starting_fd_limit_back() {
+        let mut lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: getrlimit only writes into `lim`.
+        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) }, 0);
+        let start = libc::rlimit {
+            rlim_cur: lim.rlim_cur.min(512),
+            rlim_max: lim.rlim_max,
+        };
+        let _ = STARTING_FD_LIMIT.set(start);
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        restore_fd_limit(child.id());
+        let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        let soft = limits
+            .lines()
+            .find(|l| l.starts_with("Max open files"))
+            .and_then(|l| l.split_whitespace().nth(3))
+            .unwrap();
+        assert_eq!(soft, STARTING_FD_LIMIT.get().unwrap().rlim_cur.to_string());
+    }
 
     #[test]
     fn strips_query_replies_keeps_content() {

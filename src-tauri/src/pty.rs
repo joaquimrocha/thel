@@ -114,6 +114,10 @@ pub(crate) fn spawn_pty(
         .slave
         .spawn_command(cmd)
         .map_err(|e| format!("failed to spawn '{command}': {e}"))?;
+    #[cfg(target_os = "linux")]
+    if let Some(pid) = child.process_id() {
+        crate::daemon::restore_fd_limit(pid);
+    }
     // Drop the slave so the master sees EOF when the child exits.
     drop(pair.slave);
     Ok((pair.master, child))
