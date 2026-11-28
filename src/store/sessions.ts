@@ -43,6 +43,7 @@ export interface Terminal {
   interacted?: boolean;
   // Runtime-only: restored, but the daemon runs no process for it, and none
   // starts until a pane shows it. Saves a shell per terminal on a restore.
+  // False once a pane started it.
   dormant?: boolean;
   // Per-terminal zoom as a px offset from the system font size; persisted so a
   // terminal reopens at its set zoom. Undefined falls back to the default zoom.
@@ -431,7 +432,7 @@ export interface SessionState {
   setBusy: (terminalId: string, value: boolean) => void;
   setPorts: (terminalId: string, ports: ListenPort[]) => void;
   setIdle: (terminalId: string, value: boolean) => void;
-  // Waking a dormant terminal lets it start.
+  // Waking a terminal lets it start, and keeps a later markDormant off it.
   markDormant: (terminalIds: string[]) => void;
   wake: (terminalId: string) => void;
   markInteracted: (terminalId: string) => void;
@@ -966,14 +967,14 @@ export const useSessions = create<SessionState>((set, get) => ({
     set((s) => patched(s, terminalId, { idle: value })),
   markDormant: (terminalIds) =>
     set((s) => {
-      const sessions = terminalIds.reduce(
-        (acc, id) => patchTerminal(acc, id, { dormant: true }),
-        s.sessions,
+      const ids = new Set(terminalIds);
+      const sessions = updateTerminals(s.sessions, (t) =>
+        ids.has(t.id) && t.dormant === undefined ? { ...t, dormant: true } : t,
       );
       return sessions === s.sessions ? s : { sessions };
     }),
   wake: (terminalId) =>
-    set((s) => patched(s, terminalId, { dormant: undefined })),
+    set((s) => patched(s, terminalId, { dormant: false })),
 
   markInteracted: (terminalId) =>
     set((s) => patched(s, terminalId, { interacted: true })),
