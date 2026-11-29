@@ -5,6 +5,9 @@ export interface MockConfig {
   writes?: string[];
   // Text on the mock clipboard.
   clipboard?: string;
+  // navigator.platform this page reports, e.g. "MacIntel" for the macOS UI
+  // (native window + menu bar). Default: THEL_TEST_PLATFORM, else Linux.
+  platform?: string;
   // Start as thel's first run, which shows the initial screen.
   firstRun?: boolean;
   // Window label this page reports (default "main" = the default profile).
@@ -368,6 +371,12 @@ function install(config: MockConfig) {
           localStorage.setItem("__note__" + args.sessionId, String(args.text));
         else localStorage.removeItem("__note__" + args.sessionId);
         return null;
+      // The profile list pushed to the native macOS menu bar, one entry per push.
+      case "update_app_menu": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        store.appMenu = [...((store.appMenu as unknown[]) ?? []), args];
+        return null;
+      }
       case "check_daemon":
         return m.daemonHealth ?? "none";
       case "restart_daemon":
@@ -443,6 +452,9 @@ function install(config: MockConfig) {
       // the app isn't drawing its own title bar.
       if (cmd === "plugin:window|set_title")
         (w.__MOCK__ as Record<string, unknown>).windowTitle = a.value ?? a.title;
+      // Record whether the OS window decorations are on (the native window).
+      if (cmd === "plugin:window|set_decorations")
+        (w.__MOCK__ as Record<string, unknown>).decorations = a.value;
       // Record a programmatic window close (the skew dialog's way out).
       if (cmd === "plugin:window|close")
         (w.__MOCK__ as Record<string, unknown>).closed = true;
@@ -551,7 +563,7 @@ export async function installTauriMock(page: Page, config: MockConfig = {}) {
   // "MacIntel") while every spec presses Control, so shortcut-driven assertions
   // time out. Registered before the mock so it runs before any app module reads
   // navigator.platform. Set THEL_TEST_PLATFORM to exercise the mac bindings.
-  const platform = process.env.THEL_TEST_PLATFORM || "Linux x86_64";
+  const platform = config.platform || process.env.THEL_TEST_PLATFORM || "Linux x86_64";
   await page.addInitScript((p) => {
     Object.defineProperty(navigator, "platform", {
       configurable: true,
