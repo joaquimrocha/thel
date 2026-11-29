@@ -31,6 +31,9 @@ export async function createSession(page: Page): Promise<string> {
   // dialog itself is gone, and takes clicks and hovers meant for what is under it.
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.locator(".bg-black\\/50")).toHaveCount(0);
+  // The new terminal takes focus a beat later, and that would close a menu
+  // or popover a test opened before it.
+  await expect(pane.locator(".xterm-helper-textarea")).toBeFocused();
   return (await pane.getAttribute("data-terminal-pane")) ?? "";
 }
 
