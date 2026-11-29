@@ -730,8 +730,28 @@ fn macos_all_pids() -> Vec<u32> {
 #[cfg(target_os = "macos")]
 fn macos_proc_usage(pid: u32) -> Option<(u32, u64, u64)> {
     let info = macos_task_info(pid)?;
-    let cpu_ns = info.ptinfo.pti_total_user + info.ptinfo.pti_total_system;
-    Some((info.pbsd.pbi_ppid, cpu_ns, info.ptinfo.pti_resident_size))
+    let ticks = info.ptinfo.pti_total_user + info.ptinfo.pti_total_system;
+    Some((info.pbsd.pbi_ppid, mach_ticks_to_ns(ticks), info.ptinfo.pti_resident_size))
+}
+
+/// pti_total_user/system are in Mach absolute-time units, not nanoseconds. They
+/// coincide on Intel (timebase 1/1), but Apple Silicon ticks at 24 MHz (timebase
+/// 125/3), so unscaled values under-report CPU ~41x there.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // libc points at the mach2 crate; not worth a dependency
+fn mach_ticks_to_ns(ticks: u64) -> u64 {
+    static TIMEBASE: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
+    let (numer, denom) = *TIMEBASE.get_or_init(|| {
+        let mut tb = libc::mach_timebase_info { numer: 0, denom: 0 };
+        // SAFETY: tb is a live mach_timebase_info for the call to fill in.
+        let ok = unsafe { libc::mach_timebase_info(&mut tb) } == 0;
+        if ok && tb.numer != 0 && tb.denom != 0 {
+            (tb.numer, tb.denom)
+        } else {
+            (1, 1)
+        }
+    });
+    (ticks as u128 * numer as u128 / denom as u128) as u64
 }
 
 /// One PROC_PIDTASKALLINFO call for `pid`. None if the process is gone or task
@@ -755,8 +775,9 @@ fn macos_task_info(pid: u32) -> Option<libc::proc_taskallinfo> {
 }
 
 /// macOS equivalent of the Linux /proc walk: one libproc pass builds the pid ->
-/// (ppid, cpu, rss) map, then each root's whole tree is summed. CPU comes back in
-/// nanoseconds and RSS in bytes, so no clock-tick / page-size scaling is needed.
+/// (ppid, cpu, rss) map, then each root's whole tree is summed. CPU arrives as
+/// nanoseconds (see `mach_ticks_to_ns`) and RSS in bytes, so no page-size
+/// scaling is needed.
 #[cfg(target_os = "macos")]
 fn sample_trees(roots: &[(String, u32)]) -> Vec<(String, Usage, HashSet<u32>)> {
     // pid -> (ppid, cpu nanoseconds, rss bytes)
@@ -1157,6 +1178,36 @@ mod tests {
             vec![port(8080, 2), port(3000, 1), port(3000, 1), port(5000, 3), port(9, 99)],
         );
         assert_eq!(got, vec![vec![port(3000, 1), port(8080, 2)], vec![port(5000, 3)]]);
+    }
+
+    /// Regression: task CPU times are Mach ticks, which on Apple Silicon are
+    /// ~41x larger than nanoseconds; unscaled, half a second of real CPU read as
+    /// ~12ms. Burn CPU here and check the reported total is in the right range.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn libproc_cpu_time_is_in_seconds_not_mach_ticks() {
+        fn self_cpu() -> f64 {
+            // SAFETY: rusage is plain C data, valid when all zero.
+            let mut ru: libc::rusage = unsafe { std::mem::zeroed() };
+            // SAFETY: ru is a live rusage for the call to fill in.
+            unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut ru) };
+            let tv = |t: libc::timeval| t.tv_sec as f64 + t.tv_usec as f64 / 1e6;
+            tv(ru.ru_utime) + tv(ru.ru_stime)
+        }
+        let start = self_cpu();
+        let mut x = 0u64;
+        while self_cpu() - start < 0.5 {
+            for i in 0..100_000u64 {
+                x = std::hint::black_box(x.wrapping_mul(31).wrapping_add(i));
+            }
+        }
+        let want = self_cpu();
+        let me = std::process::id();
+        let got = super::process_tree_usage(&[("me".to_string(), me)])["me"].cpu_seconds;
+        assert!(
+            got >= want * 0.8,
+            "libproc reports {got:.3}s of CPU, getrusage {want:.3}s"
+        );
     }
 
     #[test]
