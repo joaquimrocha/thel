@@ -46,6 +46,10 @@ gtk = "0.18"
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 notify-rust = "4"
 
+# The mock runtime, for tests that need an app and windows (src/menu.rs).
+[dev-dependencies]
+tauri = { version = "2", features = ["test"] }
+
 [profile.release]
 codegen-units = 1
 lto = true

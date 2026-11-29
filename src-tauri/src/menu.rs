@@ -104,7 +104,7 @@ pub fn build_and_set(
 /// Translate a menu selection into a `menu-action` event for the focused window's
 /// frontend. Unknown ids (the predefined items handle themselves) are ignored.
 #[cfg(target_os = "macos")]
-pub fn handle_event(app: &tauri::AppHandle, id: &str) {
+pub fn handle_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, id: &str) {
     use tauri::{Emitter, Manager};
 
     let action = if let Some(pid) = id.strip_prefix("profile:") {
@@ -128,7 +128,45 @@ pub fn handle_event(app: &tauri::AppHandle, id: &str) {
         .into_values()
         .find(|w| w.is_focused().unwrap_or(false))
         .or_else(|| app.get_webview_window("main"));
+    // emit_to, not w.emit: Emitter::emit broadcasts to every window whatever
+    // handle it's called on, so each profile window would act on the selection.
     if let Some(w) = target {
-        let _ = w.emit("menu-action", &action);
+        let _ = app.emit_to(w.label(), "menu-action", &action);
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::sync::{Arc, Mutex};
+    use tauri::Listener;
+
+    /// Regression: the selection went out with Emitter::emit, which reaches every
+    /// window, so each profile window acted on one menu click. Only the target
+    /// (here main: the mock runtime reports no window focused) may get it.
+    #[test]
+    fn a_menu_selection_reaches_only_the_target_window() {
+        let app = tauri::test::mock_app();
+        let got: Arc<Mutex<Vec<String>>> = Arc::default();
+        for label in ["main", "profile-work"] {
+            let w = tauri::WebviewWindowBuilder::new(&app, label, Default::default())
+                .build()
+                .unwrap();
+            let got = got.clone();
+            w.listen("menu-action", move |e| {
+                got.lock().unwrap().push(format!("{label} {}", e.payload()));
+            });
+        }
+
+        super::handle_event(app.handle(), "settings");
+        super::handle_event(app.handle(), "profile:work");
+        super::handle_event(app.handle(), "quit"); // predefined: not ours to forward
+
+        assert_eq!(
+            *got.lock().unwrap(),
+            [
+                r#"main {"action":"settings","id":null}"#,
+                r#"main {"action":"switch-profile","id":"work"}"#,
+            ]
+        );
     }
 }
