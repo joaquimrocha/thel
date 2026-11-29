@@ -55,12 +55,19 @@ export function initNativeMenu(): () => void {
     if (s.profiles !== prev.profiles || s.currentId !== prev.currentId) pushMenu();
   });
 
+  // The menu bar is app-wide but each profile window has its own current
+  // profile, so re-push on focus to keep the check mark on the focused one.
+  const unlistenFocus = getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+    if (focused) pushMenu();
+  });
+
   const unlisten = getCurrentWindow().listen<MenuAction>("menu-action", (e) =>
     dispatch(e.payload),
   );
 
   return () => {
     unsubProfiles();
+    void unlistenFocus.then((f) => f());
     void unlisten.then((f) => f());
   };
 }
