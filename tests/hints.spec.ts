@@ -22,6 +22,9 @@ async function terminalWith(page: Page, text: string) {
       ),
     )
     .toContain("docs");
+  // Hint mode ends when a repaint finds the view moved, so let the repaint
+  // for this output happen before a test starts hint mode.
+  await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
 }
 
 const mock = (page: Page) => page.evaluate(() => (window as never as MockWindow).__MOCK__);
