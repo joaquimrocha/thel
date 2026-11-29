@@ -296,7 +296,7 @@ fn spawn_detached(command: String, args: Vec<String>, cwd: Option<String>) -> Re
                 // to exec the target has no living parent here and reparents to
                 // init. thel is left with only the short-lived intermediate.
                 match libc::fork() {
-                    -1 => return Err(std::io::Error::last_os_error()),
+                    -1 => Err(std::io::Error::last_os_error()),
                     0 => Ok(()),             // grandchild: fall through to exec
                     _ => libc::_exit(0),     // intermediate: exit, target reparents
                 }
