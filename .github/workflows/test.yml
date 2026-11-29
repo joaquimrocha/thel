@@ -7,7 +7,7 @@ on:
 
 jobs:
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@c915c33a16f01166c17c4e35fe1d4085a2d71adb # v4
 
@@ -40,7 +40,7 @@ jobs:
   e2e-app:
     # The real app over WebDriver (tests-e2e/). Linux only: tauri-driver has no
     # macOS support.
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@c915c33a16f01166c17c4e35fe1d4085a2d71adb # v4
@@ -103,12 +103,12 @@ jobs:
   rust:
     # Run the Rust tests on both platforms: much of the daemon (libproc process
     # scanning, session reaping, peer creds, session usage) and the native menu
-    # are macOS-specific and only compile/exercise there. macos-14 is Apple
+    # are macOS-specific and only compile/exercise there. macos-15 is Apple
     # silicon.
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-14]
+        os: [ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@c915c33a16f01166c17c4e35fe1d4085a2d71adb # v4
