@@ -4501,8 +4501,9 @@ mod tests {
         });
         let routes = Arc::new(Mutex::new(HashMap::from([("a".to_string(), ch)])));
         let (mut w, r) = UnixStream::pair().unwrap();
-        // Wide, so scheduling noise can't move a write across it.
-        let window = Duration::from_millis(300);
+        // Wide, so a sleep that overruns, as on macOS CI, can't move a write
+        // across it.
+        let window = Duration::from_secs(1);
         let reader = std::thread::spawn(move || client_read_loop(r, routes, window));
         let mut send = |s: &str| w.write_all(&frame_bytes(OUTPUT, &id_payload("a", s.as_bytes()))).unwrap();
         let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
@@ -4514,7 +4515,8 @@ mod tests {
         send("3");
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(got.lock().len(), 1, "mid-burst output went out before the window closed");
-        std::thread::sleep(Duration::from_millis(700));
+        // Past the window, and a window after its flush, so "4" is output after a pause.
+        std::thread::sleep(window * 5 / 2);
         assert_eq!(*got.lock(), [data("1"), data("23")]);
         send("4");
         std::thread::sleep(Duration::from_millis(50));
