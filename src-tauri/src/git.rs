@@ -246,21 +246,27 @@ fn detect_default_branch(cwd: &str, branches: &[String]) -> Option<String> {
     git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| b != "HEAD")
 }
 
-/// Create a new worktree at `path` on a new `branch` started from `base`.
-/// Returns the worktree path on success.
+/// Create a worktree at `path` on a new `branch` started from `base`, or with
+/// no `base`, on the existing `branch`. A branch that only a remote has gets a
+/// local branch that tracks it (git's own guess, which needs exactly one remote
+/// to have it). Returns the worktree path on success.
 #[tauri::command]
 pub async fn create_worktree(
     repo_root: String,
     path: String,
     branch: String,
-    base: String,
+    base: Option<String>,
 ) -> Result<String, String> {
     crate::blocking(move || {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&repo_root)
-            // `--` so a path or base beginning with `-` can't be read as an option.
-            .args(["worktree", "add", "-b", &branch, "--", &path, &base])
+        let mut cmd = Command::new("git");
+        cmd.arg("-C").arg(&repo_root).args(["worktree", "add"]);
+        // `--` so a path, branch or base beginning with `-` can't be read as
+        // an option.
+        match &base {
+            Some(base) => cmd.args(["-b", &branch, "--", &path, base]),
+            None => cmd.args(["--", &path, &branch]),
+        };
+        let out = cmd
             .output()
             .map_err(|e| e.to_string())?;
         // `git worktree add` runs the new worktree's post-checkout hook, which exits
@@ -517,7 +523,7 @@ mod tests {
             root.clone(),
             path.clone(),
             "feat".into(),
-            "main".into(),
+            Some("main".into()),
         ));
         assert_eq!(ok.unwrap(), path);
 
@@ -527,9 +533,36 @@ mod tests {
             root,
             wt2.to_string_lossy().to_string(),
             "feat".into(),
-            "main".into(),
+            Some("main".into()),
         ));
         assert!(err.is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&wt);
+    }
+
+    #[test]
+    fn create_worktree_checks_out_an_existing_branch() {
+        if !git_available() {
+            return;
+        }
+        let dir = setup_repo();
+        run(&dir, &["branch", "existing"]);
+        let wt = dir.with_extension("ex");
+        let _ = std::fs::remove_dir_all(&wt);
+        let path = wt.to_string_lossy().to_string();
+
+        let ok = block_on(create_worktree(
+            dir.to_string_lossy().to_string(),
+            path.clone(),
+            "existing".into(),
+            None,
+        ));
+        assert_eq!(ok.unwrap(), path);
+        assert_eq!(
+            git(&path, &["rev-parse", "--abbrev-ref", "HEAD"]).as_deref(),
+            Some("existing")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&wt);
@@ -583,7 +616,7 @@ mod tests {
         let wt = dir.with_extension("rm1");
         let _ = std::fs::remove_dir_all(&wt);
         let p = wt.to_string_lossy().to_string();
-        block_on(create_worktree(root.clone(), p.clone(), "f1".into(), "main".into())).unwrap();
+        block_on(create_worktree(root.clone(), p.clone(), "f1".into(), Some("main".into()))).unwrap();
         assert!(block_on(remove_worktree(root.clone(), p.clone(), false)).is_ok());
         assert!(!wt.exists());
 
@@ -591,7 +624,7 @@ mod tests {
         let wt2 = dir.with_extension("rm2");
         let _ = std::fs::remove_dir_all(&wt2);
         let p2 = wt2.to_string_lossy().to_string();
-        block_on(create_worktree(root.clone(), p2.clone(), "f2".into(), "main".into())).unwrap();
+        block_on(create_worktree(root.clone(), p2.clone(), "f2".into(), Some("main".into()))).unwrap();
         std::fs::write(wt2.join("untracked.txt"), "x").unwrap();
         assert!(block_on(remove_worktree(root.clone(), p2.clone(), false)).is_err());
         assert!(block_on(remove_worktree(root, p2, true)).is_ok());
@@ -624,7 +657,7 @@ mod tests {
             dir.to_string_lossy().to_string(),
             path.clone(),
             "hooked".into(),
-            "main".into(),
+            Some("main".into()),
         ));
         assert_eq!(res.unwrap(), path);
         assert!(Path::new(&path).join(".git").exists());

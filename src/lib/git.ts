@@ -43,12 +43,15 @@ export const branches = (cwd: string) =>
 export const fetchRemote = (cwd: string) =>
   invoke<void>("fetch_remote", { cwd });
 
+/** Create a worktree at `path` on a new `branch` started from `base`, or with
+ * no `base`, on the existing `branch` (a remote-only one gets a local branch
+ * that tracks it). Resolves to the worktree's path. */
 export const createWorktree = (
   repoRoot: string,
   path: string,
   branch: string,
-  base: string,
-) => invoke<string>("create_worktree", { repoRoot, path, branch, base });
+  base?: string,
+) => invoke<string>("create_worktree", { repoRoot, path, branch, base: base ?? null });
 
 export const removeWorktree = (repoRoot: string, path: string, force: boolean) =>
   invoke<void>("remove_worktree", { repoRoot, path, force });
