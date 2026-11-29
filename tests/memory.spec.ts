@@ -188,7 +188,13 @@ test("launcher churn: launching an app via a launcher stays clean", async ({
   await page.getByPlaceholder("e.g. Claude").fill("AppSim");
   await page.getByPlaceholder(/empty = shell/).fill("appsim --serve");
   await page.getByRole("button", { name: "Create", exact: true }).click();
-  await page.keyboard.press("Escape");
+  // Just after the editor (a dialog stacked on the list) closes, Radix doesn't
+  // yet count the list as the top layer and ignores an Escape, leaving the list
+  // up where the palette can't open over it. Retry until it closes.
+  await expect(async () => {
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0, { timeout: 200 });
+  }).toPass();
   await expect(tabs(page)).toHaveCount(1);
 
   const cycle = async () => {
