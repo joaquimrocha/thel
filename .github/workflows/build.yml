@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -35,7 +35,7 @@ jobs:
       # Only x86_64 reports size: the aarch64 leg exists to catch build
       # breakage, and two legs editing one comment would race each other.
       - id: measure
-        if: matrix.runner == 'ubuntu-latest'
+        if: matrix.runner == 'ubuntu-24.04'
         env:
           TARBALL: ${{ steps.build.outputs.tarball }}
         run: |
@@ -63,7 +63,7 @@ jobs:
       # is read-only whatever `permissions` says, so the API call would 403.
       # Skip rather than fail a build that is otherwise fine.
       - if: >-
-          matrix.runner == 'ubuntu-latest' &&
+          matrix.runner == 'ubuntu-24.04' &&
           github.event_name == 'pull_request' &&
           github.event.pull_request.head.repo.full_name == github.repository
         env:

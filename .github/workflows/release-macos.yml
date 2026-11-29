@@ -18,8 +18,8 @@ permissions:
 
 jobs:
   build:
-    # macos-14 is Apple silicon, so this produces the aarch64 .dmg the cask uses.
-    runs-on: macos-14
+    # macos-15 is Apple silicon, so this produces the aarch64 .dmg the cask uses.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@c915c33a16f01166c17c4e35fe1d4085a2d71adb # v4
 
