@@ -1,6 +1,13 @@
 import { test, gotoApp, expect, createSession } from "./app";
 import type { Page } from "@playwright/test";
 
+// The link modifier is Ctrl, but Chromium on a Mac host turns Ctrl+click into
+// a right-click (as macOS does), so the click never reaches the link. There the
+// page runs as macOS and uses Cmd, the modifier thel binds on a Mac.
+const HOST_MAC = process.platform === "darwin";
+const PLATFORM = HOST_MAC ? { platform: "MacIntel" } : {};
+const MOD = HOST_MAC ? "Meta" : "Control";
+
 /** Push output into the visible terminal. */
 function emit(page: Page, data: string) {
   return page.evaluate((d) => {
@@ -37,16 +44,16 @@ const openedUrl = (page: Page) =>
 // nothing with it unless a link handler is set, and drops non-http schemes
 // unless told otherwise, so a file listing's links were dead on arrival.
 test("an OSC 8 hyperlink opens its target", async ({ page }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   await createSession(page);
   // Home + clear, so the link starts at the first cell.
   await emit(page, `\x1b[H\x1b[2J${osc8("file:///home/u/notes.txt", "notes.txt")}`);
 
   await hoverFirstCell(page);
-  await page.keyboard.down("Control");
+  await page.keyboard.down(MOD);
   await page.mouse.down();
   await page.mouse.up();
-  await page.keyboard.up("Control");
+  await page.keyboard.up(MOD);
 
   await expect.poll(() => openedUrl(page)).toBe("file:///home/u/notes.txt");
 });
@@ -54,7 +61,7 @@ test("an OSC 8 hyperlink opens its target", async ({ page }) => {
 // systemd's --help output points at its man pages with OSC 8 man: links, which
 // the desktop opener handles as readily as http.
 test("a man: hyperlink opens too", async ({ page }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   await createSession(page);
   await emit(
     page,
@@ -62,10 +69,10 @@ test("a man: hyperlink opens too", async ({ page }) => {
   );
 
   await hoverFirstCell(page);
-  await page.keyboard.down("Control");
+  await page.keyboard.down(MOD);
   await page.mouse.down();
   await page.mouse.up();
-  await page.keyboard.up("Control");
+  await page.keyboard.up(MOD);
 
   await expect.poll(() => openedUrl(page)).toBe("man:systemd-analyze(1)");
 });
@@ -73,7 +80,7 @@ test("a man: hyperlink opens too", async ({ page }) => {
 // A link that won't open used to do nothing at all, which reads as thel being
 // broken rather than the scheme being unhandled.
 test("a link that won't open says so", async ({ page }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   await createSession(page);
   await page.evaluate(() => {
     (window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__.openUrlFails = true;
@@ -81,10 +88,10 @@ test("a link that won't open says so", async ({ page }) => {
   await emit(page, `\x1b[H\x1b[2J${osc8("weird:thing", "a link")}`);
 
   await hoverFirstCell(page);
-  await page.keyboard.down("Control");
+  await page.keyboard.down(MOD);
   await page.mouse.down();
   await page.mouse.up();
-  await page.keyboard.up("Control");
+  await page.keyboard.up(MOD);
 
   await expect(page.getByText("Couldn't open that link")).toBeVisible();
 });
@@ -92,7 +99,7 @@ test("a link that won't open says so", async ({ page }) => {
 // xterm fires a link on any mouseup over it, so reading output with the pointer
 // resting on a URL, or right-clicking one to reach the menu, launched a browser.
 test("a bare click does not open a link", async ({ page }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   await createSession(page);
   await emit(page, "\x1b[H\x1b[2Jhttps://example.com/plain ");
 
@@ -103,17 +110,17 @@ test("a bare click does not open a link", async ({ page }) => {
   expect(await openedUrl(page)).toBeUndefined();
 
   // The modifier is what opens it.
-  await page.keyboard.down("Control");
+  await page.keyboard.down(MOD);
   await page.mouse.down();
   await page.mouse.up();
-  await page.keyboard.up("Control");
+  await page.keyboard.up(MOD);
   await expect.poll(() => openedUrl(page)).toBe("https://example.com/plain");
 });
 
 // A terminal has no status bar, and the underline alone reads as "click me"
 // when a plain click no longer opens anything.
 test("hovering a link shows where it goes", async ({ page }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   await createSession(page);
   await emit(page, `\x1b[H\x1b[2J${osc8("https://example.com/target", "a link")}`);
 
@@ -178,7 +185,7 @@ test("a link's target shows next to the link, not over the prompt", async ({ pag
 // Opening the menu is itself what made the link "leave", so the item that reads
 // the live hover never rendered.
 test("the menu offers to copy the link under the pointer", async ({ page }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   await createSession(page);
   await emit(page, `\x1b[H\x1b[2J${osc8("https://example.com/copy-me", "a link")}`);
 
@@ -201,7 +208,7 @@ test("the menu offers to copy the link under the pointer", async ({ page }) => {
 
 // Away from a link there is nothing to copy, so the item stays out of the way.
 test("the copy-link item is absent off a link", async ({ page }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   await createSession(page);
   await emit(page, "\x1b[H\x1b[2Jplain output, no url here");
 
@@ -213,7 +220,7 @@ test("the copy-link item is absent off a link", async ({ page }) => {
 });
 
 test("right-clicking a link opens the menu, not the link", async ({ page }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   await createSession(page);
   await emit(page, `\x1b[H\x1b[2J${osc8("https://example.com/osc", "the link")}`);
 

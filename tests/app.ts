@@ -20,7 +20,8 @@ export function appMenuButton(page: Page) {
  * waits for its terminal. Returns that terminal's id.
  */
 export async function createSession(page: Page): Promise<string> {
-  await page.keyboard.press("Control+Shift+N");
+  const mac = await page.evaluate(() => /Mac/.test(navigator.platform));
+  await page.keyboard.press(mac ? "Meta+KeyN" : "Control+Shift+N");
   const create = page.getByRole("button", { name: "Create session" });
   await expect(create).toBeEnabled();
   await create.click();
