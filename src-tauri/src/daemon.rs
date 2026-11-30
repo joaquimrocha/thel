@@ -1264,12 +1264,23 @@ fn serve_client(stream: UnixStream, daemon: &Arc<Daemon>) {
         "[thel-daemon] pid {} is sandboxed: it may notify, read state, and ask through `thel session`",
         peer.pid.unwrap_or(0)
     );
-    if daemon.sandboxed_clients.fetch_add(1, Ordering::SeqCst) < MAX_SANDBOXED_CLIENTS {
+    let open = daemon.sandboxed_clients.fetch_add(1, Ordering::SeqCst);
+    let _slot = Slot(&daemon.sandboxed_clients);
+    if open < MAX_SANDBOXED_CLIENTS {
         serve_peer(stream, daemon, &peer);
     } else {
         eprintln!("[thel-daemon] refused a sandboxed connection: {MAX_SANDBOXED_CLIENTS} already open");
     }
-    daemon.sandboxed_clients.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// One of the sandboxed connection slots, given back when dropped, so also
+/// when a request panics.
+struct Slot<'a>(&'a AtomicUsize);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Handshake, then read commands until the client disconnects.
