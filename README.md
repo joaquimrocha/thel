@@ -204,13 +204,15 @@ See [docs/notifications.md](docs/notifications.md) for the full details.
 ## Driving thel from a terminal
 
 A program in a thel terminal, such as a coding agent, can open sessions and
-terminals, list them, type into them, close them and edit their notes with
-`thel session`:
+terminals, list them, type into them, read them, wait on them, close them and
+edit their notes with `thel session`. That is enough for one agent to drive
+another, whichever agents they are:
 
 ```sh
-id=$(thel session new -n tests -- npm test --watch)
-thel session send-keys -t "$id" q
-thel session note -a "- [ ] fix the flaky login test"
+id=$(thel session new -n reviewer -- codex)
+thel session send-keys -t "$id" "review the diff on this branch" Enter
+thel session wait -t "$id" --idle 10
+thel session read -t "$id" -n 80
 ```
 
 It is off until you turn it on in Settings > Sessions, and works only from
