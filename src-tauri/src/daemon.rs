@@ -286,8 +286,8 @@ impl Peer {
         n > 0 && p.revents & (libc::POLLRDHUP | libc::POLLHUP) != 0
     }
 
-    /// Only a sandboxed peer waits for an answer, and nothing reads as
-    /// sandboxed outside Linux.
+    /// Outside Linux a `thel session wait` runs to its timeout, and nothing
+    /// reads as sandboxed, so no peer waits for an answer.
     #[cfg(not(target_os = "linux"))]
     fn hung_up(&self) -> bool {
         false
@@ -804,6 +804,31 @@ struct TabShared {
     // Set with the exit code once the tab has ended, so a client that attaches
     // after that gets the exit rather than waiting for one.
     ended: Option<Option<i32>>,
+    // When the program last printed, for `thel session wait`.
+    last_output: Instant,
+}
+
+/// The text on `parser`'s screen without trailing blanks, or its last `lines`
+/// lines, reaching back at most one screen into the scrollback.
+fn screen_text(parser: &mut vt100::Parser, lines: Option<usize>) -> String {
+    let (rows, cols) = parser.screen().size();
+    let was = parser.screen().scrollback();
+    let mut out: Vec<String> = Vec::new();
+    // vt100 0.15 panics on a scrollback offset past the screen height. Blank
+    // rows below the cursor don't count, so with `lines` take a whole screen
+    // back and cut after trimming.
+    let back = lines.map_or(0, |n| n.min(rows as usize));
+    if back > 0 {
+        parser.set_scrollback(back);
+        let got = parser.screen().scrollback();
+        out.extend(parser.screen().rows(0, cols).take(got));
+        parser.set_scrollback(0);
+    }
+    out.extend(parser.screen().rows(0, cols));
+    parser.set_scrollback(was);
+    let end = out.iter().rposition(|l| !l.trim_end().is_empty()).map_or(0, |i| i + 1);
+    let start = lines.map_or(0, |n| end.saturating_sub(n));
+    out[start..end].iter().map(|l| format!("{}\n", l.trim_end())).collect()
 }
 
 /// What to send a (re)attaching client: the raw scrollback, which is the normal
@@ -1105,6 +1130,36 @@ fn ports_monitor(daemon: Arc<Daemon>) {
                 })
             });
         }
+    }
+}
+
+/// Blocks until the tab behind `shared` has printed nothing for `idle`, or
+/// has ended, and says which: `idle`, or `exited` and its code. Fails after
+/// `timeout`, or once `hung_up` says the caller left.
+fn wait_quiet(
+    shared: &Mutex<TabShared>,
+    idle: Duration,
+    timeout: Duration,
+    hung_up: impl Fn() -> bool,
+) -> Result<String, String> {
+    let deadline = Instant::now().checked_add(timeout).ok_or("the timeout is too long")?;
+    loop {
+        {
+            let sh = shared.lock();
+            match sh.ended {
+                Some(Some(code)) => return Ok(format!("exited {code}\n")),
+                Some(None) => return Ok("exited\n".into()),
+                None if sh.last_output.elapsed() >= idle => return Ok("idle\n".into()),
+                None => {}
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("the terminal was still busy after {}s", timeout.as_secs()));
+        }
+        if hung_up() {
+            return Err("the caller left".into());
+        }
+        std::thread::sleep(EXIT_POLL);
     }
 }
 
@@ -1548,6 +1603,7 @@ impl Daemon {
             ports: Vec::new(),
             idle: false,
             ended: None,
+            last_output: Instant::now(),
         }));
         let child = Arc::new(Mutex::new(child));
 
@@ -1670,6 +1726,8 @@ impl Daemon {
         // in kill_session_and_reap doesn't hold the global lock across it.
         let removed = self.tabs.lock().remove(id);
         if let Some(t) = removed {
+            // finish_tab won't find it, so a `thel session wait` learns here.
+            t.shared.lock().ended.get_or_insert(None);
             kill_session_and_reap(&t.child);
             // A GUI closes a terminal no window was shown when it closed the
             // terminal's session, so none waits for it.
@@ -1756,7 +1814,10 @@ impl Daemon {
         // types needs the user's yes, which runs it outside the sandbox. A
         // close always asks, whoever the caller.
         let trusted = peer.program.is_some() && self.trusted.lock().get(&caller) == peer.program.as_ref();
-        let asks = req.closes() || (peer.sandboxed && req != (Request::List { all: false }) && !trusted);
+        // Its own terminal shows a sandboxed program nothing it couldn't see
+        // already. One it started runs outside the sandbox, so that one asks.
+        let own = matches!(&req, Request::Read { terminal, .. } | Request::Wait { terminal, .. } if *terminal == caller);
+        let asks = req.closes() || (peer.sandboxed && req != (Request::List { all: false }) && !trusted && !own);
         req.check()?;
         let req = if asks {
             // Before the lookups, so a request that can't be asked fails the
@@ -1768,7 +1829,7 @@ impl Daemon {
         } else {
             req
         };
-        self.carry_out(&caller, req, peer.sandboxed, asks)
+        self.carry_out(&caller, req, peer, asks)
     }
 
     /// Notes that `caller` started `terminal`, for its list, if it's sandboxed.
@@ -1812,7 +1873,8 @@ impl Daemon {
 
     /// Carries out `req` for tab `caller`, with its session `pinned` to an id
     /// by pin_session.
-    fn carry_out(self: &Arc<Self>, caller: &str, req: Request, sandboxed: bool, pinned: bool) -> Result<Reply, String> {
+    fn carry_out(self: &Arc<Self>, caller: &str, req: Request, peer: &Peer, pinned: bool) -> Result<Reply, String> {
+        let sandboxed = peer.sandboxed;
         match req {
             Request::New { name, cwd, command } => {
                 let name = name.unwrap_or_else(|| crate::session::name_for_dir(&cwd));
@@ -1848,6 +1910,17 @@ impl Daemon {
             Request::SendKeys { terminal, data } => {
                 self.input(&terminal, &data)?;
                 Ok(Reply::default())
+            }
+            Request::Read { terminal, lines } => {
+                let shared = self.shared_of(&terminal)?;
+                let text = screen_text(&mut shared.lock().parser, lines);
+                Ok(Reply { output: Some(text), ..Reply::default() })
+            }
+            Request::Wait { terminal, idle, timeout } => {
+                let shared = self.shared_of(&terminal)?;
+                let output =
+                    wait_quiet(&shared, Duration::from_secs(idle), Duration::from_secs(timeout), || peer.hung_up())?;
+                Ok(Reply { output: Some(output), ..Reply::default() })
             }
             Request::Note { session, edit } => {
                 let (id, _) = self.session_id(caller, session.as_deref(), pinned)?;
@@ -1891,6 +1964,10 @@ impl Daemon {
         }
     }
 
+    fn shared_of(&self, id: &str) -> Result<Arc<Mutex<TabShared>>, String> {
+        self.tabs.lock().get(id).map(|t| t.shared.clone()).ok_or_else(|| NO_TERMINAL.into())
+    }
+
     /// The id and name of the session `key` names, or of the one showing
     /// `caller`. A `pinned` key is an id only: the session the user allowed
     /// a request for, which mustn't turn into another one named like it.
@@ -1923,9 +2000,11 @@ impl Daemon {
                 let (id, label) = self.pinned(caller, session.as_deref())?;
                 (Request::CloseSession { session: Some(id) }, Some(label))
             }
-            // Asked about only while it is there to close.
-            Request::Close { terminal } if !self.tabs.lock().contains_key(&terminal) => {
-                return Err("no terminal by that id".into())
+            // Asked about only while it is there to close or read.
+            Request::Close { terminal } | Request::Read { terminal, .. } | Request::Wait { terminal, .. }
+                if !self.tabs.lock().contains_key(&terminal) =>
+            {
+                return Err(NO_TERMINAL.into())
             }
             other => (other, None),
         })
@@ -1954,7 +2033,10 @@ impl Daemon {
             ));
         }
         let target = match req {
-            Request::SendKeys { terminal, .. } | Request::Close { terminal } => Some(terminal.clone()),
+            Request::SendKeys { terminal, .. }
+            | Request::Read { terminal, .. }
+            | Request::Wait { terminal, .. }
+            | Request::Close { terminal } => Some(terminal.clone()),
             _ => None,
         };
         let (caller_session, target_session, own_session) = {
@@ -2391,6 +2473,7 @@ fn tab_reader(
                     // the alt screen (the VTE snapshot covers that on reattach).
                     let was_alt = sh.parser.screen().alternate_screen();
                     sh.parser.process(&buf[..n]);
+                    sh.last_output = Instant::now();
                     if !was_alt && !sh.parser.screen().alternate_screen() {
                         sh.scrollback.push(&buf[..n]);
                     }
@@ -2664,6 +2747,7 @@ pub fn stop_listener(id: &str, pid: u32) -> Result<(), String> {
 }
 
 /// Why a session can't close: sessions and their notes are the windows'.
+const NO_TERMINAL: &str = "no terminal by that id";
 const NO_WINDOW_TO_CLOSE: &str = "no thel window is open to close it";
 
 /// What `thel session` answers while the user has it turned off.
@@ -3289,6 +3373,7 @@ mod tests {
             ports: Vec::new(),
             idle: false,
             ended: None,
+            last_output: Instant::now(),
         }
     }
 
@@ -3855,6 +3940,78 @@ mod tests {
         d.kill(&dev);
         d.kill("caller");
         assert!(d.started.lock().is_empty());
+    }
+
+    #[test]
+    fn screen_text_reads_the_screen_and_reaches_back_one_screen() {
+        let mut p = vt100::Parser::new(3, 20, 100);
+        p.process(b"l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\r\nl8  \r\n");
+        assert_eq!(screen_text(&mut p, None), "l7\nl8\n");
+        assert_eq!(screen_text(&mut p, Some(1)), "l8\n");
+        assert_eq!(screen_text(&mut p, Some(4)), "l5\nl6\nl7\nl8\n");
+        // One screen back at most, and the view is left where it was.
+        assert_eq!(screen_text(&mut p, Some(99)), "l4\nl5\nl6\nl7\nl8\n");
+        assert_eq!(p.screen().scrollback(), 0);
+    }
+
+    /// A program in a thel terminal can wait on another until it goes quiet
+    /// or ends, then read what it printed. A sandboxed one asks first, except
+    /// about its own terminal and those it started.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_waits_on_another_terminal_and_reads_it() {
+        let d = session_daemon();
+        let pid = caller_tab(&d);
+        let inside = peer(&d, Some(pid), false);
+        let sh = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        let req = Request::New { name: None, cwd: "/".into(), command: sh("echo hello; sleep 30") };
+        let id = d.session(&inside, req).terminal.expect("a terminal id");
+        let read = Request::Read { terminal: id.clone(), lines: None };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while d.session(&inside, read.clone()).output.as_deref() != Some("hello\n") {
+            assert!(std::time::Instant::now() < deadline, "it never printed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let wait = Request::Wait { terminal: id.clone(), idle: 1, timeout: 5 };
+        assert_eq!(d.session(&inside, wait).output.as_deref(), Some("idle\n"));
+        let busy = d.session(&inside, Request::Wait { terminal: id.clone(), idle: 30, timeout: 1 });
+        assert_eq!(busy.error.as_deref(), Some("the terminal was still busy after 1s"));
+
+        let sandboxed = peer(&d, None, true);
+        let waiter = ask_bg(&d, &sandboxed, read);
+        let a = first_approval(&d);
+        assert_eq!(a.summary, format!("read the screen of terminal {id}"));
+        assert_eq!(a.target.as_deref(), Some(id.as_str()));
+        d.answer(a.req, true, false);
+        assert_eq!(waiter.join().unwrap().output.as_deref(), Some("hello\n"));
+        let own = Request::Read { terminal: "caller".into(), lines: None };
+        assert!(d.session(&sandboxed, own).error.is_none());
+        assert!(d.approvals.lock().is_empty(), "its own terminal needs no yes");
+
+        // One it started runs outside its sandbox, so reading it asks.
+        let new = Request::New { name: None, cwd: "/".into(), command: sh("echo out; sleep 30") };
+        let waiter = ask_bg(&d, &sandboxed, new);
+        d.answer(first_approval(&d).req, true, false);
+        let started = waiter.join().unwrap().terminal.expect("a terminal id");
+        let waiter = ask_bg(&d, &sandboxed, Request::Wait { terminal: started.clone(), idle: 1, timeout: 5 });
+        assert_eq!(first_approval(&d).summary, format!("watch terminal {started} until it goes quiet"));
+        d.answer(first_approval(&d).req, false, false);
+        assert_eq!(waiter.join().unwrap().error.as_deref(), Some("denied in thel"));
+        d.kill(&started);
+
+        // A terminal closed during a wait ends it.
+        let waiter = {
+            let (d, inside, id) = (d.clone(), inside.clone(), id.clone());
+            std::thread::spawn(move || d.session(&inside, Request::Wait { terminal: id, idle: 30, timeout: 5 }))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        d.kill(&id);
+        assert_eq!(waiter.join().unwrap().output.as_deref(), Some("exited\n"));
+        let req = Request::New { name: None, cwd: "/".into(), command: sh("sleep 1; exit 3") };
+        let id = d.session(&inside, req).terminal.expect("a terminal id");
+        let ended = d.session(&inside, Request::Wait { terminal: id, idle: 30, timeout: 5 });
+        assert_eq!(ended.output.as_deref(), Some("exited 3\n"), "{ended:?}");
+        d.kill("caller");
     }
 
     /// The first question waiting for an answer, once one comes in.
