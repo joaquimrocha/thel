@@ -94,6 +94,49 @@ test("the window reports its profile, sessions, tabs and splits for the page", a
     .toEqual({ profile: "default", tabs: 1, leaf: "leaf", state: "live" });
 });
 
+test("the window reports its terminal launchers and runs the one the page names", async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "__store__thel-launchers.json",
+      JSON.stringify({
+        launchers: [
+          { id: "l1", name: "Shell", command: "" },
+          { id: "l2", name: "List", command: "ls -la" },
+          { id: "app", name: "Editor", command: "gedit", shell: false },
+        ],
+        defaultLauncherId: "l1",
+      }),
+    ),
+  );
+  await gotoApp(page);
+  await createSession(page);
+  type Full = { launchers: { id: string; name: string }[]; defaultLauncher: string | null; sessions: { id: string; groups: { id: string; tabs: { id: string }[] }[] }[] };
+  const full = async () => (await report(page)) as unknown as Full | null;
+  await expect.poll(async () => (await full())?.sessions.length).toBe(1);
+  const r = (await full())!;
+  expect(r.launchers).toEqual([{ id: "l1", name: "Shell" }, { id: "l2", name: "List" }]);
+  expect(r.defaultLauncher).toBe("l1");
+  const s = r.sessions[0];
+  const emit = (payload: unknown) =>
+    page.evaluate(
+      (p) => (window as never as { __TAURI_INTERNALS__: { __emitEvent(e: string, p: unknown): number } }).__TAURI_INTERNALS__.__emitEvent("phone-action", p),
+      payload,
+    );
+  const tabs = async () => (await full())!.sessions[0].groups[0].tabs.map((t) => t.id);
+  await emit({ action: "new-tab", session: s.id, group: s.groups[0].id, launcher: "l2" });
+  await expect.poll(async () => (await tabs()).length).toBe(2);
+  const added = (await tabs())[1];
+  await expect
+    .poll(() => page.evaluate((id) => ((window as unknown as { __MOCK__: { spawns?: Record<string, { args?: string[] }> } }).__MOCK__.spawns?.[id]?.args ?? []).join(" "), added))
+    .toContain("ls -la");
+  // An app launcher or an unknown one starts nothing.
+  await emit({ action: "new-tab", session: s.id, group: s.groups[0].id, launcher: "app" });
+  await emit({ action: "split", session: s.id, group: s.groups[0].id, dir: "row", launcher: "nope" });
+  await page.waitForTimeout(700);
+  expect(await tabs()).toHaveLength(2);
+  expect((await full())!.sessions[0].groups).toHaveLength(1);
+});
+
 test("the window makes the page's changes, in a session it isn't showing", async ({ page }) => {
   await gotoApp(page);
   await createSession(page);
