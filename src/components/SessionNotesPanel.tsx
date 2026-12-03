@@ -171,6 +171,7 @@ export function SessionNotesPanel() {
       <DialogPanel
         ref={panel}
         className="w-[560px]"
+        widthKey="thel.notesPanelWidth"
         onInteractOutside={(e) => e.preventDefault()}
         // Esc is handled by the panel itself (see the listener above), so the
         // dismissable layer never acts on it.
