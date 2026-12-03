@@ -381,7 +381,9 @@ export interface SessionState {
     sessionId: string,
     panes: Pick<Session, "groups" | "layout" | "activeGroupId">,
   ) => void;
-  addTerminal: (sessionId: string, term: Terminal, groupId?: string) => void;
+  // Adds `term` to a pane of the session (its active one by default) and
+  // shows the session, unless `stay` keeps the window on the one it shows.
+  addTerminal: (sessionId: string, term: Terminal, groupId?: string, stay?: boolean) => void;
   // Shows a terminal something else started (`thel session`) without taking
   // the user away from what they look at: into an existing session's active
   // pane, or as a new session. Returns the session that holds it, undefined
@@ -391,12 +393,13 @@ export interface SessionState {
     place: { sessionId: string } | { name: string; cwd: string },
   ) => string | undefined;
   // Open `term` in a new pane split off `targetGroupId` (or the active pane) in
-  // the given direction.
+  // the given direction, and show the session, unless `stay`.
   splitGroup: (
     sessionId: string,
     term: Terminal,
     dir: SplitDir,
     targetGroupId?: string,
+    stay?: boolean,
   ) => void;
   renameTerminal: (terminalId: string, title: string) => void;
   setProcTitle: (terminalId: string, title: string) => void;
@@ -625,9 +628,9 @@ export const useSessions = create<SessionState>((set, get) => ({
       sessions: s.sessions.map((x) => (x.id === sessionId ? { ...x, ...panes } : x)),
     })),
 
-  addTerminal: (sessionId, term, groupId) =>
+  addTerminal: (sessionId, term, groupId, stay) =>
     set((s) => ({
-      activeSessionId: sessionId,
+      activeSessionId: stay ? s.activeSessionId : sessionId,
       sessions: s.sessions.map((ss) => {
         if (ss.id !== sessionId) return ss;
         const gid = groupId ?? ss.activeGroupId;
@@ -680,9 +683,9 @@ export const useSessions = create<SessionState>((set, get) => ({
     return session.id;
   },
 
-  splitGroup: (sessionId, term, dir, targetGroupId) =>
+  splitGroup: (sessionId, term, dir, targetGroupId, stay) =>
     set((s) => ({
-      activeSessionId: sessionId,
+      activeSessionId: stay ? s.activeSessionId : sessionId,
       sessions: s.sessions.map((ss) => {
         if (ss.id !== sessionId) return ss;
         const target = targetGroupId ?? ss.activeGroupId;
