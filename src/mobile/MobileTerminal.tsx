@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { TERMINAL_SCHEMES, DEFAULT_SCHEME, type TerminalSchemeId } from "@/lib/schemes";
-import { arrow, bufferText, reconnectBudget, withCtrl } from "./keys";
+import { arrow, bufferText, homeEnd, PAGE_DOWN, PAGE_UP, reconnectBudget, withCtrl } from "./keys";
 import { attachUrl } from "./api";
 import { CommandsSheet } from "./Commands";
 import type { Look, PageTab } from "./sessions";
@@ -75,6 +75,7 @@ export function MobileTerminal({
   const selectBox = useRef<HTMLPreElement>(null);
   const [commands, setCommands] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [fn, setFn] = useState(false);
   const [fontSize, setFontSize] = useState(storedFontSize);
   const refitRef = useRef<() => void>(() => {});
 
@@ -339,24 +340,46 @@ export function MobileTerminal({
         </div>
       ) : (
         <div className="grid grid-cols-6 gap-1 border-t border-border p-1 font-mono text-sm">
-          <KeyButton {...key("\x1b")}>Esc</KeyButton>
-          <KeyButton {...key("\t")}>Tab</KeyButton>
+          {fn ? (
+            <>
+              <KeyButton {...key(() => homeEnd("home", appCursor()))}>Home</KeyButton>
+              <KeyButton {...key(() => homeEnd("end", appCursor()))}>End</KeyButton>
+              <KeyButton {...key(PAGE_UP)}>PgUp</KeyButton>
+              <KeyButton {...key(PAGE_DOWN)}>PgDn</KeyButton>
+              <KeyButton {...key("|")}>|</KeyButton>
+              <KeyButton {...key("~")}>~</KeyButton>
+            </>
+          ) : (
+            <>
+              <KeyButton {...key("\x1b")}>Esc</KeyButton>
+              <KeyButton {...key("\t")}>Tab</KeyButton>
+              <KeyButton
+                aria-pressed={ctrl}
+                className={ctrl ? "bg-primary text-primary-foreground" : ""}
+                onPointerDown={(e) => e.preventDefault()}
+                onClick={() => toggleCtrl(!ctrl)}
+              >
+                Ctrl
+              </KeyButton>
+              <KeyButton {...key("\x03")}>^C</KeyButton>
+              <KeyButton onClick={startSelecting}>Select</KeyButton>
+              <KeyButton onClick={() => setCommands(true)}>Cmds</KeyButton>
+            </>
+          )}
           <KeyButton
-            aria-pressed={ctrl}
-            className={ctrl ? "bg-primary text-primary-foreground" : ""}
+            aria-pressed={fn}
+            aria-label="More keys"
+            className={fn ? "bg-primary text-primary-foreground" : ""}
             onPointerDown={(e) => e.preventDefault()}
-            onClick={() => toggleCtrl(!ctrl)}
+            onClick={() => setFn(!fn)}
           >
-            Ctrl
+            Fn
           </KeyButton>
-          <KeyButton {...key("\x03")}>^C</KeyButton>
-          <KeyButton onClick={startSelecting}>Select</KeyButton>
-          <KeyButton onClick={() => setCommands(true)}>Cmds</KeyButton>
           <KeyButton aria-label="Left" {...key(() => arrow("left", appCursor()))}>←</KeyButton>
           <KeyButton aria-label="Down" {...key(() => arrow("down", appCursor()))}>↓</KeyButton>
           <KeyButton aria-label="Up" {...key(() => arrow("up", appCursor()))}>↑</KeyButton>
           <KeyButton aria-label="Right" {...key(() => arrow("right", appCursor()))}>→</KeyButton>
-          <KeyButton className="col-span-2" {...key("\r")}>Enter</KeyButton>
+          <KeyButton {...key("\r")}>Enter</KeyButton>
         </div>
       )}
       <Dialog open={switching} onOpenChange={setSwitching}>

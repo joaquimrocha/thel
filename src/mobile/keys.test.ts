@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrow, bufferText, reconnectBudget, withCtrl } from "./keys";
+import { arrow, bufferText, homeEnd, reconnectBudget, withCtrl } from "./keys";
 
 describe("withCtrl", () => {
   it("maps letters and the @[\\]^_ range to control codes", () => {
@@ -38,5 +38,12 @@ describe("bufferText", () => {
     const rows: [string, boolean][] = [["$ echo https://exa", false], ["mple.com/x", true], ["", false], ["done", false], ["", false]];
     const buf = { length: rows.length, getLine: (y: number) => ({ isWrapped: rows[y][1], translateToString: () => rows[y][0] }) };
     expect(bufferText(buf)).toBe("$ echo https://example.com/x\n\ndone");
+  });
+});
+
+describe("homeEnd", () => {
+  it("follows the cursor key mode", () => {
+    expect(homeEnd("home", false)).toBe("\x1b[H");
+    expect(homeEnd("end", true)).toBe("\x1bOF");
   });
 });
