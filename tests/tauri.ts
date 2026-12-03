@@ -448,7 +448,7 @@ function install(config: MockConfig) {
         const store = w.__MOCK__ as Record<string, unknown>;
         const st = store.phoneStatus as { link_request: { name: string } | null; devices: unknown[] };
         if (!st.link_request) throw "No device is asking to link.";
-        st.devices = [...st.devices, { id: `d${st.devices.length + 1}`, name: st.link_request.name, linked: 1764700000 }];
+        st.devices = [...st.devices, { id: `d${st.devices.length + 1}`, name: st.link_request.name, linked: 1764700000, connected: false }];
         store.phoneDevices = st.devices;
         st.link_request = null;
         return null;

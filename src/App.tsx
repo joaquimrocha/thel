@@ -14,6 +14,7 @@ import { SettingsDialog } from "@/components/SettingsDialog";
 import { InitialScreen, showInitialScreenOnFirstRun } from "@/components/InitialScreen";
 import { LaunchersDialog } from "@/components/LaunchersDialog";
 import { NotificationsDialog } from "@/components/NotificationsDialog";
+import { RemoteDialogs } from "@/components/RemoteDevices";
 import { SessionsDialog } from "@/components/SessionsDialog";
 import { DaemonSkewDialog } from "@/components/DaemonSkewDialog";
 import { QuitSessionsDialog } from "@/components/QuitSessionsDialog";
@@ -317,6 +318,7 @@ export default function App() {
       <InitialScreen />
       <LaunchersDialog />
       <NotificationsDialog />
+      <RemoteDialogs />
       <SessionsDialog />
       <DaemonSkewDialog />
       <QuitSessionsDialog />
