@@ -24,6 +24,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Logo } from "@/components/Logo";
 import { SvgIcon } from "@/components/SvgIcon";
+import { DevicesButton } from "@/components/RemoteDevices";
 
 // Custom titlebar (the OS one is disabled via decorations:false). The bar is a
 // drag region; the window controls and the profile menu sit on top and stay
@@ -50,6 +51,7 @@ export function Titlebar() {
       style={color ? { borderBottomColor: color } : undefined}
     >
       <ProfileMenu />
+      <DevicesButton />
       {/* Centered on the window regardless of the side widths. pointer-events-none
           lets a drag started here fall through to the bar. */}
       {name && (
