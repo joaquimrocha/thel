@@ -1195,6 +1195,7 @@ export const TerminalPane = memo(function TerminalPane({
   // When this pane becomes visible it's on screen, so drop its attention dot.
   // Hidden panes keep `visibility` (not `display`), so they keep their layout
   // dimensions and stay fitted in the background.
+  const wasHidden = useRef(false);
   useEffect(() => {
     if (visible) {
       activityRef.current?.cancelIdle();
@@ -1202,7 +1203,14 @@ export const TerminalPane = memo(function TerminalPane({
       agentSawWork.current = false;
       waitingNotified.current = false;
       setAttention(tab.id, false);
+      // All terminals share one WebGL glyph atlas. Its pages can merge or
+      // move while this pane is hidden, and this pane's GPU copy is checked
+      // by a per-page version that can match a different page, which leaves
+      // most glyphs blank until a resize. Clearing makes every page upload
+      // again.
+      if (wasHidden.current) termRef.current?.clearTextureAtlas();
     }
+    wasHidden.current = !visible;
   }, [visible]);
 
   // Take keyboard focus when this pane becomes the focused one, and clear its
