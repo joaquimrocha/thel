@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown } from "lucide-react";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { TERMINAL_SCHEMES, DEFAULT_SCHEME, type TerminalSchemeId } from "@/lib/schemes";
 import { arrow, bufferText, reconnectBudget, withCtrl } from "./keys";
 import { attachUrl } from "./api";
 import { CommandsSheet } from "./Commands";
-import type { Look } from "./sessions";
+import type { Look, PageTab } from "./sessions";
 
 function schemeOf(look?: Look | null) {
   const id = look?.scheme as TerminalSchemeId | undefined;
@@ -45,6 +46,7 @@ export function MobileTerminal({
   id,
   name,
   session,
+  tabs = [],
   onBack,
   pane = false,
   look,
@@ -53,6 +55,8 @@ export function MobileTerminal({
   /** The tab's and its session's names, for the header, when known. */
   name?: string;
   session?: string;
+  /** The session's running tabs, to switch to from the header. */
+  tabs?: PageTab[];
   onBack: () => void;
   pane?: boolean;
   look?: Look | null;
@@ -67,6 +71,7 @@ export function MobileTerminal({
   const [selecting, setSelecting] = useState<{ text: string; at: number } | null>(null);
   const selectBox = useRef<HTMLPreElement>(null);
   const [commands, setCommands] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const [fontSize, setFontSize] = useState(storedFontSize);
   const refitRef = useRef<() => void>(() => {});
 
@@ -271,10 +276,19 @@ export function MobileTerminal({
         <button aria-label="Back to the list" className="rounded p-2 active:bg-muted" onClick={onBack}>
           <ArrowLeft className="h-5 w-5" />
         </button>
-        <span className="min-w-0 flex-1 truncate text-sm">
-          {name || "Terminal"}
-          {session && <span className="text-muted-foreground"> · {session}</span>}
-        </span>
+        <button
+          aria-label="Switch tab"
+          disabled={tabs.length < 2}
+          className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-1 text-left text-sm active:bg-muted disabled:active:bg-transparent"
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={() => setSwitching(true)}
+        >
+          <span className="min-w-0 truncate">
+            {name || "Terminal"}
+            {session && <span className="text-muted-foreground"> · {session}</span>}
+          </span>
+          {tabs.length > 1 && <ChevronDown className="size-4 shrink-0 text-muted-foreground" />}
+        </button>
         <button
           aria-label="Smaller text"
           disabled={fontSize <= MIN_FONT_SIZE}
@@ -341,6 +355,34 @@ export function MobileTerminal({
           <KeyButton className="col-span-2" {...key("\r")}>Enter</KeyButton>
         </div>
       )}
+      <Dialog open={switching} onOpenChange={setSwitching}>
+        <DialogContent
+          className="max-w-sm gap-3 rounded-lg"
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            term.current?.focus();
+          }}
+        >
+          <DialogTitle>{session ?? "Tabs"}</DialogTitle>
+          <div className="-mx-2 flex flex-col">
+            {tabs.map((t) => (
+              <button
+                key={t.id}
+                aria-current={t.id === id}
+                className="flex items-center gap-3 rounded px-2 py-3 text-left text-base active:bg-muted"
+                onClick={() => {
+                  setSwitching(false);
+                  if (t.id !== id) location.replace(`#/t/${encodeURIComponent(t.id)}`);
+                }}
+              >
+                <Check className={t.id === id ? "size-4 shrink-0" : "size-4 shrink-0 opacity-0"} />
+                <span className="min-w-0 flex-1 truncate">{t.name || "Terminal"}</span>
+                {t.busy && <span className="size-2 shrink-0 rounded-full bg-amber-400" aria-label="busy" />}
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
       <CommandsSheet
         open={commands}
         onOpenChange={setCommands}
