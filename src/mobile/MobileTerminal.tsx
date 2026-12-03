@@ -22,6 +22,9 @@ const PANE_FONT_SIZE = 14;
 const MIN_FONT_SIZE = 8;
 const MAX_FONT_SIZE = 24;
 const FONT_SIZE_KEY = "thel.fontSize";
+// A connection that takes longer than this shows as down. Shorter ones, as
+// on every page load, would only flash the notice.
+const DOWN_AFTER_MS = 1000;
 
 /** The phone terminal's font size this browser keeps, within bounds. */
 function storedFontSize(): number {
@@ -76,6 +79,7 @@ export function MobileTerminal({
   const [commands, setCommands] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [fn, setFn] = useState(false);
+  const [down, setDown] = useState(false);
   const [fontSize, setFontSize] = useState(storedFontSize);
   const refitRef = useRef<() => void>(() => {});
 
@@ -103,13 +107,20 @@ export function MobileTerminal({
     let ws: WebSocket | null = null;
     let done = false;
     const allow = reconnectBudget();
+    let downTimer: ReturnType<typeof setTimeout> | undefined;
 
     const connect = () => {
       t.reset();
       const sock = new WebSocket(attachUrl(id, t.cols, t.rows));
       sock.binaryType = "arraybuffer";
+      clearTimeout(downTimer);
+      downTimer = setTimeout(() => setDown(true), DOWN_AFTER_MS);
       // The terminal may have been refit while the socket was connecting.
-      sock.onopen = () => sock.send(JSON.stringify({ cols: t.cols, rows: t.rows }));
+      sock.onopen = () => {
+        clearTimeout(downTimer);
+        setDown(false);
+        sock.send(JSON.stringify({ cols: t.cols, rows: t.rows }));
+      };
       let end: End | null = null;
       sock.onmessage = (e) => {
         if (typeof e.data === "string") end = JSON.parse(e.data) as End;
@@ -118,6 +129,8 @@ export function MobileTerminal({
       sock.onclose = () => {
         if (done || ws !== sock) return;
         ws = null;
+        clearTimeout(downTimer);
+        setDown(false);
         if (end && !("lost" in end)) {
           done = true;
           setEnded(endMessage(end));
@@ -188,6 +201,7 @@ export function MobileTerminal({
     connect();
     return () => {
       done = true;
+      clearTimeout(downTimer);
       document.removeEventListener("visibilitychange", onVisible);
       observer.disconnect();
       stopFling();
@@ -241,6 +255,11 @@ export function MobileTerminal({
   }, [selecting]);
   const appCursor = () => term.current?.modes.applicationCursorKeysMode ?? false;
 
+  const downNote = down && !ended && (
+    <p role="status" className="absolute right-2 top-2 rounded bg-background/90 px-2 py-1 text-xs text-muted-foreground">
+      Reconnecting…
+    </p>
+  );
   const endedBox = ended && (
     <div className="absolute inset-x-0 bottom-0 space-y-2 border-t border-border bg-background/95 p-3 text-sm">
       <p>{ended}</p>
@@ -270,6 +289,7 @@ export function MobileTerminal({
         onClick={() => term.current?.focus()}
       >
         <div ref={box} className="absolute inset-0 p-1" />
+        {downNote}
         {endedBox}
       </div>
     );
@@ -330,6 +350,7 @@ export function MobileTerminal({
             {selecting.text}
           </pre>
         )}
+        {downNote}
         {endedBox}
         {banner && <div className="absolute inset-x-2 bottom-1">{banner}</div>}
       </div>
