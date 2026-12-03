@@ -33,14 +33,14 @@ until you close the tip or open the page from its icon.
 | Browser | What you get |
 |---|---|
 | Safari on iPhone or iPad | Share > **Add to Home Screen** opens it full screen with thel's icon |
-| Chrome on Android | Menu > **Add to Home screen** gives a shortcut that opens a Chrome tab. Chrome installs a page as an app only over HTTPS, and the page is plain HTTP |
+| Chrome on Android | With [HTTPS](#https), Menu > **Install app** (Chrome 108 and later), or **Install thel** when the tip offers it. Without, Menu > **Add to Home screen** gives a shortcut that opens a Chrome tab |
 | Chrome or Edge on this computer | **Install thel** in the tip, or the install icon in the address bar. 127.0.0.1 counts as secure |
 
 ## Opening it
 
 | From | Address | Needs |
 |---|---|---|
-| Your phone or another device | `http://<machine>.<tailnet>.ts.net:7339/`, or scan the QR code in Settings | Tailscale on both, signed in as the same user |
+| Your phone or another device | `http://<machine>.<tailnet>.ts.net:7339/` (`https://` with [HTTPS](#https)), or scan the QR code in Settings | Tailscale on both, signed in as the same user |
 | This computer | `http://127.0.0.1:7339/` (**Open** in Settings) | The secret shown in Settings |
 
 The page is served by thel's app, not by its daemon, so it stops when you
@@ -49,15 +49,32 @@ on for the tailnet (the default), and "Use Tailscale DNS" on in the phone's
 Tailscale app. Without a connected Tailscale, only this computer can open
 the page.
 
-The page is plain HTTP. Tailscale encrypts the traffic between your
-devices, but the browser treats the page as insecure and limits some
+## HTTPS
+
+By default the page is plain HTTP. Tailscale encrypts the traffic between
+your devices, but the browser treats the page as insecure and limits some
 features, such as installing it as an app on Android.
+
+**Use HTTPS…** in Settings gets a certificate for this machine's Tailscale
+name with `tailscale cert`, run as root through `pkexec`, so the system asks
+for your password. thel keeps it in its config folder (`web-certs/`),
+readable by you only, and serves HTTPS on the Tailscale addresses from then
+on. Loopback stays HTTP. Old `http://` bookmarks on other devices stop
+working.
+
+- It needs **HTTPS Certificates** on in the Tailscale admin console (DNS
+  page). That publishes this machine's name, `<machine>.<tailnet>.ts.net`,
+  in the public Certificate Transparency logs.
+- The certificate lasts 90 days. Settings shows its end date, in red in the
+  last two weeks, and **Renew** gets a new one, with your password again. An
+  expired one is not used: the page goes back to HTTP, and Settings says so.
 
 ## Who gets in
 
 thel listens on port 7339 of loopback and of this machine's Tailscale
 addresses only, so your local network and the internet never reach it. It
-only reads Tailscale's state and changes none of its settings.
+changes none of Tailscale's settings: it reads its state and, when you ask
+for HTTPS, gets a certificate.
 
 - **From another device**, it asks Tailscale who the source address belongs
   to (`tailscale whois`) and closes the connection unless it is the owner of
@@ -100,3 +117,5 @@ On macOS this is untested.
 | The phone can't find the site | Turn on "Use Tailscale DNS" in the phone's Tailscale app, or open `http://<this machine's Tailscale IP>:7339/` |
 | The connection closes with no page | The device is signed in as another Tailscale user |
 | The page asks for the secret again | thel restarted and made a new one, or this is another browser |
+| `Turn on HTTPS Certificates in the Tailscale admin console` | Do that (DNS page), then **Use HTTPS…** again |
+| `The HTTPS certificate expired` | **Renew** in Settings |

@@ -44,6 +44,8 @@ export interface MockConfig {
   daemonHealth?: "ok" | "skew" | "none";
   // web_start result: the phone page's address, or the error it fails with.
   phone?: { url: string } | { error: string };
+  // web_get_cert: the error it fails with; unset, it gets a certificate.
+  certError?: string;
   // worktree_info response (whether the session dir is a linked worktree).
   // Unset: derived from `git` (root = main checkout, "<root>.x" = linked).
   worktreeInfo?: { is_linked: boolean; path: string; main: string } | null;
@@ -400,8 +402,9 @@ function install(config: MockConfig) {
       case "check_daemon":
         return m.daemonHealth ?? "none";
       case "web_start": {
-        const NO_PHONE = { url: null, local_url: null, secret: null, error: null };
+        const NO_PHONE = { url: null, local_url: null, secret: null, error: null, https_until: null };
         const store = w.__MOCK__ as Record<string, unknown>;
+        const until = store.certUntil as number | undefined;
         store.phoneStarts = ((store.phoneStarts as number) || 0) + 1;
         const phone = m.phone ?? { url: "http://box.tail.ts.net:7339/" };
         if ("error" in phone) {
@@ -410,17 +413,23 @@ function install(config: MockConfig) {
         }
         store.phoneStatus = {
           ...NO_PHONE,
-          url: phone.url,
+          url: until ? phone.url.replace("http:", "https:") : phone.url,
+          https_until: until ?? null,
           local_url: "http://127.0.0.1:7339/",
           secret: "0123456789abcdef0123456789abcdef",
         };
         return store.phoneStatus;
       }
+      case "web_get_cert":
+        if (m.certError) throw m.certError;
+        // 2027-03-02, as a certificate's expiry.
+        (w.__MOCK__ as Record<string, unknown>).certUntil = 1803982272;
+        return null;
       case "web_stop":
-        (w.__MOCK__ as Record<string, unknown>).phoneStatus = { url: null, local_url: null, secret: null, error: null };
+        (w.__MOCK__ as Record<string, unknown>).phoneStatus = { url: null, local_url: null, secret: null, error: null, https_until: null };
         return null;
       case "web_status":
-        return (w.__MOCK__ as Record<string, unknown>).phoneStatus ?? { url: null, local_url: null, secret: null, error: null };
+        return (w.__MOCK__ as Record<string, unknown>).phoneStatus ?? { url: null, local_url: null, secret: null, error: null, https_until: null };
       case "report_window":
         (w.__MOCK__ as Record<string, unknown>).windowReport = args.report;
         return null;
