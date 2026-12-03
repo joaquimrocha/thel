@@ -22,6 +22,7 @@ import {
   useShowInactive,
 } from "./api";
 import { DesktopApp } from "./Desktop";
+import { AlertBanner, useTabAlert } from "./Alerts";
 import { InstallHint } from "./Install";
 import {
   isActive,
@@ -71,6 +72,7 @@ export function MobileApp() {
   const [linking, setLinking] = useState(initialLinkCode);
   const wide = useWide();
   const page = usePageSessions();
+  const [alert, dismissAlert] = useTabAlert(wide ? null : page.profiles, where.t === "terminal" ? where.id : null);
   useEffect(() => {
     const onHash = () => {
       const code = takeLinkCode();
@@ -103,11 +105,21 @@ export function MobileApp() {
         name={tab?.name}
         session={session?.name}
         tabs={session ? sessionTabs(session).filter((t) => t.running) : []}
+        banner={<AlertBanner alert={alert} onDismiss={dismissAlert} />}
         onBack={() => history.back()}
       />
     );
   }
-  return <PhoneList page={page} where={where} />;
+  return (
+    <>
+      <PhoneList page={page} where={where} />
+      <AlertBanner
+        alert={alert}
+        onDismiss={dismissAlert}
+        className="fixed inset-x-2 bottom-[max(0.5rem,env(safe-area-inset-bottom))]"
+      />
+    </>
+  );
 }
 
 const SCREEN = "mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-3 bg-background p-6 text-sm text-foreground";
