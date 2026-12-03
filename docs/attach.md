@@ -56,11 +56,12 @@ and set it to match. This macOS case has not been tested.
 
 ## Size
 
-Each client draws the terminal at its own size, so while you are attached
-the terminal takes the smallest width and height among the window and the
-attached clients, as tmux does. thel's window then shows it with empty space
-to the right and below. When you detach, the terminal gets the window's size
-back, and the program redraws.
+A program has one terminal size, so the terminal takes the size of the
+client you used last, as tmux's `window-size latest` does: attaching or
+typing in `thel attach` gives it the attached terminal's size, and typing in
+thel's window gives it the window's. A window showing a smaller size has
+empty space to the right and below. When you detach, the terminal gets the
+window's size back, and the program redraws.
 
 ## Terminal queries
 

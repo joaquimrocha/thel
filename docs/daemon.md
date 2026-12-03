@@ -65,8 +65,10 @@ When a client attaches or reattaches to a running tab, the daemon produces a sna
 A tab can have several clients at once: the GUI and `thel attach` (see
 [attach.md](attach.md)).
 - **Size**: each client's size counts, from its `Open` with `replay: "screen"`,
-  its `Attach`, and its `Resize`. The tab takes the smallest width and height
-  among them, and grows back when a client leaves. An `Open` with
+  its `Attach`, and its `Resize`. The tab takes the size of the client used
+  last: the one that last opened or typed into it, as tmux's `window-size
+  latest`. A resize, a terminal query reply and a focus report don't count. When that client
+  leaves, the tab takes the smallest size among the others. An `Open` with
   `replay: "title"` comes once no pane shows the tab, so it drops that
   client's size.
 - **Query replies**: the client that answered the program's last terminal
