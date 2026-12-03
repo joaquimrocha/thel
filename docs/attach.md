@@ -30,6 +30,9 @@ SSH connection. `thel attach` refuses the terminal you run it in.
 
 ## From a phone
 
+With Tailscale, [browser access](phone.md) shows thel's terminals in the
+phone's browser, with no SSH server. This section is the SSH way.
+
 thel runs nothing on the network for this. You SSH into the machine that runs
 thel and run `thel attach` there, so SSH does the authentication.
 

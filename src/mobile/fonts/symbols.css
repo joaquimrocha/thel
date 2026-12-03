@@ -1,0 +1,13 @@
+/* Phones lack many symbols that terminal programs draw (⏵ ⏺ ⎿ ✻ ⧉, box
+   drawing, braille). This is Adwaita Mono (SIL OFL 1.1, LICENSE.txt) cut
+   down to the symbol blocks and renamed. Rebuild it with fonttools:
+   pyftsubset AdwaitaMono-Regular.ttf --flavor=woff2 --layout-features='' \
+     --no-hinting --desubroutinize --unicodes="U+2190-21FF,U+2200-22FF,
+     U+2300-23FF,U+2400-243F,U+2460-24FF,U+2500-259F,U+25A0-25FF,U+2600-26FF,
+     U+2700-27BF,U+27C0-27FF,U+2800-28FF,U+2900-29FF,U+2B00-2BFF,U+1FB00-1FBFF"
+   then set name IDs 1, 4, 6 and 16 to "thel Symbols". */
+@font-face {
+  font-family: "thel Symbols";
+  src: url("./symbols.woff2") format("woff2");
+  font-display: block;
+}

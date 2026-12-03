@@ -1,0 +1,144 @@
+import type { ITheme } from "@xterm/xterm";
+
+// Selection colours for every scheme that does not pick its own. Opaque, with
+// its own text colour: copy mode's cursor is a one-cell selection. A pane
+// without focus shows it in a duller blue that keeps white text readable.
+const SELECTION = {
+  selectionBackground: "#1c71d8",
+  selectionForeground: "#ffffff",
+  selectionInactiveBackground: "#3a5f8f",
+};
+
+function scheme(bg: string, fg: string, ansi: string[], selection = SELECTION): ITheme {
+  const [black, red, green, yellow, blue, magenta, cyan, white] = ansi;
+  const [
+    brightBlack,
+    brightRed,
+    brightGreen,
+    brightYellow,
+    brightBlue,
+    brightMagenta,
+    brightCyan,
+    brightWhite,
+  ] = ansi.slice(8);
+  return {
+    background: bg,
+    foreground: fg,
+    cursor: fg,
+    cursorAccent: bg,
+    ...selection,
+    black,
+    red,
+    green,
+    yellow,
+    blue,
+    magenta,
+    cyan,
+    white,
+    brightBlack,
+    brightRed,
+    brightGreen,
+    brightYellow,
+    brightBlue,
+    brightMagenta,
+    brightCyan,
+    brightWhite,
+  };
+}
+
+// A selection in one of the scheme's own light colours with dark text, for a
+// background too light for the shared blue to stand out from.
+const lightSelection = (bg: string, fg: string) => ({
+  selectionBackground: bg,
+  selectionForeground: fg,
+  selectionInactiveBackground: bg,
+});
+
+const SOLARIZED = {
+  base03: "#002b36",
+  base02: "#073642",
+  base01: "#586e75",
+  base00: "#657b83",
+  base0: "#839496",
+  base1: "#93a1a1",
+  base2: "#eee8d5",
+  base3: "#fdf6e3",
+};
+// Solarized's own 16-colour terminal mapping.
+const SOLARIZED_ANSI = [
+  SOLARIZED.base02, "#dc322f", "#859900", "#b58900",
+  "#268bd2", "#d33682", "#2aa198", SOLARIZED.base2,
+  SOLARIZED.base03, "#cb4b16", SOLARIZED.base01, SOLARIZED.base00,
+  SOLARIZED.base0, "#6c71c4", SOLARIZED.base1, SOLARIZED.base3,
+];
+
+/** The built-in terminal colour schemes, by id. */
+export const TERMINAL_SCHEMES = {
+  // GNOME Adwaita's palette, so coloured output looks like a modern system
+  // terminal rather than xterm's harsh defaults.
+  "adwaita-dark": {
+    name: "Adwaita Dark",
+    theme: scheme("#1e1e1e", "#ffffff", [
+      "#241f31", "#c01c28", "#2ec27e", "#f5c211", "#3584e4", "#9841bb", "#2aa1b3", "#c0bfbc",
+      "#5e5c64", "#ed333b", "#57e389", "#f8e45c", "#78aeed", "#c061cb", "#4fd2fd", "#f6f5f4",
+    ]),
+  },
+  // Adwaita's darker shades, which stay readable on white.
+  "adwaita-light": {
+    name: "Adwaita Light",
+    theme: scheme("#ffffff", "#241f31", [
+      "#241f31", "#c01c28", "#26a269", "#a2734c", "#1c71d8", "#813d9c", "#1f8a9c", "#c0bfbc",
+      "#5e5c64", "#e01b24", "#2ec27e", "#c88800", "#3584e4", "#9141ac", "#2aa1b3", "#deddda",
+    ]),
+  },
+  "solarized-dark": {
+    name: "Solarized Dark",
+    theme: scheme(SOLARIZED.base03, SOLARIZED.base0, SOLARIZED_ANSI),
+  },
+  // base01 rather than Solarized's base00 for text: base00 on base3 is below
+  // the 4.5:1 contrast the scheme test asks for.
+  "solarized-light": {
+    name: "Solarized Light",
+    theme: scheme(SOLARIZED.base3, SOLARIZED.base01, SOLARIZED_ANSI),
+  },
+  "gruvbox-dark": {
+    name: "Gruvbox Dark",
+    theme: scheme("#282828", "#ebdbb2", [
+      "#282828", "#cc241d", "#98971a", "#d79921", "#458588", "#b16286", "#689d6a", "#a89984",
+      "#928374", "#fb4934", "#b8bb26", "#fabd2f", "#83a598", "#d3869b", "#8ec07c", "#ebdbb2",
+    ]),
+  },
+  nord: {
+    name: "Nord",
+    theme: scheme("#2e3440", "#d8dee9", [
+      "#3b4252", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#88c0d0", "#e5e9f0",
+      "#4c566a", "#bf616a", "#a3be8c", "#ebcb8b", "#81a1c1", "#b48ead", "#8fbcbb", "#eceff4",
+    ], lightSelection("#88c0d0", "#2e3440")),
+  },
+  dracula: {
+    name: "Dracula",
+    theme: scheme("#282a36", "#f8f8f2", [
+      "#21222c", "#ff5555", "#50fa7b", "#f1fa8c", "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
+      "#6272a4", "#ff6e6e", "#69ff94", "#ffffa5", "#d6acff", "#ff92df", "#a4ffff", "#ffffff",
+    ], lightSelection("#bd93f9", "#282a36")),
+  },
+  "tokyo-night": {
+    name: "Tokyo Night",
+    theme: scheme("#1a1b26", "#c0caf5", [
+      "#15161e", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+      "#414868", "#f7768e", "#9ece6a", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#c0caf5",
+    ]),
+  },
+} satisfies Record<string, { name: string; theme: ITheme }>;
+
+/** The id a terminal color scheme is stored and picked by. */
+export type TerminalSchemeId = keyof typeof TERMINAL_SCHEMES;
+
+/** The scheme a terminal uses until one is picked. */
+export const DEFAULT_SCHEME: TerminalSchemeId = "adwaita-dark";
+
+/** The scheme for a stored id, falling back to the default for unknown ones. */
+export function terminalScheme(id: string): ITheme {
+  const known = Object.prototype.hasOwnProperty.call(TERMINAL_SCHEMES, id) ? (id as TerminalSchemeId) : DEFAULT_SCHEME;
+  return TERMINAL_SCHEMES[known].theme;
+}
