@@ -18,11 +18,20 @@ export interface Look {
   scheme: string;
 }
 
+/** A launcher a new tab can run: a named command set up in thel. */
+export interface PageLauncher {
+  id: string;
+  name: string;
+}
+
 /** What one open thel window reports (windowReport in src/lib/phone.ts). */
 export interface WindowReport {
   profile: { id: string; name: string; color?: string };
   profiles: { id: string; name: string; color?: string }[];
   look?: Look;
+  /** The launchers a new tab can run, and the one it runs by default. */
+  launchers?: PageLauncher[];
+  defaultLauncher?: string | null;
   sessions: {
     id: string;
     name: string;
@@ -87,6 +96,9 @@ export interface PageProfile {
   open: boolean;
   /** How its window draws, while open. */
   look: Look | null;
+  /** What a new tab can run, while open. */
+  launchers: PageLauncher[];
+  defaultLauncher: string | null;
   sessions: PageSession[];
 }
 
@@ -124,7 +136,16 @@ export function buildProfiles(o: Overview): PageProfile[] {
         })),
       })),
     );
-    return { id: p.id, name: p.name, color: p.color ?? null, open: windows.length > 0, look: windows[0]?.look ?? null, sessions };
+    return {
+      id: p.id,
+      name: p.name,
+      color: p.color ?? null,
+      open: windows.length > 0,
+      look: windows[0]?.look ?? null,
+      launchers: windows[0]?.launchers ?? [],
+      defaultLauncher: windows[0]?.defaultLauncher ?? null,
+      sessions,
+    };
   });
   const loose = o.running.filter((r) => !seen.has(r.id));
   if (loose.length > 0) {
@@ -139,7 +160,16 @@ export function buildProfiles(o: Overview): PageProfile[] {
       layout: { t: "leaf", group: LOOSE },
       groups: [{ id: LOOSE, active: null, tabs }],
     };
-    profiles.push({ id: LOOSE, name: "Not in a window", color: null, open: true, look: o.windows[0]?.look ?? null, sessions: [session] });
+    profiles.push({
+      id: LOOSE,
+      name: "Not in a window",
+      color: null,
+      open: true,
+      look: o.windows[0]?.look ?? null,
+      launchers: [],
+      defaultLauncher: null,
+      sessions: [session],
+    });
   }
   return profiles;
 }

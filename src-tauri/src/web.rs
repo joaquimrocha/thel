@@ -1160,12 +1160,24 @@ async fn start_terminals(
 
 /// A change the page asks of the window that has the session
 /// (src/lib/phone.ts PageAction). Only ids, a split direction and a name: a
-/// new terminal runs the session's default, so the page can't name a program.
+/// new terminal runs one of the window's launchers, by id, so the page can't
+/// name a program.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 enum PageAction {
-    NewTab { session: String, group: String },
-    Split { session: String, group: String, dir: SplitDir },
+    NewTab {
+        session: String,
+        group: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launcher: Option<String>,
+    },
+    Split {
+        session: String,
+        group: String,
+        dir: SplitDir,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launcher: Option<String>,
+    },
     CloseTab { session: String, terminal: String },
     RenameTab { session: String, terminal: String, name: String },
     RenameSession { session: String, name: String },
@@ -1791,7 +1803,11 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
         let ok = r#"{"action":"split","session":"s","group":"g","dir":"col"}"#;
         let a: PageAction = serde_json::from_str(ok).unwrap();
         assert_eq!(serde_json::to_string(&a).unwrap(), ok);
+        let named = r#"{"action":"new-tab","session":"s","group":"g","launcher":"l1"}"#;
+        let a: PageAction = serde_json::from_str(named).unwrap();
+        assert_eq!(serde_json::to_string(&a).unwrap(), named);
         for bad in [
+            r#"{"action":"new-tab","session":"s","group":"g","launcher":{"command":"rm"}}"#,
             r#"{"action":"new-tab","session":"s","group":"g","command":"rm"}"#,
             r#"{"action":"split","session":"s","group":"g","dir":"up"}"#,
             r#"{"action":"run","session":"s"}"#,

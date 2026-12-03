@@ -108,8 +108,8 @@ export async function openProfile(id: string, onList?: (l: PageProfile[]) => voi
 /** A change for the window that has the session to make (PageAction in
  * src/lib/phone.ts). */
 export type PageAction =
-  | { action: "new-tab"; session: string; group: string }
-  | { action: "split"; session: string; group: string; dir: "row" | "col" }
+  | { action: "new-tab"; session: string; group: string; launcher?: string }
+  | { action: "split"; session: string; group: string; dir: "row" | "col"; launcher?: string }
   | { action: "close-tab"; session: string; terminal: string }
   | { action: "rename-tab"; session: string; terminal: string; name: string }
   | { action: "rename-session"; session: string; name: string };
