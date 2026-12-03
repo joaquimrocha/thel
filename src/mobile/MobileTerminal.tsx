@@ -18,6 +18,19 @@ type End = { exited: number | null } | { error: string } | { lost: string };
 
 const FONT_SIZE = 13;
 const PANE_FONT_SIZE = 14;
+const MIN_FONT_SIZE = 8;
+const MAX_FONT_SIZE = 24;
+const FONT_SIZE_KEY = "thel.fontSize";
+
+/** The phone terminal's font size this browser keeps, within bounds. */
+function storedFontSize(): number {
+  try {
+    const n = Number(localStorage.getItem(FONT_SIZE_KEY));
+    return n >= MIN_FONT_SIZE && n <= MAX_FONT_SIZE ? n : FONT_SIZE;
+  } catch {
+    return FONT_SIZE;
+  }
+}
 
 function endMessage(end: End): string {
   if ("exited" in end) return end.exited === null ? "The program ended." : `The program ended with status ${end.exited}.`;
@@ -54,6 +67,8 @@ export function MobileTerminal({
   const [selecting, setSelecting] = useState<{ text: string; at: number } | null>(null);
   const selectBox = useRef<HTMLPreElement>(null);
   const [commands, setCommands] = useState(false);
+  const [fontSize, setFontSize] = useState(storedFontSize);
+  const refitRef = useRef<() => void>(() => {});
 
   const toggleCtrl = (on: boolean) => {
     ctrlRef.current = on;
@@ -64,7 +79,7 @@ export function MobileTerminal({
     const el = box.current;
     if (!el) return;
     const t = new Terminal({
-      fontSize: pane ? (look?.fontSize ?? PANE_FONT_SIZE) : FONT_SIZE,
+      fontSize: pane ? (look?.fontSize ?? PANE_FONT_SIZE) : storedFontSize(),
       fontFamily: `${pane && look?.fontFamily ? `${look.fontFamily}, ` : ""}ui-monospace, Menlo, monospace, "thel Symbols"`,
       theme: schemeOf(look),
       scrollback: 2000,
@@ -144,6 +159,7 @@ export function MobileTerminal({
       size = now;
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ cols: t.cols, rows: t.rows }));
     };
+    refitRef.current = refit;
     const observer = new ResizeObserver(refit);
     const stopFling = fling(el, () => t.modes.mouseTrackingMode === "none");
     observer.observe(el);
@@ -173,6 +189,18 @@ export function MobileTerminal({
       term.current = null;
     };
   }, [id, attempt, pane]);
+
+  useEffect(() => {
+    if (pane || !term.current || term.current.options.fontSize === fontSize) return;
+    term.current.options.fontSize = fontSize;
+    refitRef.current();
+    try {
+      localStorage.setItem(FONT_SIZE_KEY, String(fontSize));
+    } catch {
+      // Without storage the size lasts until the page closes.
+    }
+  }, [fontSize, pane]);
+  const zoom = (by: number) => setFontSize((n) => Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, n + by)));
 
   const scheme = look?.scheme;
   useEffect(() => {
@@ -247,6 +275,24 @@ export function MobileTerminal({
           {name || "Terminal"}
           {session && <span className="text-muted-foreground"> · {session}</span>}
         </span>
+        <button
+          aria-label="Smaller text"
+          disabled={fontSize <= MIN_FONT_SIZE}
+          className="rounded px-2 py-1 text-xs active:bg-muted disabled:opacity-40"
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={() => zoom(-1)}
+        >
+          A−
+        </button>
+        <button
+          aria-label="Larger text"
+          disabled={fontSize >= MAX_FONT_SIZE}
+          className="rounded px-2 py-1 text-base active:bg-muted disabled:opacity-40"
+          onPointerDown={(e) => e.preventDefault()}
+          onClick={() => zoom(1)}
+        >
+          A+
+        </button>
       </header>
       <div className="relative min-h-0 flex-1">
         <div ref={box} className="absolute inset-0 p-1" />
@@ -259,7 +305,7 @@ export function MobileTerminal({
               background: schemeOf(look).background,
               color: schemeOf(look).foreground,
               fontFamily: term.current?.options.fontFamily,
-              fontSize: FONT_SIZE,
+              fontSize,
               WebkitUserSelect: "text",
             }}
           >
