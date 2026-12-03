@@ -48,14 +48,46 @@ until you close the tip or open the page from its icon.
 
 | From | Address | Needs |
 |---|---|---|
-| Your phone or another device | `http://<machine>.<tailnet>.ts.net:7339/` (`https://` with [HTTPS](#https)), or scan the QR code in Settings | Tailscale on both, signed in as the same user |
-| This computer | `http://127.0.0.1:7339/` (**Open** in Settings) | The secret shown in Settings |
+| Your phone or another device | `http://<machine>.<tailnet>.ts.net:7339/` (`https://` with [HTTPS](#https)) | Tailscale on both, signed in as the same user, and the device [linked](#linking-a-device) once |
+| This computer | `http://127.0.0.1:7339/` (**Open in this computer's browser** in Settings) | The browser [linked](#linking-a-device) once |
 
 The page is served by thel's app, not by its daemon, so it stops when you
 quit thel. Run thel outside any container. Over Tailscale, MagicDNS must be
 on for the tailnet (the default), and "Use Tailscale DNS" on in the phone's
 Tailscale app. Without a connected Tailscale, only this computer can open
-the page.
+the page, and Settings shows only this computer.
+
+## Linking a device
+
+A device or a browser needs a key before it can see your sessions. To
+link another device:
+
+1. In thel, **Settings > Remote > Link a device**, tab **Another device**,
+   shows a QR code and an eight-digit code. They work once, for two minutes.
+2. Scan the QR with the device's camera, or open the page's address on the
+   device and type the code. Type it on a computer without a camera, and in
+   an app added to an iPhone's home screen, which doesn't share Safari's
+   storage. The page then shows a six-digit match code.
+3. thel's Settings shows the device's Tailscale name and its match code. If
+   they match, press **Link**.
+
+A browser on this computer links with no code. Tab **This computer** of
+the same dialog opens the page, or open it yourself: it asks by itself and
+shows a match code, and thel's **Settings > Remote** shows its name, such
+as "Firefox on this computer", with the same code. Press **Link** there. Each browser links on its own, and one that links again replaces
+its old entry.
+
+The device keeps its key in the page's storage, so it stays linked across
+thel restarts. The key works only from where it linked, the Tailscale
+device or this computer, and thel keeps only its hash, in its config
+folder (`web-devices.json`). Settings lists the linked devices. **Remove** forgets one and ends its open
+terminals on the page. Each new device is linked the same way, and a device
+linked again replaces its old entry.
+
+The key belongs to the page's address: after a switch to [HTTPS](#https),
+or opening it by IP address instead of by name, the device must link again.
+So must a browser that clears the page's storage, such as Safari after
+seven days without a visit.
 
 ## HTTPS
 
@@ -68,7 +100,7 @@ name with `tailscale cert`, run as root through `pkexec`, so the system asks
 for your password. thel keeps it in its config folder (`web-certs/`),
 readable by you only, and serves HTTPS on the Tailscale addresses from then
 on. Loopback stays HTTP. Old `http://` bookmarks on other devices stop
-working.
+working, and each device links again at the `https://` address.
 
 - It needs **HTTPS Certificates** on in the Tailscale admin console (DNS
   page). That publishes this machine's name, `<machine>.<tailnet>.ts.net`,
@@ -86,17 +118,24 @@ for HTTPS, gets a certificate.
 
 - **From another device**, it asks Tailscale who the source address belongs
   to (`tailscale whois`) and closes the connection unless it is the owner of
-  this computer. Another tailnet user or a tagged device gets nothing.
+  this computer. Another tailnet user or a tagged device gets nothing. One
+  address can stand for many devices, such as a subnet router's whole LAN,
+  so the page's data and terminals also need a [linked](#linking-a-device)
+  device's key.
 - **From this computer**, any program could connect, including a sandboxed
-  agent that thel runs. So the page's data and terminals need the secret
-  thel makes each time it starts and shows only in its Settings. The
-  browser keeps it in the page's own storage (localStorage, for
-  `127.0.0.1:7339` only), not in a cookie, which every server on 127.0.0.1
-  would get. A program that can read your browser's profile or your
-  clipboard can still find it, until thel restarts.
+  agent that thel runs. So the page's data and terminals need a linked
+  browser's key, and only you can link one, in thel's window. A program can
+  ask to link too: link only when the match code is the one your browser
+  shows. The browser keeps its key in the page's own storage
+  (localStorage, for `127.0.0.1:7339` only), not in a cookie, which every
+  server on 127.0.0.1 would get. A program that can read your browser's
+  profile can still find it, until you **Remove** that browser.
 - **For every action** (a terminal's connection, starting a terminal), the
   page itself must have made the request (its `Origin`), so another site
-  open in the browser can't.
+  open in the browser can't. A program on a linked device is not a browser
+  and can send any `Origin`: with the device's key, it gets what the page
+  gets.
+- **Turning browser access off** ends every terminal open on the page.
 
 In the page, a terminal follows the same rules as
 [`thel attach`](attach.md): it takes the size of where you opened it or
@@ -106,12 +145,12 @@ program's terminal queries.
 ## What does not work from the page
 
 - **Moving or resizing panes and tabs**, a new session, and the menus of
-  thel's window. A new tab or split runs the default launcher.
+  thel's window. A new tab or split runs the session's default launcher,
+  and the page can't pick another.
 - **Questions thel asks in its window.** A sandboxed program's request to use
   `thel session`, and a request to close a terminal or a session, wait for an
   answer in a thel window and are refused after two minutes.
-- **New terminals or sessions.** The page starts only terminals a window
-  already has. Start fails for one whose program ended.
+- **Restarting an ended terminal.** Start fails for one whose program ended.
 - **A computer that sleeps** answers nothing.
 
 On macOS this is untested.
@@ -124,6 +163,8 @@ On macOS this is untested.
 | `can't listen on ...:7339` in Settings | Another program uses port 7339 |
 | The phone can't find the site | Turn on "Use Tailscale DNS" in the phone's Tailscale app, or open `http://<this machine's Tailscale IP>:7339/` |
 | The connection closes with no page | The device is signed in as another Tailscale user |
-| The page asks for the secret again | thel restarted and made a new one, or this is another browser |
+| The page says to link this device | [Link it](#linking-a-device). After **Remove** in Settings, or in another browser, link it again |
+| `This code was used or has expired` | **Link a device** again for a new code |
+| On this computer, the page shows a match code | Confirm it in **Settings > Remote**. Each browser links once |
 | `Turn on HTTPS Certificates in the Tailscale admin console` | Do that (DNS page), then **Use HTTPS…** again |
 | `The HTTPS certificate expired` | **Renew** in Settings |
