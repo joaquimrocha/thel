@@ -128,6 +128,27 @@ export async function act(a: PageAction, onList?: (l: PageProfile[]) => void): P
 
 const LIST_POLL_MS = 3000;
 
+/** Asks thel's window for a new tab in pane `group` of `session`, running
+ * `launcher` (the session's default when undefined), and resolves with the
+ * tab's id once it runs. `before` lists the pane's tabs before. */
+export async function newTab(
+  session: string,
+  group: string,
+  launcher: string | undefined,
+  before: string[],
+  onList?: (l: PageProfile[]) => void,
+): Promise<string> {
+  await post("/api/action", { action: "new-tab", session, group, ...(launcher ? { launcher } : {}) });
+  let id: string | undefined;
+  const added = (l: PageProfile[]) => {
+    const pane = l.flatMap((p) => p.sessions).find((s) => s.id === session)?.groups.find((g) => g.id === group);
+    id = pane?.tabs.find((t) => t.running && !before.includes(t.id))?.id;
+    return id !== undefined;
+  };
+  await until(added, "The new tab did not start. thel's window may show why.", onList);
+  return id!;
+}
+
 // How often a device that asked to link checks whether thel's user said yes.
 const LINK_POLL_MS = 1000;
 
