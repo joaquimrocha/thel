@@ -28,7 +28,8 @@ or a tab's name matches.
 - **On a phone**, the page goes a step at a time: the repo groups, a
   group's sessions, a session's tabs, then the terminal, full screen with
   two rows of keys a phone keyboard lacks or hides: Esc, Tab, Ctrl (applies
-  to the next key), Ctrl+C, the arrows and Enter. These keys scroll the
+  to the next key), Ctrl+C, the arrows and Enter. **Fn** swaps the top
+  row for Home, End, Page Up, Page Down, `|` and `~`. These keys scroll the
   terminal back to the bottom, as typing does. **Select** shows the
   terminal's text, scrollback included, as plain text: press and hold to
   select it and copy it with the phone's own menu. **Done** goes back to the
