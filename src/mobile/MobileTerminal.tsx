@@ -47,6 +47,7 @@ export function MobileTerminal({
   name,
   session,
   tabs = [],
+  banner,
   onBack,
   pane = false,
   look,
@@ -57,6 +58,8 @@ export function MobileTerminal({
   session?: string;
   /** The session's running tabs, to switch to from the header. */
   tabs?: PageTab[];
+  /** Shown over the bottom of the terminal, just above the key bar. */
+  banner?: React.ReactNode;
   onBack: () => void;
   pane?: boolean;
   look?: Look | null;
@@ -327,6 +330,7 @@ export function MobileTerminal({
           </pre>
         )}
         {endedBox}
+        {banner && <div className="absolute inset-x-2 bottom-1">{banner}</div>}
       </div>
       {selecting ? (
         <div className="flex items-center gap-2 border-t border-border p-1 text-sm">
