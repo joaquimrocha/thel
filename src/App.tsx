@@ -14,6 +14,7 @@ import { SettingsDialog } from "@/components/SettingsDialog";
 import { InitialScreen, showInitialScreenOnFirstRun } from "@/components/InitialScreen";
 import { LaunchersDialog } from "@/components/LaunchersDialog";
 import { NotificationsDialog } from "@/components/NotificationsDialog";
+import { RemoteDialogs } from "@/components/RemoteDevices";
 import { SessionsDialog } from "@/components/SessionsDialog";
 import { DaemonSkewDialog } from "@/components/DaemonSkewDialog";
 import { QuitSessionsDialog } from "@/components/QuitSessionsDialog";
@@ -22,6 +23,10 @@ import { SessionSettingsDialog } from "@/components/SessionSettingsDialog";
 import { SessionUsageDialog } from "@/components/SessionUsageDialog";
 import { SessionNotesPanel } from "@/components/SessionNotesPanel";
 import { AddIconDialog } from "@/components/AddIconDialog";
+import { QueueInputDialog } from "@/components/QueueInputDialog";
+import { SaveLayoutDialog } from "@/components/SaveLayoutDialog";
+import { StatusBoardDialog } from "@/components/StatusBoardDialog";
+import { WorktreesDialog } from "@/components/WorktreesDialog";
 import { Toaster } from "@/components/ui/sonner";
 import {
   hydrateSessions,
@@ -31,6 +36,7 @@ import {
 } from "@/lib/persistence";
 import { startSessionBridge, withdrawSessions } from "@/lib/sessionBridge";
 import { checkDaemon, killTerminalWindow } from "@/lib/pty";
+import { listenPhoneStarts, startPhone, startWindowReports, withdrawWindow } from "@/lib/phone";
 import { hydrateLaunchers, startLauncherPersistence, flushLaunchers } from "@/store/launchers";
 import { hydrateKeybindings, startKeybindingPersistence, flushKeybindings } from "@/store/keybindings";
 import { flushNotes } from "@/store/notes";
@@ -167,8 +173,8 @@ export default function App() {
       if (order?.quit) return;
       // The window is closing for real now, so take it out of the list of
       // profiles to reopen on the next launch (a Close all order already did),
-      // and its sessions out of what `thel session` can reach.
-      if (order || (await releaseProfileWindow())) await withdrawSessions();
+      // and its sessions out of what `thel session` and the browser page reach.
+      if (order || (await releaseProfileWindow())) await Promise.all([withdrawSessions(), withdrawWindow()]);
     });
     return () => void unlisten.then((f) => f());
   }, []);
@@ -190,15 +196,19 @@ export default function App() {
         useUI.getState().setDaemonSkew(true);
         return;
       }
+      // Errors show on the Phone settings tab.
+      if (usePrefs.getState().phoneAccess) void startPhone().catch(() => {});
       const stopMoves = await startSessionMoves();
       await hydrateSessions();
       const stopPersistence = startPersistence();
       const stopBridge = startSessionBridge();
+      const stopReports = startWindowReports();
       void showInitialScreenOnFirstRun();
       unsubscribe = () => {
         stopPersistence();
         stopMoves();
         stopBridge();
+        stopReports();
       };
       // Cleaned up meanwhile, as StrictMode's second mount in dev does: the
       // mount that follows starts its own.
@@ -227,6 +237,17 @@ export default function App() {
       unsubscribe = startKeybindingPersistence();
     });
     return () => unsubscribe();
+  }, []);
+
+  // The phone page asks to start restored terminals no window started yet.
+  useEffect(() => {
+    let unlisten = () => {};
+    let stopped = false;
+    void listenPhoneStarts().then((u) => (stopped ? u() : (unlisten = u)));
+    return () => {
+      stopped = true;
+      unlisten();
+    };
   }, []);
 
   // Keep the icon library in sync across profile windows.
@@ -298,6 +319,7 @@ export default function App() {
       <InitialScreen />
       <LaunchersDialog />
       <NotificationsDialog />
+      <RemoteDialogs />
       <SessionsDialog />
       <DaemonSkewDialog />
       <QuitSessionsDialog />
@@ -307,6 +329,10 @@ export default function App() {
       <SessionNotesPanel />
       <AddIconDialog />
       <CloseAllDialog />
+      <QueueInputDialog />
+      <SaveLayoutDialog />
+      <StatusBoardDialog />
+      <WorktreesDialog />
       <AppProfileDialog />
       <Toaster />
     </div>

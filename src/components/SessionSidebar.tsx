@@ -26,6 +26,7 @@ import {
   closeSessionConfirmed,
   closeSessionsConfirmed,
   copyFolderPath,
+  copySessionPort,
   moveSessionsToProfileToasted,
   openFolder,
 } from "@/lib/actions";
@@ -52,6 +53,7 @@ import { StatusDot, sessionDotState } from "./StatusDot";
 import { showTrust, trustEnd } from "@/lib/sessionBridge";
 import { ActionTooltip } from "./ActionTooltip";
 import { ProfileMenu } from "./Titlebar";
+import { DevicesButton } from "./RemoteDevices";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -508,6 +510,7 @@ export function SessionSidebar() {
         {/* With the OS drawing the window there is no title bar to hold the app
             menu, so it sits here instead of a decorative logo. */}
         {!customTitlebar && <ProfileMenu withName={false} />}
+        {!customTitlebar && <DevicesButton />}
         <ActionTooltip label="New session" shortcutId="new-session">
           <Button
             variant="ghost"
@@ -1106,7 +1109,14 @@ function SessionRow({
         },
       ]
     : [];
+  const port = session.port;
+  if (port) folder.push({ label: `Copy port ${port}`, run: () => copySessionPort(port) });
+  const repo = session.repoMain;
   const settings = [
+    ...(repo
+      ? [{ label: "Worktrees…", run: () => useUI.getState().setWorktreesFor(repo) }]
+      : []),
+    { label: "Save layout…", run: () => useUI.getState().setSaveLayoutFor(session.id) },
     { label: "Settings", shortcut: "session-settings", run: () => openSessionSettings(session.id) },
   ];
   const close = [{ label: "Close", shortcut: "close-session", run: onClose, destructive: true }];

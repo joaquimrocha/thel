@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest";
+import {
+  buildProfiles,
+  isActive,
+  LOOSE,
+  profileItems,
+  searchSessions,
+  shares,
+  type Overview,
+  type TabState,
+  type WindowReport,
+} from "./sessions";
+
+const leaf = { t: "leaf" as const, group: "g" };
+const session = (id: string, group: string | null, tabs: [string, string, TabState][]) => ({
+  id,
+  name: id,
+  group: group ? { key: `/src/${group}`, name: group } : null,
+  layout: leaf,
+  groups: [{ id: "g", active: tabs[0]?.[0] ?? null, tabs: tabs.map(([tid, name, state]) => ({ id: tid, name, state })) }],
+});
+const profiles = [
+  { id: "default", name: "Default" },
+  { id: "work", name: "Work" },
+];
+const main: WindowReport = {
+  profile: profiles[0],
+  profiles,
+  sessions: [
+    session("api", "backend", [["a1", "vim", "live"], ["a2", "tests", "dormant"]]),
+    session("notes", null, [["n1", "", "dormant"]]),
+    session("api-fix", "backend", [["f1", "", "exited"]]),
+    session("web", "frontend", [["w1", "dev server", "live"]]),
+  ],
+};
+const overview: Overview = {
+  windows: [main],
+  running: [
+    { id: "a1", title: "nvim main.go", busy: true },
+    { id: "w1", title: "pnpm dev", busy: false },
+    { id: "x9", title: "htop", busy: false },
+  ],
+};
+
+describe("buildProfiles", () => {
+  const built = buildProfiles(overview);
+
+  it("lists every profile, open or not, then the terminals no window shows", () => {
+    expect(built.map((p) => [p.id, p.open])).toEqual([
+      ["default", true],
+      ["work", false],
+      [LOOSE, true],
+    ]);
+    expect(built[2].sessions[0].groups[0].tabs.map((t) => t.id)).toEqual(["x9"]);
+  });
+
+  it("marks the tabs the daemon runs, keeping the window's tab names", () => {
+    const api = built[0].sessions[0];
+    expect(api.groups[0].tabs).toEqual([
+      { id: "a1", name: "vim", busy: true, running: true, ended: false, dot: "busy" },
+      { id: "a2", name: "tests", busy: false, running: false, ended: false, dot: "dormant" },
+    ]);
+    expect(built[0].sessions[2].groups[0].tabs[0].ended).toBe(true);
+    expect(built[0].sessions.map(isActive)).toEqual([true, false, false, true]);
+  });
+});
+
+describe("profileItems", () => {
+  const sessions = buildProfiles(overview)[0].sessions;
+
+  it("groups sessions by repo in sidebar order, active ones only", () => {
+    const items = profileItems(sessions, false);
+    expect(items.map((i) => (i.t === "group" ? [i.name, i.sessions.map((s) => s.id)] : i.session.id))).toEqual([
+      ["backend", ["api"]],
+      ["frontend", ["web"]],
+    ]);
+  });
+
+  it("shows inactive sessions and their groups when asked", () => {
+    const items = profileItems(sessions, true);
+    expect(items.map((i) => (i.t === "group" ? [i.name, i.sessions.map((s) => s.id)] : i.session.id))).toEqual([
+      ["backend", ["api", "api-fix"]],
+      "notes",
+      ["frontend", ["web"]],
+    ]);
+  });
+});
+
+describe("searchSessions", () => {
+  const sessions = buildProfiles(overview)[0].sessions;
+  it("matches a session, its repo group or a tab name", () => {
+    expect(searchSessions(sessions, "FRONT", false).map((s) => s.id)).toEqual(["web"]);
+    expect(searchSessions(sessions, "vim", false).map((s) => s.id)).toEqual(["api"]);
+    expect(searchSessions(sessions, "notes", false)).toEqual([]);
+    expect(searchSessions(sessions, "notes", true).map((s) => s.id)).toEqual(["notes"]);
+  });
+});
+
+describe("shares", () => {
+  it("splits evenly unless the sizes fit", () => {
+    expect(shares({ t: "split", dir: "row", children: [leaf, leaf], sizes: [3, 1] })).toEqual([3, 1]);
+    expect(shares({ t: "split", dir: "row", children: [leaf, leaf], sizes: [3] })).toEqual([1, 1]);
+    expect(shares({ t: "split", dir: "col", children: [leaf, leaf], sizes: [0, 1] })).toEqual([1, 1]);
+  });
+});

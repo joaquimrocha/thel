@@ -8,6 +8,8 @@ import {
   BellOff,
   Maximize2,
   Minimize2,
+  ListEnd,
+  Clock,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -33,6 +35,7 @@ import {
   toggleMaximizePane,
 } from "@/lib/actions";
 import { useUI } from "@/store/ui";
+import { useInputQueue } from "@/store/inputQueue";
 import { shortcutLabel } from "@/store/keybindings";
 import {
   ContextMenu,
@@ -63,6 +66,9 @@ export function TerminalTabs({
   const reorderTerminal = useSessions((s) => s.reorderTerminal);
   const moveTerminalToGroup = useSessions((s) => s.moveTerminalToGroup);
   const setMuted = useSessions((s) => s.setMuted);
+  const queues = useInputQueue((s) => s.queues);
+  const queueHolds = useInputQueue((s) => s.notBefore);
+  const setQueueEditing = useInputQueue((s) => s.setEditing);
   const maximized = useSessions(
     (s) => s.sessions.find((x) => x.id === sessionId)?.maximized ?? false,
   );
@@ -375,6 +381,22 @@ export function TerminalTabs({
                 groupActive && t.id === group.activeTerminalId && "font-semibold",
               )}
             />
+            {queues[t.id] && (
+              <ActionTooltip label={queueHolds[t.id] ? "Queued input, held until a set time" : "Queued input"}>
+                <button
+                  data-testid="tab-queue"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setQueueEditing(t.id);
+                  }}
+                  className="flex items-center gap-0.5 rounded text-xs hover:bg-background/60"
+                  aria-label={`${queues[t.id].length} queued input`}
+                >
+                  {queueHolds[t.id] ? <Clock className="size-3.5" /> : <ListEnd className="size-3.5" />}
+                  {queues[t.id].length}
+                </button>
+              </ActionTooltip>
+            )}
             {t.muted && (
               <ActionTooltip label="Unmute notifications">
                 <button
@@ -432,6 +454,14 @@ export function TerminalTabs({
               <ContextMenuItem onSelect={() => setMuted(t.id, !t.muted)}>
                 {t.muted ? "Unmute notifications" : "Mute notifications"}
                 <ContextMenuShortcut>{shortcutLabel("mute-terminal")}</ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem
+                // Deferred past the menu's close, which would take the focus
+                // back from the dialog.
+                onSelect={() => setTimeout(() => setQueueEditing(t.id), 0)}
+              >
+                Queue input…
+                <ContextMenuShortcut>{shortcutLabel("queue-input")}</ContextMenuShortcut>
               </ContextMenuItem>
               <ContextMenuSeparator />
               <ContextMenuItem onSelect={() => void copyTerminalFolder(t.id)}>

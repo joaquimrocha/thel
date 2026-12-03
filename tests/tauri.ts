@@ -22,6 +22,9 @@ export interface MockConfig {
   // terminal_status responses, and the busy state each attach is sent.
   terminalBusy?: boolean;
   terminalDead?: boolean;
+  // live_terminals reports none, as from a daemon that started after the
+  // sessions were saved. Default: every terminal asked about is live.
+  freshDaemon?: boolean;
   // Listeners pushed to every terminal when it attaches. stop_port_process
   // drops the one it stops, pushes the rest, and records it in __MOCK__.stopped.
   ports?: { port: number; pid: number; name: string }[];
@@ -39,6 +42,10 @@ export interface MockConfig {
   completeDir?: string[];
   // check_daemon response (default "none": nothing running to talk to).
   daemonHealth?: "ok" | "skew" | "none";
+  // web_start result: the phone page's address, or the error it fails with.
+  phone?: { url: string | null } | { error: string };
+  // web_get_cert: the error it fails with; unset, it gets a certificate.
+  certError?: string;
   // worktree_info response (whether the session dir is a linked worktree).
   // Unset: derived from `git` (root = main checkout, "<root>.x" = linked).
   worktreeInfo?: { is_linked: boolean; path: string; main: string } | null;
@@ -66,6 +73,16 @@ export interface MockConfig {
 // (localStorage-backed) store plugin, no-op window/dialog/clipboard plugins, and
 // stubbed app commands. Must not reference anything outside itself.
 function install(config: MockConfig) {
+  // Browser access while it is off (web::WebStatus). Here, not at the top:
+  // this function runs in the page, without the module around it.
+  const NO_PHONE = {
+    url: null,
+    local_url: null,
+    error: null,
+    https_until: null,
+    devices: [],
+    link_request: null,
+  };
   const cfg = config || {};
   const w = window as unknown as Record<string, unknown>;
   w.__MOCK__ = cfg;
@@ -176,10 +193,16 @@ function install(config: MockConfig) {
         // tab going to the background re-opens by id right after, which would
         // overwrite it.
         {
-          const o = args.opts as { id: string; cwd?: string; args?: string[] };
+          const o = args.opts as {
+            id: string;
+            cwd?: string;
+            args?: string[];
+            env?: Record<string, string>;
+          };
           const store = w.__MOCK__ as Record<string, unknown>;
           const seen = (store.spawns ??= {}) as Record<string, unknown>;
           seen[o.id] = { cwd: o.cwd, args: o.args };
+          ((store.envs ??= {}) as Record<string, unknown>)[o.id] = o.env;
         }
         const ch = args.onData as
           | { onmessage?: (msg: unknown) => void; id?: number }
@@ -224,6 +247,8 @@ function install(config: MockConfig) {
         store.killed = killed;
         return null;
       }
+      case "live_terminals":
+        return m.freshDaemon ? [] : (args.ids as string[]) || [];
       case "terminal_status":
         return {
           busy: m.terminalBusy ?? false,
@@ -291,13 +316,13 @@ function install(config: MockConfig) {
         return null;
       // Where a terminal's shell is, per terminal id, as the OS would report it.
       // A test sets these through __MOCK__.terminalCwds.
-      case "terminal_cwd":
-        return (
-          ((w.__MOCK__ as Record<string, unknown>).terminalCwds as Record<
-            string,
-            string
-          >)?.[String(args.id)] ?? null
-        );
+      // __MOCK__.cwdDelayMs makes the answer slow, as from a busy daemon.
+      case "terminal_cwd": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        const cwd = (store.terminalCwds as Record<string, string> | undefined)?.[String(args.id)] ?? null;
+        const delay = Number(store.cwdDelayMs) || 0;
+        return delay ? new Promise((done) => setTimeout(() => done(cwd), delay)) : cwd;
+      }
       case "spawn_detached":
         (w.__MOCK__ as Record<string, unknown>).lastDetached = args;
         return null;
@@ -326,7 +351,14 @@ function install(config: MockConfig) {
         return null;
       }
       case "list_worktrees":
-        return (m.git?.worktrees || []).map((wt) => ({
+        return (m.git?.worktrees || [])
+          .filter(
+            (wt) =>
+              !(((w.__MOCK__ as Record<string, unknown>).removed as { path: string }[]) || []).some(
+                (r) => r.path === wt.path,
+              ),
+          )
+          .map((wt) => ({
           head: "0000000",
           is_main: false,
           detached: false,
@@ -379,6 +411,61 @@ function install(config: MockConfig) {
       }
       case "check_daemon":
         return m.daemonHealth ?? "none";
+      case "web_start": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        const until = store.certUntil as number | undefined;
+        store.phoneStarts = ((store.phoneStarts as number) || 0) + 1;
+        const phone = m.phone ?? { url: "http://box.tail.ts.net:7339/" };
+        if ("error" in phone) {
+          store.phoneStatus = { ...NO_PHONE, error: phone.error };
+          throw phone.error;
+        }
+        store.phoneStatus = {
+          ...NO_PHONE,
+          devices: (store.phoneDevices as unknown[] | undefined) ?? [],
+          url: phone.url && until ? phone.url.replace("http:", "https:") : phone.url,
+          https_until: until ?? null,
+          local_url: "http://127.0.0.1:7339/",
+        };
+        return store.phoneStatus;
+      }
+      case "web_get_cert":
+        if (m.certError) throw m.certError;
+        // 2027-03-02, as a certificate's expiry.
+        (w.__MOCK__ as Record<string, unknown>).certUntil = 1803982272;
+        return null;
+      case "web_stop":
+        (w.__MOCK__ as Record<string, unknown>).phoneStatus = NO_PHONE;
+        return null;
+      case "web_status":
+        // A copy, as the real command gives: tests change the stored one in place.
+        return { ...(((w.__MOCK__ as Record<string, unknown>).phoneStatus as object) ?? NO_PHONE) };
+      // Linking: a test stands in for the device by setting
+      // phoneStatus.link_request.
+      case "web_link_start":
+        return "48291736";
+      case "web_link_confirm": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        const st = store.phoneStatus as { link_request: { name: string } | null; devices: unknown[] };
+        if (!st.link_request) throw "No device is asking to link.";
+        st.devices = [...st.devices, { id: `d${st.devices.length + 1}`, name: st.link_request.name, linked: 1764700000, connected: false }];
+        store.phoneDevices = st.devices;
+        st.link_request = null;
+        return null;
+      }
+      case "web_link_cancel":
+        (w.__MOCK__ as { phoneStatus: { link_request: unknown } }).phoneStatus.link_request = null;
+        return null;
+      case "web_unlink": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        const st = store.phoneStatus as { devices: { id: string }[] };
+        st.devices = st.devices.filter((d) => d.id !== args.id);
+        store.phoneDevices = st.devices;
+        return null;
+      }
+      case "report_window":
+        (w.__MOCK__ as Record<string, unknown>).windowReport = args.report;
+        return null;
       case "restart_daemon":
         (w.__MOCK__ as Record<string, unknown>).restartedDaemon = true;
         return null;

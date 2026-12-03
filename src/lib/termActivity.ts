@@ -8,6 +8,7 @@
 // only has output bursts).
 
 import { markOutput, markBusy, busyAgeMs, outputAgeMs } from "@/lib/activity";
+import { noteQueueOutput } from "@/store/inputQueue";
 
 // A foreground command animates the dot only if it produced output this
 // recently; keeps a quiet resident program (claude, vim) from pulsing forever.
@@ -124,6 +125,7 @@ export function createTerminalActivity(
       // Control-only chunks (e.g. a cursor-visibility broadcast when another
       // client attaches) aren't activity and must not trip the heuristics.
       if (!visible) return;
+      noteQueueOutput(id);
       // Treat the initial output burst as reattach replay: refresh the settle
       // timer while it flows, and mark it settled once it pauses.
       if (!replaySettled) {

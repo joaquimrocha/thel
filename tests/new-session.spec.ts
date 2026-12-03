@@ -241,3 +241,50 @@ test("a branch that has a worktree points to Use Worktree", async ({ page }) => 
     page.getByText('Branch "main" already has a worktree. Pick it under Use Worktree.'),
   ).toBeVisible();
 });
+
+test("Use Worktree finds a worktree or a branch by name", async ({ page }) => {
+  await gotoApp(page, {
+    git: {
+      root: "/home/test",
+      branches: ["main", "dev", "old-fix"],
+      remotes: ["origin/main", "origin/pushed"],
+      worktrees: [
+        { path: "/home/test", branch: "main", is_main: true },
+        { path: "/home/test.dev", branch: "dev" },
+      ],
+    },
+  });
+  await openNew(page);
+  await page.getByRole("tab", { name: "Use Worktree" }).click();
+  const search = page.getByLabel("Search worktrees and branches");
+  await expect(search).toBeFocused();
+  const row = (name: string) => page.getByRole("button", { name: new RegExp(`^${name}`) });
+  // Branches with a worktree show once, as the worktree.
+  await expect(row("dev")).toHaveCount(1);
+  await expect(row("old-fix")).toBeVisible();
+  await expect(row("pushed")).toContainText("origin");
+
+  await search.fill("dev");
+  await expect(row("dev")).toBeVisible();
+  await expect(row("old-fix")).toBeHidden();
+  await search.fill("nothing like it");
+  await expect(page.getByText("No worktree or branch matches.")).toBeVisible();
+
+  // Picking a branch with no worktree makes one for it.
+  await search.fill("fix");
+  await row("old-fix").click();
+  await page.getByRole("button", { name: "Create session" }).click();
+  const created = await page.evaluate(
+    () => (window as Record<string, any>).__MOCK__.created?.[0],
+  );
+  expect(created).toMatchObject({ branch: "old-fix", base: null, path: "/home/test.old-fix" });
+});
+
+test("a branch with no worktree points to Use Worktree", async ({ page }) => {
+  await gotoApp(page, { git: gitRepo });
+  await openNew(page);
+  await page.getByPlaceholder("my-new-branch").fill("dev");
+  await expect(
+    page.getByText('A branch named "dev" already exists. Find it under Use Worktree.'),
+  ).toBeVisible();
+});

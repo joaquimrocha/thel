@@ -20,6 +20,7 @@ import {
 import {
   useSessions,
   sessionTerminals,
+  terminalEnv,
   type FindFlags,
   type Terminal as TerminalTab,
 } from "@/store/sessions";
@@ -71,6 +72,7 @@ import {
   zoomedFontSize,
 } from "@/lib/theme";
 import { hasVisibleOutput, progressFromOsc9 } from "@/lib/ansi";
+import { createTriggerScanner } from "@/lib/triggers";
 import {
   step as copyModeStep,
   selection as copyModeSelection,
@@ -201,7 +203,9 @@ function pasteChecked(term: Terminal, t: string) {
       description: "The program in this terminal may run each line as it arrives.",
       preview: pastePreview(t),
       confirmLabel: "Paste",
-      onConfirm: () => {
+      checkbox: { label: "Don't ask again" },
+      onConfirm: (dontAsk) => {
+        if (dontAsk) usePrefs.getState().setConfirmMultilinePaste(false);
         term.paste(t);
         focusTerminal();
       },
@@ -301,7 +305,9 @@ export const TerminalPane = memo(function TerminalPane({
   const searchRef = useRef<SearchAddon | null>(null);
   // Set by the mount effect, which owns copy mode's state; lets the find bar
   // (rendered out here) start the mode on the match it just highlighted.
-  const enterCopyModeRef = useRef<(() => void) | null>(null);
+  const enterCopyModeRef = useRef<((resume?: CopyModeState | null) => void) | null>(null);
+  // The copy mode the find bar was opened from, to go back to when it closes.
+  const findFromCopy = useRef<CopyModeState | null>(null);
   const copyLastOutputRef = useRef<(() => void) | null>(null);
   // The prompt of the command whose output fills the top of a scrolled-up pane.
   const [sticky, setSticky] = useState<{ line: number; text: string } | null>(null);
@@ -506,16 +512,21 @@ export const TerminalPane = memo(function TerminalPane({
     // already selected and the cursor at its end. Nothing selected means the
     // shell cursor, as before. xterm reports the selection 0-based with an
     // exclusive end column.
-    const enterCopy = () => {
+    // `resume` is the copy mode the find bar was opened from: a selection it
+    // had started grows to the match, and with no match it comes back as it was.
+    const enterCopy = (resume?: CopyModeState | null) => {
       const buf = term.buffer.active;
       const sel = term.hasSelection() ? term.getSelectionPosition() : undefined;
-      copy = sel
-        ? {
-            x: Math.max(0, sel.end.x - 1),
-            y: sel.end.y,
-            anchor: { x: sel.start.x, y: sel.start.y },
-          }
-        : { x: buf.cursorX, y: buf.baseY + buf.cursorY, anchor: null };
+      const end = sel && { x: Math.max(0, sel.end.x - 1), y: sel.end.y };
+      const a = resume?.anchor;
+      copy =
+        sel && end && a
+          ? a.y < sel.start.y || (a.y === sel.start.y && a.x <= sel.start.x)
+            ? { ...end, anchor: a }
+            : { x: sel.start.x, y: sel.start.y, anchor: a }
+          : sel && end
+            ? { ...end, anchor: { x: sel.start.x, y: sel.start.y } }
+            : resume ?? { x: buf.cursorX, y: buf.baseY + buf.cursorY, anchor: null };
       setCopyModeOn(true);
       showCopy();
     };
@@ -784,6 +795,12 @@ export const TerminalPane = memo(function TerminalPane({
       }
       if (copy) {
         e.preventDefault();
+        if (matches(e, "terminal-find")) {
+          findFromCopy.current = copy;
+          exitCopy();
+          openFindRef.current?.();
+          return false;
+        }
         const r = copyModeStep(copy, e, grid());
         if (r.kind === "exit") exitCopy();
         else if (r.kind === "copy") {
@@ -874,12 +891,15 @@ export const TerminalPane = memo(function TerminalPane({
     };
 
     const clipboard = createClipboardSink();
+    const scanTriggers = createTriggerScanner(() => usePrefs.getState().outputTriggers);
+    useSessions.getState().wake(tab.id);
     createSession(
       {
         id: tab.id,
         command: tab.command,
         args: tab.args,
         cwd: tab.cwd,
+        env: terminalEnv(tab.id),
         cols: term.cols,
         rows: term.rows,
         scrollback: term.options.scrollback,
@@ -896,6 +916,9 @@ export const TerminalPane = memo(function TerminalPane({
           term.write(msg.data);
           activity.noteOutput(visible);
           clipboard(msg.data);
+          // Not the replayed scrollback: its matches are old news.
+          if (visible && activity.isReplaySettled())
+            for (const text of scanTriggers(msg.data)) activity.noteMessage(text);
         } else if (msg.kind === "busy") {
           // Pushed by the daemon: once on attach, as a heartbeat while busy,
           // and once on going idle.
@@ -1172,6 +1195,7 @@ export const TerminalPane = memo(function TerminalPane({
   // When this pane becomes visible it's on screen, so drop its attention dot.
   // Hidden panes keep `visibility` (not `display`), so they keep their layout
   // dimensions and stay fitted in the background.
+  const wasHidden = useRef(false);
   useEffect(() => {
     if (visible) {
       activityRef.current?.cancelIdle();
@@ -1179,7 +1203,14 @@ export const TerminalPane = memo(function TerminalPane({
       agentSawWork.current = false;
       waitingNotified.current = false;
       setAttention(tab.id, false);
+      // All terminals share one WebGL glyph atlas. Its pages can merge or
+      // move while this pane is hidden, and this pane's GPU copy is checked
+      // by a per-page version that can match a different page, which leaves
+      // most glyphs blank until a resize. Clearing makes every page upload
+      // again.
+      if (wasHidden.current) termRef.current?.clearTextureAtlas();
     }
+    wasHidden.current = !visible;
   }, [visible]);
 
   // Take keyboard focus when this pane becomes the focused one, and clear its
@@ -1255,6 +1286,13 @@ export const TerminalPane = memo(function TerminalPane({
     termRef.current?.focus();
   };
 
+  const backToCopyMode = () => {
+    const resume = findFromCopy.current;
+    findFromCopy.current = null;
+    closeFind(true);
+    enterCopyModeRef.current?.(resume);
+  };
+
   // The copy-mode shortcut works from the find bar too: the terminal's own key
   // handler never sees it while the query field has focus, so match it here and
   // hand the highlighted match to copy mode instead of dropping it.
@@ -1262,8 +1300,7 @@ export const TerminalPane = memo(function TerminalPane({
     const combo = effectiveCombo("terminal-copy-mode");
     if (!combo || !comboMatches(e.nativeEvent, combo)) return false;
     e.preventDefault();
-    closeFind(true);
-    enterCopyModeRef.current?.();
+    backToCopyMode();
     return true;
   };
 
@@ -1352,7 +1389,8 @@ export const TerminalPane = memo(function TerminalPane({
                     find(e.shiftKey ? "prev" : "next");
                   } else if (e.key === "Escape") {
                     e.preventDefault();
-                    closeFind();
+                    if (findFromCopy.current) backToCopyMode();
+                    else closeFind();
                   }
                 }}
                 className={cn(
@@ -1427,8 +1465,8 @@ export const TerminalPane = memo(function TerminalPane({
               data-copy-mode
               className="pointer-events-none absolute bottom-1 right-1 rounded border bg-popover/90 px-2 py-0.5 text-xs text-muted-foreground backdrop-blur-sm"
             >
-              Copy mode · hjkl/arrows move · w/b word · Space select · y copy ·
-              Esc exit
+              Copy mode · arrows move · Space select ·{" "}
+              {shortcutLabel("terminal-find")} find · Enter copy · Esc exit
             </div>
           )}
         </div>

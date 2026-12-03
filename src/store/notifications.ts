@@ -4,6 +4,7 @@ import { usePrefs } from "./prefs";
 import { systemNotify } from "@/lib/systemNotify";
 import { appFocused } from "@/lib/focus";
 import { raisedToTop } from "@/lib/sessionGroups";
+import { queueTurnEnded } from "./inputQueue";
 
 export type NotificationKind = "bell" | "idle" | "message" | "waiting";
 
@@ -74,6 +75,8 @@ export function notify(
   kind: NotificationKind,
   detail?: string,
 ) {
+  // A turn that ended with input queued gets that input, not the user.
+  if (kind !== "message" && queueTurnEnded(terminalId)) return;
   const p = usePrefs.getState();
   if (kind === "bell" && !p.notifyBell) return;
   if (kind === "waiting" && !p.notifyAgentWaiting) return;

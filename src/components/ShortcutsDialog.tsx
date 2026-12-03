@@ -62,6 +62,7 @@ export function ShortcutsDialog() {
       }}
     >
       <DialogPanel
+        widthKey="thel.shortcutsPanelWidth"
         onInteractOutside={(e) => e.preventDefault()}
         onOpenAutoFocus={(e) => e.preventDefault()}
       >

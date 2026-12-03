@@ -57,6 +57,13 @@ interface UIState {
 
   notificationsOpen: boolean;
   setNotificationsOpen: (open: boolean) => void;
+
+  // The linked devices dialog, and the one that links a device
+  // (RemoteDevices.tsx).
+  devicesOpen: boolean;
+  setDevicesOpen: (open: boolean) => void;
+  linkOpen: boolean;
+  setLinkOpen: (open: boolean) => void;
   openNotifications: () => void;
 
   // The sessions/backend dialog.
@@ -140,6 +147,18 @@ interface UIState {
   openSessionNotes: (sessionId: string) => void;
   closeSessionNotes: () => void;
 
+  // The status board: every session by what it is doing.
+  boardOpen: boolean;
+  setBoardOpen: (open: boolean) => void;
+
+  // The main checkout of the repo whose worktrees are listed (null = closed).
+  worktreesFor: string | null;
+  setWorktreesFor: (repo: string | null) => void;
+
+  // The session whose layout is being saved (null = dialog closed).
+  saveLayoutFor: string | null;
+  setSaveLayoutFor: (sessionId: string | null) => void;
+
   // The "add an icon to the library" dialog (global, not session-specific).
   addIconOpen: boolean;
   setAddIconOpen: (open: boolean) => void;
@@ -218,6 +237,11 @@ export const useUI = create<UIState>((set) => ({
 
   notificationsOpen: false,
   setNotificationsOpen: (open) => set({ notificationsOpen: open }),
+
+  devicesOpen: false,
+  setDevicesOpen: (open) => set({ devicesOpen: open }),
+  linkOpen: false,
+  setLinkOpen: (open) => set({ linkOpen: open }),
   openNotifications: () => set({ notificationsOpen: true }),
 
   sessionsOpen: false,
@@ -306,6 +330,14 @@ export const useUI = create<UIState>((set) => ({
   sessionNotes: null,
   openSessionNotes: (sessionId) => set({ sessionNotes: sessionId }),
   closeSessionNotes: () => set({ sessionNotes: null }),
+
+  boardOpen: false,
+  setBoardOpen: (boardOpen) => set({ boardOpen }),
+
+  worktreesFor: null,
+  setWorktreesFor: (worktreesFor) => set({ worktreesFor }),
+  saveLayoutFor: null,
+  setSaveLayoutFor: (saveLayoutFor) => set({ saveLayoutFor }),
 
   addIconOpen: false,
   setAddIconOpen: (open) => set({ addIconOpen: open }),

@@ -6,13 +6,16 @@ import {
   useSessions,
   splitShares,
   dividerShare,
+  growPane,
+  terminalEnv,
   type Session,
   type PaneGroup,
   type LayoutNode,
   type Terminal,
 } from "@/store/sessions";
 import { shortcutLabel } from "@/store/keybindings";
-import { createSession, closeSession } from "@/lib/pty";
+import { createSession, closeSession, liveTerminals } from "@/lib/pty";
+import { launchersLoaded, useLaunchers } from "@/store/launchers";
 import { clearActivity, noteBurst } from "@/lib/activity";
 import { createTerminalActivity, AGENT_QUIET_MS } from "@/lib/termActivity";
 import { notify } from "@/store/notifications";
@@ -23,6 +26,7 @@ import {
   terminalTitleFromOutput,
 } from "@/lib/ansi";
 import { createClipboardSink } from "@/lib/clipboard";
+import { createTriggerScanner } from "@/lib/triggers";
 import { TerminalPane } from "./TerminalPane";
 import { usePrefs } from "@/store/prefs";
 import { terminalScheme } from "@/lib/theme";
@@ -261,6 +265,7 @@ export function TerminalArea() {
   const hasActive = active !== undefined;
   const schemeBg = terminalScheme(usePrefs((s) => s.terminalScheme)).background;
   const dimInactive = usePrefs((s) => s.dimInactivePanes);
+  const growActive = usePrefs((s) => s.growActivePane);
   const setActiveGroup = useSessions((s) => s.setActiveGroup);
   useMaximizeAnimation(active);
   // Append-only order of mounted pane ids, so a tab reorder or cross-pane move
@@ -288,6 +293,37 @@ export function TerminalArea() {
     return () => clearTimeout(t);
   }, []);
 
+  // Restored terminals the daemon no longer runs, as after a reboot, stay
+  // dormant until shown, so a large restore starts only what is on screen.
+  // Asked once, before any background listener attaches and starts one.
+  const [restoreChecked, setRestoreChecked] = useState(false);
+  useEffect(() => {
+    if (!warm || !hydrated || restoreChecked) return;
+    const { sessions, activeSessionId } = useSessions.getState();
+    const hidden = sessions.flatMap((session) =>
+      session.groups.flatMap((g) =>
+        g.terminals
+          .filter((t) => !t.exited && !(session.id === activeSessionId && paneShows(session, g, t))),
+      ),
+    );
+    void Promise.all([liveTerminals(hidden.map((t) => t.id)), launchersLoaded])
+      .then(([live]) => {
+        const alive = new Set(live);
+        const eager = new Set(
+          useLaunchers.getState().launchers.filter((l) => l.startOnRestore).map((l) => l.id),
+        );
+        useSessions
+          .getState()
+          .markDormant(
+            hidden
+              .filter((t) => !alive.has(t.id) && !(t.launcher && eager.has(t.launcher)))
+              .map((t) => t.id),
+          );
+      })
+      .catch(() => {})
+      .finally(() => setRestoreChecked(true));
+  }, [warm, hydrated, restoreChecked]);
+
   const rendered = active ? [active] : [];
 
   // Refresh the append-only pane order: keep still-mounted ids in place, append
@@ -311,7 +347,9 @@ export function TerminalArea() {
       {rendered.map((session) => {
         const rects = session.maximized
           ? { [session.activeGroupId]: FULL_RECT }
-          : layoutRects(session.layout);
+          : layoutRects(
+              growActive ? growPane(session.layout, session.activeGroupId) : session.layout,
+            );
         const sessionActive = session.id === activeSessionId;
         // The session's mounted panes with their group's rect + view state, in
         // the stable render order.
@@ -356,6 +394,8 @@ export function TerminalArea() {
             })}
             {sessionActive &&
               !session.maximized &&
+              // A drag would store the grown sizes as the pane's own.
+              !growActive &&
               layoutDividers(session.layout).map((d) => (
                 <SplitHandle
                   key={`${d.path.join(".")}:${d.index}`}
@@ -392,7 +432,7 @@ export function TerminalArea() {
           </div>
         );
       })}
-      {warm && <DaemonBackgroundListeners />}
+      {restoreChecked && <DaemonBackgroundListeners />}
 
       {!hydrated ? (
         <LoadingPulse />
@@ -417,7 +457,7 @@ function useBackgroundTerminals(): ListenedTerminal[] {
       const sessionActive = session.id === s.activeSessionId;
       for (const group of session.groups) {
         for (const t of group.terminals) {
-          if (sessionActive && paneShows(session, group, t)) continue;
+          if (t.dormant || (sessionActive && paneShows(session, group, t))) continue;
           const o = old.get(t.id);
           next.push(
             o && o.command === t.command && o.args === t.args && o.cwd === t.cwd
@@ -488,12 +528,14 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
     };
 
     const clipboard = createClipboardSink();
+    const scanTriggers = createTriggerScanner(() => usePrefs.getState().outputTriggers);
     createSession(
       {
         id: terminal.id,
         command: terminal.command,
         args: terminal.args,
         cwd: terminal.cwd,
+        env: terminalEnv(terminal.id),
         cols: 80,
         rows: 24,
         // The listener only needs the title out of the past output, not the
@@ -520,6 +562,8 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
           // A program can copy from a tab you aren't looking at, same as it
           // can from the one you are.
           clipboard(msg.data);
+          if (visible && activity.isReplaySettled())
+            for (const text of scanTriggers(msg.data)) activity.noteMessage(text);
           // Waiting-for-input fallback: a sustained work burst arms it, then
           // AGENT_QUIET_MS of silence while still busy fires it once. No screen
           // buffer here, so it works off output bursts rather than screen text.

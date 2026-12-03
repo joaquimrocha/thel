@@ -11,7 +11,14 @@ import {
 } from "@/store/sessions";
 import { usePrefs } from "@/store/prefs";
 import { useUI } from "@/store/ui";
-import { type Launcher, getDefaultLauncher } from "@/store/launchers";
+import {
+  type Launcher,
+  getDefaultLauncher,
+  useLaunchers,
+  SHELL_LAUNCHER,
+} from "@/store/launchers";
+import { enqueueInput } from "@/store/inputQueue";
+import { buildLayout, type SessionLayout } from "@/lib/sessionLayouts";
 
 /** A path's last part. `\` separates parts on Windows only: elsewhere a
  * folder name can hold it. */
@@ -126,6 +133,7 @@ async function makeTerminal(
     id: crypto.randomUUID(),
     title: launcher.name,
     defaultTitle: launcher.name,
+    launcher: launcher.id,
     command,
     args,
     cwd: session.startIn ?? session.cwd,
@@ -178,6 +186,52 @@ export async function createSessionInDir(opts: {
   repoRoot?: string;
   name?: string;
   launcher?: Launcher;
+  // Open the session with this saved layout's panes and launchers.
+  layout?: SessionLayout;
+  // Run this command line in a Setup tab, for a worktree just created from
+  // the main checkout `repo`.
+  setup?: { command: string; repo: string };
+  // Queued for the session's first terminal: the task for its agent.
+  firstInput?: string;
+}) {
+  const session = await (opts.layout
+    ? createSessionWithLayout({ ...opts, layout: opts.layout })
+    : createSessionWithLauncher(opts));
+  const first = session && useSessions.getState().sessions.find((s) => s.id === session.id)?.groups[0];
+  if (first?.activeTerminalId && opts.firstInput) enqueueInput(first.activeTerminalId, opts.firstInput);
+  if (session && opts.setup?.command.trim()) await addSetupTerminal(session, opts.setup);
+  return session;
+}
+
+// The setup command gets a tab of its own, behind the session's first
+// terminal: its output stays readable, and the tab notifies when it is done.
+async function addSetupTerminal(session: Session, setup: { command: string; repo: string }) {
+  const store = useSessions.getState();
+  const first = store.sessions.find((s) => s.id === session.id)?.groups[0];
+  const launcher: Launcher = {
+    id: "setup",
+    name: "Setup",
+    // Exported, so the shell left open after the command has it too.
+    command: `export THEL_REPO_DIR=${shQuote(setup.repo)}; ${setup.command}`,
+  };
+  try {
+    const term = await makeTerminal(launcher, {
+      id: session.id,
+      name: session.name,
+      cwd: session.cwd,
+    });
+    store.addTerminal(session.id, term, first?.id);
+    if (first?.activeTerminalId) store.setActiveTerminal(session.id, first.activeTerminalId);
+  } catch (e) {
+    showLaunchError(launcher, e);
+  }
+}
+
+async function createSessionWithLauncher(opts: {
+  cwd: string;
+  repoRoot?: string;
+  name?: string;
+  launcher?: Launcher;
 }) {
   const store = useSessions.getState();
   const launcher = opts.launcher ?? getDefaultLauncher();
@@ -219,6 +273,42 @@ export async function createSessionInDir(opts: {
   return session;
 }
 
+// A launcher that is gone since the layout was saved becomes a plain shell,
+// and one that no longer opens a terminal is left out.
+async function createSessionWithLayout(opts: {
+  cwd: string;
+  repoRoot?: string;
+  name?: string;
+  layout: SessionLayout;
+}) {
+  const store = useSessions.getState();
+  const session = store.addSession({
+    name: opts.name ?? sessionNameForDir(opts.cwd),
+    cwd: opts.cwd,
+    repoRoot: opts.repoRoot,
+  });
+  const ctx = { id: session.id, name: session.name, cwd: opts.cwd };
+  const { launchers } = useLaunchers.getState();
+  try {
+    const panes = await buildLayout(opts.layout, async (name) => {
+      const launcher = launchers.find((l) => l.name === name) ?? SHELL_LAUNCHER;
+      return isAppLauncher(launcher) ? null : makeTerminal(launcher, ctx);
+    });
+    store.setSessionPanes(session.id, panes);
+  } catch (e) {
+    useSessions.getState().removeSession(session.id);
+    useUI.getState().requestConfirm({
+      title: `Couldn't open the layout “${opts.layout.name}”`,
+      description: e instanceof Error ? e.message : String(e),
+      okOnly: true,
+      onConfirm: () => {},
+    });
+    return null;
+  }
+  void refreshSessionGit(session.id);
+  return session;
+}
+
 /**
  * Where a new terminal in this session should start: where the terminal you
  * were last in has got to, falling back to the session's own directory when
@@ -234,11 +324,12 @@ async function newTerminalCwd(session: Session): Promise<string | undefined> {
   return cwd || session.cwd;
 }
 
-/** Add a terminal to the active session, following the terminal you were last
- * in. Targets the given split group, or the active one when omitted. */
-export async function addTerminal(launcher?: Launcher, groupId?: string) {
+/** Add a terminal to a session, the active one by default, following the
+ * terminal you were last in. Targets the given split group, or the session's
+ * active one when omitted. A session given by id is not switched to. */
+export async function addTerminal(launcher?: Launcher, groupId?: string, sessionId?: string) {
   const store = useSessions.getState();
-  const session = store.sessions.find((s) => s.id === store.activeSessionId);
+  const session = store.sessions.find((s) => s.id === (sessionId ?? store.activeSessionId));
   if (!session) return; // no active session; the UI opens the dialog instead
   const l = launcher ?? getDefaultLauncher();
   const ctx = {
@@ -252,21 +343,24 @@ export async function addTerminal(launcher?: Launcher, groupId?: string) {
       await launchDetached(l, ctx);
       return;
     }
-    store.addTerminal(session.id, await makeTerminal(l, ctx), groupId);
+    store.addTerminal(session.id, await makeTerminal(l, ctx), groupId, sessionId !== undefined);
   } catch (e) {
     showLaunchError(l, e);
   }
 }
 
 /** Split a pane into a new terminal pane in the given direction ("row" = right,
- * "col" = down). Targets the given pane, or the active one when omitted. */
+ * "col" = down). Targets the given pane, or the active one when omitted, in a
+ * session, the active one by default. A session given by id is not switched
+ * to. */
 export async function splitPane(
   groupId?: string,
   dir: SplitDir = "row",
   launcher?: Launcher,
+  sessionId?: string,
 ) {
   const store = useSessions.getState();
-  const session = store.sessions.find((s) => s.id === store.activeSessionId);
+  const session = store.sessions.find((s) => s.id === (sessionId ?? store.activeSessionId));
   if (!session) return;
   const l = launcher ?? getDefaultLauncher();
   const ctx = {
@@ -280,7 +374,7 @@ export async function splitPane(
       await launchDetached(l, ctx);
       return;
     }
-    store.splitGroup(session.id, await makeTerminal(l, ctx), dir, groupId);
+    store.splitGroup(session.id, await makeTerminal(l, ctx), dir, groupId, sessionId !== undefined);
   } catch (e) {
     showLaunchError(l, e);
   }

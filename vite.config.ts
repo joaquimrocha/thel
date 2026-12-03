@@ -48,6 +48,8 @@ export default defineConfig(({ command }) => ({
     // tripped a React/Radix init-order error, so keep one chunk and just lift
     // the cosmetic size warning.
     chunkSizeWarningLimit: 1024,
+    // The phone page (mobile.html) is served by web.rs to the user's tailnet.
+    rollupOptions: { input: ["index.html", "mobile.html"] },
   },
   server: {
     port: 1420,

@@ -6,6 +6,7 @@ import {
   closeAllTerminals,
   swapActivePane,
   evenActiveSplits,
+  reopenClosedTerminal,
   cycleTerminal,
   cycleSession,
   cyclePane,
@@ -13,6 +14,7 @@ import {
   moveSession,
   renameActiveTerminal,
   toggleActiveTerminalMute,
+  queueInputForActiveTerminal,
   openActiveSessionSettings,
   toggleActiveSessionUsage,
   toggleActiveSessionNotes,
@@ -131,6 +133,16 @@ export const SHORTCUTS: Shortcut[] = [
     repeatThrottleMs: 500,
   },
   {
+    id: "reopen-terminal",
+    description: "Reopen closed terminal",
+    // A browser's reopen-tab key; Ctrl+Shift+T is already New terminal.
+    defaultCombo: def(
+      { code: "KeyT", meta: true, shift: true },
+      { code: "KeyT", ctrl: true, shift: true, alt: true },
+    ),
+    run: () => reopenClosedTerminal(),
+  },
+  {
     id: "close-all-terminals",
     description: "Close all terminals",
     defaultCombo: def(
@@ -156,6 +168,16 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyM", ctrl: true, alt: true },
     ),
     run: () => toggleActiveTerminalMute(),
+  },
+  {
+    id: "queue-input",
+    description: "Queue input for the terminal",
+    // Enter, since it sends a line, only later.
+    defaultCombo: def(
+      { code: "Enter", meta: true, alt: true },
+      { code: "Enter", ctrl: true, alt: true },
+    ),
+    run: () => queueInputForActiveTerminal(),
   },
   {
     id: "close-session",
@@ -487,6 +509,16 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyB", ctrl: true, alt: true },
     ),
     run: () => ui().toggleSidebarMenu(),
+  },
+  {
+    id: "status-board",
+    description: "Status board",
+    // A for all sessions, or agents.
+    defaultCombo: def(
+      { code: "KeyA", meta: true, shift: true },
+      { code: "KeyA", ctrl: true, shift: true },
+    ),
+    run: () => ui().setBoardOpen(!ui().boardOpen),
   },
   {
     id: "notifications",

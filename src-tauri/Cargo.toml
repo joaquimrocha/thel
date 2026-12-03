@@ -34,6 +34,18 @@ vt100 = "0.15"
 # Daemon detach (setsid, SIGHUP ignore) and, later, the SO_PEERCRED check.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# Phone access (web.rs): the page and its WebSocket, on the tokio runtime
+# Tauri already runs.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+# HTTPS for browser access, with a certificate from `tailscale cert`.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+# SHA-256 for the linked devices' keys; tokio-rustls already builds it.
+ring = "0.17"
+
+# Browser access tests call its router directly.
+[target.'cfg(unix)'.dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
 
 # Present the window with the XDG activation token from a clicked notification,
 # so Wayland lets it raise (gtk_window().set_startup_id + present). Matches the

@@ -14,6 +14,8 @@ export interface Terminal {
   // Runtime-only (not persisted): the title the running program set via the OSC
   // title escape (like GNOME Terminal shows). Drives the tab name unless renamed.
   procTitle?: string;
+  // Id of the launcher that made it, for its start-on-restore setting.
+  launcher?: string;
   // Resolved spawn parameters; set once when the terminal is created.
   command: string;
   args: string[];
@@ -39,6 +41,10 @@ export interface Terminal {
   // startup bell (which storms on a 100-terminal restore). Reset on reload since
   // it isn't persisted. See notify().
   interacted?: boolean;
+  // Runtime-only: restored, but the daemon runs no process for it, and none
+  // starts until a pane shows it. Saves a shell per terminal on a restore.
+  // False once a pane started it.
+  dormant?: boolean;
   // Per-terminal zoom as a px offset from the system font size; persisted so a
   // terminal reopens at its set zoom. Undefined falls back to the default zoom.
   zoom?: number;
@@ -131,6 +137,41 @@ export function resizeSplitAt(
   return { ...node, children };
 }
 
+/** The share of a split that the child holding the focused pane takes when
+ * the focused pane grows. */
+export const GROWN_SHARE = 0.7;
+
+const grownCache = new WeakMap<LayoutNode, Map<string, LayoutNode>>();
+
+/**
+ * The layout as drawn while the focused pane grows: in every split around
+ * pane `group`, the child that holds it takes GROWN_SHARE and the others
+ * keep their proportions in what is left. A child already larger stays as
+ * it is. One result object per layout and pane, so callers can cache on it.
+ */
+export function growPane(layout: LayoutNode, group: string): LayoutNode {
+  let byGroup = grownCache.get(layout);
+  if (!byGroup) grownCache.set(layout, (byGroup = new Map()));
+  let grown = byGroup.get(group);
+  if (!grown) byGroup.set(group, (grown = grow(layout, group) ?? layout));
+  return grown;
+}
+
+// Undefined when `node` does not hold the pane.
+function grow(node: LayoutNode, group: string): LayoutNode | undefined {
+  if (node.t === "leaf") return node.group === group ? node : undefined;
+  const grownChildren = node.children.map((c) => grow(c, group));
+  const at = grownChildren.findIndex(Boolean);
+  if (at < 0) return undefined;
+  const shares = splitShares(node);
+  const rest = (1 - GROWN_SHARE) / (1 - shares[at]);
+  const sizes =
+    shares[at] >= GROWN_SHARE
+      ? shares
+      : shares.map((s, i) => (i === at ? GROWN_SHARE : s * rest));
+  return { ...node, sizes, children: node.children.map((c, i) => grownChildren[i] ?? c) };
+}
+
 /** The layout with every split even. Returns `node` itself when nothing changes. */
 export function evenLayout(node: LayoutNode): LayoutNode {
   if (node.t === "leaf") return node;
@@ -155,6 +196,10 @@ export interface Session {
   // sessions apart. Replaces the status dot while idle; the dot returns (pulsing)
   // while a command runs.
   icon?: string;
+  // First of SESSION_PORT_STEP TCP ports no other session of this window has.
+  // Its terminals get it as $THEL_PORT, so two worktrees' dev servers do not
+  // fight over one port.
+  port?: number;
   // Runtime-only (refreshed from git, not persisted).
   branch?: string;
   dirty?: boolean;
@@ -173,6 +218,27 @@ export interface SessionInit {
   cwd?: string;
   repoRoot?: string;
   repoMain?: string;
+}
+
+export const SESSION_PORT_BASE = 3100;
+export const SESSION_PORT_STEP = 10;
+
+// ponytail: unique within this window only, and never checked against what is
+// listening. Ask the daemon for a free block if another profile's sessions or
+// outside programs collide.
+function freePort(sessions: Session[]): number {
+  const taken = new Set(sessions.map((s) => s.port));
+  let port = SESSION_PORT_BASE;
+  while (taken.has(port)) port += SESSION_PORT_STEP;
+  return port;
+}
+
+/** The environment for terminal `id`, from the session that holds it. */
+export function terminalEnv(id: string): Record<string, string> | undefined {
+  const port = useSessions
+    .getState()
+    .sessions.find((s) => sessionTerminals(s).some((t) => t.id === id))?.port;
+  return port ? { THEL_PORT: String(port) } : undefined;
 }
 
 // A session with one pane that holds `terminals`.
@@ -300,7 +366,14 @@ export interface SessionState {
   ) => void;
 
   // groupId defaults to the session's active group.
-  addTerminal: (sessionId: string, term: Terminal, groupId?: string) => void;
+  // Replace a session's panes and split tree, as a saved layout opens them.
+  setSessionPanes: (
+    sessionId: string,
+    panes: Pick<Session, "groups" | "layout" | "activeGroupId">,
+  ) => void;
+  // Adds `term` to a pane of the session (its active one by default) and
+  // shows the session, unless `stay` keeps the window on the one it shows.
+  addTerminal: (sessionId: string, term: Terminal, groupId?: string, stay?: boolean) => void;
   // Shows a terminal something else started (`thel session`) without taking
   // the user away from what they look at: into an existing session's active
   // pane, or as a new session. Returns the session that holds it, undefined
@@ -310,12 +383,13 @@ export interface SessionState {
     place: { sessionId: string } | { name: string; cwd: string },
   ) => string | undefined;
   // Open `term` in a new pane split off `targetGroupId` (or the active pane) in
-  // the given direction.
+  // the given direction, and show the session, unless `stay`.
   splitGroup: (
     sessionId: string,
     term: Terminal,
     dir: SplitDir,
     targetGroupId?: string,
+    stay?: boolean,
   ) => void;
   renameTerminal: (terminalId: string, title: string) => void;
   setProcTitle: (terminalId: string, title: string) => void;
@@ -361,6 +435,9 @@ export interface SessionState {
   setBusy: (terminalId: string, value: boolean) => void;
   setPorts: (terminalId: string, ports: ListenPort[]) => void;
   setIdle: (terminalId: string, value: boolean) => void;
+  // Waking a terminal lets it start, and keeps a later markDormant off it.
+  markDormant: (terminalIds: string[]) => void;
+  wake: (terminalId: string) => void;
   markInteracted: (terminalId: string) => void;
   // zoom = undefined resets the terminal to the default zoom.
   setZoom: (terminalId: string, zoom: number | undefined) => void;
@@ -452,7 +529,10 @@ export const useSessions = create<SessionState>((set, get) => ({
   hydrated: false,
 
   addSession: (init) => {
-    const session = newSession({ ...init, name: init?.name ?? `Session ${get().sessions.length + 1}` });
+    const session = {
+      ...newSession({ ...init, name: init?.name ?? `Session ${get().sessions.length + 1}` }),
+      port: freePort(get().sessions),
+    };
     set((s) => ({
       sessions: [...s.sessions, session],
       activeSessionId: session.id,
@@ -533,9 +613,14 @@ export const useSessions = create<SessionState>((set, get) => ({
       };
     }),
 
-  addTerminal: (sessionId, term, groupId) =>
+  setSessionPanes: (sessionId, panes) =>
     set((s) => ({
-      activeSessionId: sessionId,
+      sessions: s.sessions.map((x) => (x.id === sessionId ? { ...x, ...panes } : x)),
+    })),
+
+  addTerminal: (sessionId, term, groupId, stay) =>
+    set((s) => ({
+      activeSessionId: stay ? s.activeSessionId : sessionId,
       sessions: s.sessions.map((ss) => {
         if (ss.id !== sessionId) return ss;
         const gid = groupId ?? ss.activeGroupId;
@@ -588,9 +673,9 @@ export const useSessions = create<SessionState>((set, get) => ({
     return session.id;
   },
 
-  splitGroup: (sessionId, term, dir, targetGroupId) =>
+  splitGroup: (sessionId, term, dir, targetGroupId, stay) =>
     set((s) => ({
-      activeSessionId: sessionId,
+      activeSessionId: stay ? s.activeSessionId : sessionId,
       sessions: s.sessions.map((ss) => {
         if (ss.id !== sessionId) return ss;
         const target = targetGroupId ?? ss.activeGroupId;
@@ -883,6 +968,16 @@ export const useSessions = create<SessionState>((set, get) => ({
 
   setIdle: (terminalId, value) =>
     set((s) => patched(s, terminalId, { idle: value })),
+  markDormant: (terminalIds) =>
+    set((s) => {
+      const ids = new Set(terminalIds);
+      const sessions = updateTerminals(s.sessions, (t) =>
+        ids.has(t.id) && t.dormant === undefined ? { ...t, dormant: true } : t,
+      );
+      return sessions === s.sessions ? s : { sessions };
+    }),
+  wake: (terminalId) =>
+    set((s) => patched(s, terminalId, { dormant: false })),
 
   markInteracted: (terminalId) =>
     set((s) => patched(s, terminalId, { interacted: true })),

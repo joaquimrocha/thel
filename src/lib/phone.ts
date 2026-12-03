@@ -1,0 +1,214 @@
+import { invoke } from "@tauri-apps/api/core";
+import { create } from "zustand";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { terminalDisplayTitle, useSessions } from "@/store/sessions";
+import { usePrefs } from "@/store/prefs";
+import { useTheme } from "@/store/theme";
+import { sessionDotState, terminalDotState, type DotState } from "@/components/StatusDot";
+import { terminalFontFamily, zoomedFontSize } from "@/lib/theme";
+import { addTerminal, splitPane } from "@/lib/launch";
+import { closeTerminal } from "@/lib/actions";
+import { useProfiles } from "@/store/profiles";
+import { itemSessions, sidebarItems } from "@/lib/sessionGroups";
+import type { TabState, WindowReport } from "@/mobile/sessions";
+
+/** Browser access as the app sees it (web::WebStatus). */
+export interface PhoneStatus {
+  /** The address for the owner's other devices on the tailnet. */
+  url: string | null;
+  /** The address for a browser on this computer. */
+  local_url: string | null;
+  /** Why the last start failed, or why other devices can't reach it. */
+  error: string | null;
+  /** When the HTTPS certificate expires (seconds since the epoch), while
+   * other devices get HTTPS. */
+  https_until: number | null;
+  /** The devices linked to use the page, while it is on. */
+  devices: LinkedDevice[];
+  /** A device or browser that asked to link and waits for the user to
+   * confirm. */
+  link_request: { name: string; code: string } | null;
+}
+
+/** A device or a browser on this computer that can use the page
+ * (web::LinkedDevice). */
+export interface LinkedDevice {
+  id: string;
+  /** Its Tailscale name when it linked, or its browser's on this computer. */
+  name: string;
+  /** When it linked, in seconds since the epoch. */
+  linked: number;
+  /** Whether it uses the page now: it has a terminal open, or asked for
+   * anything in the last few seconds. */
+  connected: boolean;
+}
+
+export const NO_PHONE: PhoneStatus = {
+  url: null,
+  local_url: null,
+  error: null,
+  https_until: null,
+  devices: [],
+  link_request: null,
+};
+
+/** This window's latest PhoneStatus (polled by usePhoneStatusPoll). */
+export const usePhoneStatus = create<{ status: PhoneStatus; set: (s: PhoneStatus) => void }>((set) => ({
+  status: NO_PHONE,
+  set: (status) => set({ status }),
+}));
+
+export const phoneStatus = () => invoke<PhoneStatus>("web_status");
+export const startPhone = () => invoke<PhoneStatus>("web_start");
+export const stopPhone = () => invoke<void>("web_stop");
+
+/** Starts linking a device: resolves to the one-time code its QR carries. */
+export const startLink = () => invoke<string>("web_link_start");
+/** Links the device that asked, once the user checked its match code. */
+export const confirmLink = () => invoke<void>("web_link_confirm");
+/** Ends linking, refusing a device that asked. */
+export const cancelLink = () => invoke<void>("web_link_cancel");
+/** Forgets a linked device and ends its open terminals. */
+export const unlinkDevice = (id: string) => invoke<void>("web_unlink", { id });
+
+/** Gets an HTTPS certificate for this machine's Tailscale name (the system
+ * asks for the user's password), then restarts browser access to use it. */
+export async function getPhoneCert(): Promise<PhoneStatus> {
+  await invoke<void>("web_get_cert");
+  await stopPhone();
+  return startPhone();
+}
+
+/** Starts the terminals the phone page asks for, among this window's
+ * restored ones that wait to be shown (Terminal.dormant). Resolves to the
+ * function that stops listening. */
+export function listenPhoneStarts(): Promise<() => void> {
+  return listen<string[]>("phone-start-terminals", (e) => {
+    const asked = new Set(e.payload);
+    const { sessions, wake } = useSessions.getState();
+    for (const s of sessions)
+      for (const g of s.groups) for (const t of g.terminals) if (t.dormant && asked.has(t.id)) wake(t.id);
+  });
+}
+
+// Idle shows as running unless the user wants idle marked, as StatusDot does.
+const shownDot = (d: DotState): DotState => (d === "idle" && !usePrefs.getState().markIdle ? "running" : d);
+
+/** What this window shows, for the browser page: its profile, and its
+ * sessions in sidebar order with their repo group, tabs and splits. */
+export function windowReport(): WindowReport {
+  const { profiles, currentId } = useProfiles.getState();
+  const profile = profiles.find((p) => p.id === currentId) ?? { id: currentId, name: currentId };
+  const sessions = sidebarItems(useSessions.getState().sessions).flatMap((item) =>
+    itemSessions(item).map((s) => ({
+      id: s.id,
+      name: s.name,
+      dot: shownDot(sessionDotState(s)),
+      branch: s.branch ?? null,
+      dirty: !!s.dirty,
+      group: item.t === "group" ? { key: item.group.key, name: item.group.name } : null,
+      layout: s.layout,
+      groups: s.groups.map((g) => ({
+        id: g.id,
+        active: g.activeTerminalId ?? null,
+        tabs: g.terminals.map((t) => ({
+          id: t.id,
+          name: terminalDisplayTitle(t),
+          state: (t.exited ? "exited" : t.dormant ? "dormant" : "live") as TabState,
+          dot: shownDot(terminalDotState(t)),
+        })),
+      })),
+    })),
+  );
+  const prefs = usePrefs.getState();
+  const look = {
+    dark: useTheme.getState().theme === "dark",
+    fontFamily: terminalFontFamily(prefs.fontFamily),
+    fontSize: zoomedFontSize(prefs.terminalZoom),
+    scheme: prefs.terminalScheme,
+  };
+  return { profile, profiles, sessions, look };
+}
+
+/** A change to the window's sessions, asked by the browser page (web.rs
+ * PageAction). Names only ids, a split direction and a name, never what to
+ * run: a new terminal runs the session's default. */
+export type PageAction =
+  | { action: "new-tab"; session: string; group: string }
+  | { action: "split"; session: string; group: string; dir: "row" | "col" }
+  | { action: "close-tab"; session: string; terminal: string }
+  | { action: "rename-tab"; session: string; terminal: string; name: string }
+  | { action: "rename-session"; session: string; name: string };
+
+/** Does what the page asks, if this window has the session. */
+export function doPageAction(a: PageAction) {
+  const store = useSessions.getState();
+  const session = store.sessions.find((s) => s.id === a.session);
+  if (!session) return;
+  const owns = (terminal: string) => session.groups.some((g) => g.terminals.some((t) => t.id === terminal));
+  const hasGroup = (group: string) => session.groups.some((g) => g.id === group);
+  switch (a.action) {
+    case "new-tab":
+      if (hasGroup(a.group)) void addTerminal(undefined, a.group, session.id);
+      break;
+    case "split":
+      if (hasGroup(a.group)) void splitPane(a.group, a.dir === "col" ? "col" : "row", undefined, session.id);
+      break;
+    case "close-tab":
+      if (owns(a.terminal)) void closeTerminal(a.terminal);
+      break;
+    case "rename-tab":
+      if (owns(a.terminal)) store.renameTerminal(a.terminal, a.name);
+      break;
+    case "rename-session":
+      store.renameSession(session.id, a.name);
+      break;
+  }
+}
+
+// Coalesces a burst of store changes (a drag, typing that renames a tab).
+const REPORT_DEBOUNCE_MS = 500;
+
+// Set once this window left the page for good.
+let windowWithdrawn = false;
+
+/** Takes this window out of the browser page, for a window that is closing
+ * and won't come back. */
+export async function withdrawWindow() {
+  windowWithdrawn = true;
+  await invoke("report_window", { report: null }).catch(() => {});
+}
+
+/** Keeps the browser page's copy of this window current, and opens a
+ * profile's window when the page asks. Returns the function that stops. */
+export function startWindowReports(): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let last = "";
+  const report = () => {
+    timer = undefined;
+    if (windowWithdrawn) return;
+    const r = windowReport();
+    const key = JSON.stringify(r);
+    if (key === last) return;
+    last = key;
+    void invoke("report_window", { report: r }).catch(() => {});
+  };
+  report();
+  // A pending report is left to fire, not pushed back: titles and busy
+  // states change the store often enough to hold it back for good.
+  const later = () => {
+    timer ??= setTimeout(report, REPORT_DEBOUNCE_MS);
+  };
+  const unsubscribe = [useSessions.subscribe(later), useProfiles.subscribe(later), usePrefs.subscribe(later), useTheme.subscribe(later)];
+  const opening = getCurrentWindow().listen<string>("phone-open-profile", (e) => {
+    void useProfiles.getState().switchProfile(e.payload);
+  });
+  const acting = listen<PageAction>("phone-action", (e) => doPageAction(e.payload));
+  return () => {
+    clearTimeout(timer);
+    for (const u of unsubscribe) u();
+    void opening.then((u) => u());
+    void acting.then((u) => u());
+  };
+}

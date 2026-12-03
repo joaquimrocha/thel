@@ -39,19 +39,64 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   sessions off and a window's terminals stop with it instead.
 - **Worktree-aware sessions.** Anchor a session to a folder or git worktree, or
   create a new worktree right from the New Session dialog.
+- **Worktree cleanup.** Worktrees… in a session's menu lists the repo's
+  linked worktrees and says which have a session, which have uncommitted
+  changes and which are unused. One button removes every unused one. A
+  worktree with changes asks first, and branches are always kept.
+- **Worktree setup command.** Give a repo a setup command under Options in
+  New Session, like `pnpm install && cp $THEL_REPO_DIR/.env .`, and every
+  new worktree of that repo runs it in a Setup tab beside its first
+  terminal. `$THEL_REPO_DIR` is the repo's main checkout. The tab notifies
+  when the command is done.
+- **A port per session.** Every session gets a block of 10 TCP ports no
+  other session of the window has, and its terminals see the first one as
+  `$THEL_PORT` (3100, 3110, and so on). Start dev servers with it, or write
+  it to `.env` in the setup command, and two worktrees stop fighting over
+  port 3000. The session's menu copies it.
 - **Splits and tabs.** Divide a session into split panes, each with its own tab
   strip of terminals. Drag tabs to reorder them or move them between panes, and
   drag the line between panes to resize them, or even them all out with a
-  shortcut. Panes without focus are dimmed (a setting turns it off). Maximize a
+  shortcut. Panes without focus are dimmed (a setting turns it off), and an
+  opt-in setting grows the pane with focus to most of the room, so you can
+  keep many agents in view and read the one you are in. Maximize a
   pane to see it alone, swap a pane with the next one, or close the terminals to
-  a tab's right from its menu. A new terminal opens wherever the one you were
+  a tab's right from its menu. A shortcut reopens the last terminal you closed,
+  in the folder it had got to. A new terminal opens wherever the one you were
   last in had got to; a setting pins them to the session's own folder instead.
+- **Saved layouts.** Save a session's panes, splits and the launcher of each
+  terminal from its sidebar menu, then pick that layout in New Session to
+  open another session the same way: an agent beside a dev server and a
+  shell, on a new worktree, in one step. New Session starts with the
+  layout the last session used, or with the one starred in Settings >
+  Sessions, so new sessions can open with another launcher than the one
+  `+` uses. Layouts are deleted there too.
+- **Status board.** Ctrl+Shift+A (⌘⇧A) shows every session of the window
+  in three columns: needs you, working and idle. A card that needs you says
+  which terminal asked, what it said and how long ago, and cards show the
+  branch and any queued input. Pick a card with the mouse or the arrow keys
+  to go to that terminal.
 - **Status and notifications.** A live "working" dot while a command runs, and
   auto-detected attention: a finished command, a bell, a coding agent that's
   done and waiting, or an exit. Raises an in-app dot plus an OS banner when the
   window is unfocused; tune which events notify in settings, or mute a noisy
   terminal from its tab. An opt-in setting moves a session that notifies to the
   top of the list. Programs reporting OSC progress get a bar on their tab.
+- **Queued input.** Line up input for a terminal from its tab menu or with
+  Ctrl+Alt+Enter (⌘⌥Enter): each line is typed in, with Enter, the next
+  time the terminal prints nothing for 3 seconds. One line per quiet spell, so
+  a coding agent gets its next task when it finishes the current one. Typing
+  in the terminal yourself holds the queue back the same way. A turn the
+  queue answers raises no "waiting" alert. The tab shows how many lines are
+  waiting. A queue can be held until a time of day, so `continue` goes to an
+  agent once its usage limit has reset.
+- **First input.** New Session takes a first input, like the task for a
+  coding agent. It is queued for the session's first terminal and typed in
+  once the program there has started and gone quiet, so a new worktree and
+  its agent's task are one step.
+- **Output triggers.** Give thel regular expressions in Settings >
+  Notifications, like `error|FAILED` or `\(y/n\)`, and a terminal you are
+  not watching notifies when it prints a matching line, with that line as
+  the message. A prompt that waits without a line break matches too.
 - **Find in output.** Search a terminal's scrollback forwards and backwards
   without leaving the keyboard, matching case or a regular expression if you
   like. Every match is highlighted and the bar counts them. The bar belongs to
@@ -78,6 +123,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Copy mode.** Select and copy scrollback without touching the mouse: vi-style
   motions (`hjkl`, `w`/`b`, `0`/`$`, `g`/`G`), Space to start the selection, `y`
   to copy. Entered from a find match, it starts with that match selected.
+  The find shortcut works inside it too: find the text you see, press Esc,
+  and you are back in copy mode on that match, with a selection you had
+  started grown to it.
 - **Copy all output.** Copy a terminal's whole scrollback from the right-click
   menu or a shortcut, with wrapped lines joined back together. Another item
   copies only the last command's output, when the shell marks its prompts with
@@ -156,19 +204,33 @@ See [docs/notifications.md](docs/notifications.md) for the full details.
 ## Driving thel from a terminal
 
 A program in a thel terminal, such as a coding agent, can open sessions and
-terminals, list them, type into them, close them and edit their notes with
-`thel session`:
+terminals, list them, type into them, read them, wait on them, close them and
+edit their notes with `thel session`. That is enough for one agent to drive
+another, whichever agents they are:
 
 ```sh
-id=$(thel session new -n tests -- npm test --watch)
-thel session send-keys -t "$id" q
-thel session note -a "- [ ] fix the flaky login test"
+id=$(thel session new -n reviewer -- codex)
+thel session send-keys -t "$id" "review the diff on this branch" Enter
+thel session wait -t "$id" --idle 10
+thel session read -t "$id" -n 80
 ```
 
 It is off until you turn it on in Settings > Sessions, and works only from
 inside a thel terminal. On Linux, a sandboxed program's requests wait for you
 to allow them in the thel window. On macOS thel is not a sandbox: any program
 in a thel terminal can use it. See [docs/session-cli.md](docs/session-cli.md).
+
+### From another terminal or a phone
+
+`thel attach` shows a running thel terminal in the terminal you run it in,
+such as an SSH session from your phone, and types into it. The terminal stays
+in thel's window too. See [docs/attach.md](docs/attach.md).
+
+**Settings > Remote** serves a page that shows thel's sessions, with their
+tabs and splits, in a web browser: on your phone or other devices over
+Tailscale, and on this computer, each linked once. See
+[docs/phone.md](docs/phone.md). In development, run `pnpm build` once so
+`dist/mobile.html` exists, since `tauri dev` serves the page from `dist/`.
 
 ## Prerequisites
 

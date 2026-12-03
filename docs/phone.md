@@ -1,0 +1,178 @@
+# Browser access
+
+thel can serve a page that shows its sessions and terminals in a web
+browser: on your phone or another computer on your
+[Tailscale](https://tailscale.com) network, and in a browser on thel's own
+computer. Turn it on in **Settings > Remote**. The terminals keep running
+in thel's window while you use them from the page.
+
+The page shows one profile at a time; pick it at the top. Its sessions
+are grouped by repo, as in thel's sidebar with grouping on. It lists the
+sessions with a running terminal; **Show inactive** adds the others, such as
+sessions not shown since thel restarted, whose terminals start only when
+shown. **Start** asks the window to start one, without switching what the
+window shows. A profile whose window is closed has **Open it in thel**,
+which opens its window. The filter box keeps the sessions whose name, repo
+or a tab's name matches.
+
+- **On a wide screen with a mouse** (768 px and up), the page looks like
+  thel's window, in its theme, terminal font and colours: the sessions in a
+  sidebar, and the picked one with its panes and tabs, every pane live.
+  **+** adds a tab to a pane, the split buttons split it, a tab's **X**
+  closes it (asking first while a command runs), and a double click renames
+  a tab or a session. thel's window makes each change, so it shows there
+  too. The session and tab you pick stay in the page, and the window keeps
+  showing its own. Ctrl+Shift+C copies the selection, and Ctrl+Shift+V
+  pastes.
+- **On a phone**, the page goes a step at a time: the repo groups, a
+  group's sessions, a session's tabs, then the terminal, full screen with
+  two rows of keys a phone keyboard lacks or hides: Esc, Tab, Ctrl (applies
+  to the next key), Ctrl+C, the arrows and Enter. These keys scroll the
+  terminal back to the bottom, as typing does. **Select** shows the
+  terminal's text, scrollback included, as plain text: press and hold to
+  select it and copy it with the phone's own menu. **Done** goes back to the
+  terminal.
+
+## On the home screen
+
+The page has a web app manifest, and a tip at the top says how to add it,
+until you close the tip or open the page from its icon.
+
+| Browser | What you get |
+|---|---|
+| Safari on iPhone or iPad | Share > **Add to Home Screen** opens it full screen with thel's icon |
+| Chrome on Android | With [HTTPS](#https), Menu > **Install app** (Chrome 108 and later), or **Install thel** when the tip offers it. Without, Menu > **Add to Home screen** gives a shortcut that opens a Chrome tab |
+| Chrome or Edge on this computer | **Install thel** in the tip, or the install icon in the address bar. 127.0.0.1 counts as secure |
+
+## Opening it
+
+| From | Address | Needs |
+|---|---|---|
+| Your phone or another device | `http://<machine>.<tailnet>.ts.net:7339/` (`https://` with [HTTPS](#https)) | Tailscale on both, signed in as the same user, and the device [linked](#linking-a-device) once |
+| This computer | `http://127.0.0.1:7339/` (**Open in this computer's browser** in Settings) | The browser [linked](#linking-a-device) once |
+
+The page is served by thel's app, not by its daemon, so it stops when you
+quit thel. Run thel outside any container. Over Tailscale, MagicDNS must be
+on for the tailnet (the default), and "Use Tailscale DNS" on in the phone's
+Tailscale app. Without a connected Tailscale, only this computer can open
+the page, and Settings shows only this computer.
+
+## Linking a device
+
+A device or a browser needs a key before it can see your sessions. To
+link another device:
+
+1. In thel, **Settings > Remote > Link a device**, tab **Another device**,
+   shows a QR code and an eight-digit code. They work once, for two minutes.
+2. Scan the QR with the device's camera, or open the page's address on the
+   device and type the code. Type it on a computer without a camera, and in
+   an app added to an iPhone's home screen, which doesn't share Safari's
+   storage. The page then shows a six-digit match code.
+3. thel's Settings shows the device's Tailscale name and its match code. If
+   they match, press **Link**.
+
+A browser on this computer links with no code. Tab **This computer** of
+the same dialog opens the page, or open it yourself: it asks by itself and
+shows a match code, and thel's **Settings > Remote** shows its name, such
+as "Firefox on this computer", with the same code. Press **Link** there. Each browser links on its own, and one that links again replaces
+its old entry.
+
+The device keeps its key in the page's storage, so it stays linked across
+thel restarts. The key works only from where it linked, the Tailscale
+device or this computer, and thel keeps only its hash, in its config
+folder (`web-devices.json`).
+
+Settings lists the linked devices, and so does the button next to the
+profile name at the top of thel's window, which shows how many are
+connected now: with a terminal open on the page, or a request in the
+last 10 seconds. Its dialog also links new ones. **Remove** forgets a
+device and ends its open terminals on the page. A device linked again
+replaces its old entry.
+
+A device or browser that asks to link opens the link dialog in the thel
+window you use.
+
+The key belongs to the page's address: after a switch to [HTTPS](#https),
+or opening it by IP address instead of by name, the device must link again.
+So must a browser that clears the page's storage, such as Safari after
+seven days without a visit.
+
+## HTTPS
+
+By default the page is plain HTTP. Tailscale encrypts the traffic between
+your devices, but the browser treats the page as insecure and limits some
+features, such as installing it as an app on Android.
+
+**Use HTTPS…** in Settings gets a certificate for this machine's Tailscale
+name with `tailscale cert`, run as root through `pkexec`, so the system asks
+for your password. thel keeps it in its config folder (`web-certs/`),
+readable by you only, and serves HTTPS on the Tailscale addresses from then
+on. Loopback stays HTTP. Old `http://` bookmarks on other devices stop
+working, and each device links again at the `https://` address.
+
+- It needs **HTTPS Certificates** on in the Tailscale admin console (DNS
+  page). That publishes this machine's name, `<machine>.<tailnet>.ts.net`,
+  in the public Certificate Transparency logs.
+- The certificate lasts 90 days. Settings shows its end date, in red in the
+  last two weeks, and **Renew** gets a new one, with your password again. An
+  expired one is not used: the page goes back to HTTP, and Settings says so.
+
+## Who gets in
+
+thel listens on port 7339 of loopback and of this machine's Tailscale
+addresses only, so your local network and the internet never reach it. It
+changes none of Tailscale's settings: it reads its state and, when you ask
+for HTTPS, gets a certificate.
+
+- **From another device**, it asks Tailscale who the source address belongs
+  to (`tailscale whois`) and closes the connection unless it is the owner of
+  this computer. Another tailnet user or a tagged device gets nothing. One
+  address can stand for many devices, such as a subnet router's whole LAN,
+  so the page's data and terminals also need a [linked](#linking-a-device)
+  device's key.
+- **From this computer**, any program could connect, including a sandboxed
+  agent that thel runs. So the page's data and terminals need a linked
+  browser's key, and only you can link one, in thel's window. A program can
+  ask to link too: link only when the match code is the one your browser
+  shows. The browser keeps its key in the page's own storage
+  (localStorage, for `127.0.0.1:7339` only), not in a cookie, which every
+  server on 127.0.0.1 would get. A program that can read your browser's
+  profile can still find it, until you **Remove** that browser.
+- **For every action** (a terminal's connection, starting a terminal), the
+  page itself must have made the request (its `Origin`), so another site
+  open in the browser can't. A program on a linked device is not a browser
+  and can send any `Origin`: with the device's key, it gets what the page
+  gets.
+- **Turning browser access off** ends every terminal open on the page.
+
+In the page, a terminal follows the same rules as
+[`thel attach`](attach.md): it takes the size of where you opened it or
+typed last, the page or the window, and one client at a time answers the
+program's terminal queries.
+
+## What does not work from the page
+
+- **Moving or resizing panes and tabs**, a new session, and the menus of
+  thel's window. A new tab or split runs the session's default launcher,
+  and the page can't pick another.
+- **Questions thel asks in its window.** A sandboxed program's request to use
+  `thel session`, and a request to close a terminal or a session, wait for an
+  answer in a thel window and are refused after two minutes.
+- **Restarting an ended terminal.** Start fails for one whose program ended.
+- **A computer that sleeps** answers nothing.
+
+On macOS this is untested.
+
+## When it does not work
+
+| What you see | Fix |
+|---|---|
+| `Tailscale is not connected; only this computer can open it` in Settings | `tailscale up`, then turn browser access off and on |
+| `can't listen on ...:7339` in Settings | Another program uses port 7339 |
+| The phone can't find the site | Turn on "Use Tailscale DNS" in the phone's Tailscale app, or open `http://<this machine's Tailscale IP>:7339/` |
+| The connection closes with no page | The device is signed in as another Tailscale user |
+| The page says to link this device | [Link it](#linking-a-device). After **Remove** in Settings, or in another browser, link it again |
+| `This code was used or has expired` | **Link a device** again for a new code |
+| On this computer, the page shows a match code | Confirm it in **Settings > Remote**. Each browser links once |
+| `Turn on HTTPS Certificates in the Tailscale admin console` | Do that (DNS page), then **Use HTTPS…** again |
+| `The HTTPS certificate expired` | **Renew** in Settings |

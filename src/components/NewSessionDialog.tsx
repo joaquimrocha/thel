@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
-import { Folder, GitBranch, Check, ChevronRight, RefreshCw } from "lucide-react";
+import {
+  Folder,
+  GitBranch,
+  Check,
+  ChevronRight,
+  ChevronDown,
+  LayoutPanelLeft,
+  RefreshCw,
+} from "lucide-react";
 import { cn, inputClass } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -28,6 +36,14 @@ import { createSessionInDir, basename, sessionNameForDir } from "@/lib/launch";
 import { abbreviatePath, expandPath } from "@/lib/paths";
 import { useUI } from "@/store/ui";
 import { useSessions } from "@/store/sessions";
+import { usePrefs } from "@/store/prefs";
+import { layoutSummary } from "@/lib/sessionLayouts";
+import {
+  DropdownMenu,
+  DropdownMenuTrigger,
+  DropdownMenuContent,
+  DropdownMenuCheckboxItem,
+} from "@/components/ui/dropdown-menu";
 import {
   Tabs,
   TabsList,
@@ -37,6 +53,10 @@ import {
 import { ActionTooltip } from "./ActionTooltip";
 import { PathInput } from "./PathInput";
 import { BranchInput } from "./BranchInput";
+
+// Branches Use Worktree lists before it asks for a search, to keep a repo
+// with thousands of them quick to open.
+const MAX_BRANCHES = 50;
 
 const stripTrailingSlash = (p: string) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
 
@@ -57,6 +77,10 @@ export function NewSessionDialog() {
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [fetched, setFetched] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
+  // A branch with no worktree, picked under Use Worktree to get one.
+  const [pickedBranch, setPickedBranch] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
   const [notFound, setNotFound] = useState(false);
   const [gitInit, setGitInit] = useState(true);
 
@@ -71,6 +95,25 @@ export function NewSessionDialog() {
   const [wtPathEdited, setWtPathEdited] = useState(false);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const layouts = usePrefs((s) => s.sessionLayouts);
+  // Starts from the starred layout, else the one the last session used.
+  const [layoutId, setLayoutId] = useState<string | null>(null);
+  useEffect(() => {
+    if (!open_) return;
+    const { sessionLayouts, defaultSessionLayout, lastSessionLayout } = usePrefs.getState();
+    const named = (name: string) => sessionLayouts.find((l) => l.name === name);
+    setLayoutId((named(defaultSessionLayout) ?? named(lastSessionLayout))?.id ?? null);
+  }, [open_]);
+  const layout = layouts.find((l) => l.id === layoutId);
+  // Setup commands belong to the repo, whichever of its worktrees is picked.
+  const repoMain = worktrees.find((w) => w.is_main)?.path ?? repoRoot;
+  const savedSetup = usePrefs((s) => (repoMain ? s.worktreeSetup[repoMain] : undefined)) ?? "";
+  const [setup, setSetup] = useState("");
+  const [firstInput, setFirstInput] = useState("");
+  useEffect(() => {
+    if (open_) setFirstInput("");
+  }, [open_]);
+  useEffect(() => setSetup(savedSetup), [savedSetup, open_]);
 
   const typeTimer = useRef<number>();
   // Guards against out-of-order resolution when the user keeps typing.
@@ -108,6 +151,8 @@ export function NewSessionDialog() {
     setBase("");
     setWtPathEdited(false);
     setError(null);
+    setPickedBranch(null);
+    setQuery("");
     const reset = () => {
       setCwd(null);
       setSelected(null);
@@ -169,6 +214,8 @@ export function NewSessionDialog() {
     setWtPath("");
     setWtPathEdited(false);
     setError(null);
+    setPickedBranch(null);
+    setQuery("");
     setNotFound(false);
     setGitInit(true);
     let cancelled = false;
@@ -235,9 +282,9 @@ export function NewSessionDialog() {
   };
 
   // Default worktree location: a sibling of the project dir, "PROJECT.branch".
-  const derivedPath = repoRoot
-    ? `${repoRoot}.${newBranch.trim().replace(/\//g, "-") || "<branch>"}`
-    : "";
+  const branchPath = (branch: string) =>
+    `${repoRoot}.${branch.replace(/\//g, "-") || "<branch>"}`;
+  const derivedPath = repoRoot ? branchPath(newBranch.trim()) : "";
   const shownPath = wtPathEdited ? wtPath : abbreviatePath(derivedPath);
 
   // Creating a session also creates the worktree when the Create Worktree tab
@@ -257,7 +304,7 @@ export function NewSessionDialog() {
     branchTaken && existingWtForBranch
       ? `Branch "${trimmedBranch}" already has a worktree. Pick it under Use Worktree.`
       : branchTaken
-        ? `A branch named "${trimmedBranch}" already exists.`
+        ? `A branch named "${trimmedBranch}" already exists. Find it under Use Worktree.`
         : pathTaken
           ? "A worktree already exists at this location."
           : null;
@@ -266,7 +313,12 @@ export function NewSessionDialog() {
     ? !!pathInput.trim() && !creating
     : creatingWorktree
       ? !!trimmedBranch && !creating && !blockReason
-      : !!selected;
+      : !!selected || (!!pickedBranch && !creating);
+
+  const done = () => {
+    usePrefs.getState().setLastSessionLayout(layout?.name ?? "");
+    setOpen(false);
+  };
 
   const confirm = async () => {
     if (notFound) {
@@ -282,11 +334,13 @@ export function NewSessionDialog() {
         // The new folder can sit inside an existing repo, so ask git either way.
         const info = await gitInfo(dir).catch(() => null);
         await createSessionInDir({
+          layout,
+          firstInput,
           cwd: dir,
           repoRoot: info?.repo_root,
           name: sessionNameForDir(dir),
         });
-        setOpen(false);
+        done();
       } catch (e) {
         setError(String(e));
       } finally {
@@ -296,38 +350,72 @@ export function NewSessionDialog() {
     }
     if (creatingWorktree) {
       if (!trimmedBranch || creating || blockReason) return;
-      setCreating(true);
-      setError(null);
-      try {
-        const created = await createWorktree(
-          repoRoot!,
-          targetWtPath,
-          trimmedBranch,
-          base.trim() || "HEAD",
-        );
-        await createSessionInDir({
-          cwd: created,
-          repoRoot: repoRoot!,
-          name: basename(created),
-        });
-        setOpen(false);
-      } catch (e) {
-        setError(String(e));
-      } finally {
-        setCreating(false);
-      }
+      await inNewWorktree(targetWtPath, trimmedBranch, base.trim() || "HEAD");
+      return;
+    }
+    if (pickedBranch && !selected) {
+      if (creating) return;
+      await inNewWorktree(branchPath(pickedBranch), pickedBranch);
       return;
     }
     if (!selected) return;
     await createSessionInDir({
+      layout,
+      firstInput,
       cwd: selected,
       repoRoot: repoRoot ?? undefined,
       name: sessionNameForDir(selected),
     });
-    setOpen(false);
+    done();
+  };
+
+  // A session in a worktree made at `path` for `branch`, a new one started
+  // from `base`, or with no base, the existing one.
+  const inNewWorktree = async (path: string, branch: string, base?: string) => {
+    setCreating(true);
+    setError(null);
+    try {
+      const created = await createWorktree(repoRoot!, path, branch, base);
+      if (repoMain) usePrefs.getState().setWorktreeSetup(repoMain, setup);
+      await createSessionInDir({
+        layout,
+        firstInput,
+        cwd: created,
+        repoRoot: repoRoot!,
+        name: basename(created),
+        setup: repoMain ? { command: setup, repo: repoMain } : undefined,
+      });
+      done();
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setCreating(false);
+    }
   };
 
   const folderIsWorktree = worktrees.some((w) => w.path === cwd);
+  // Radix switches tabs on mousedown, whose default then focuses the tab, so
+  // the search box takes focus a frame later.
+  useEffect(() => {
+    if (tab !== "use" || !tabPicked) return;
+    const f = requestAnimationFrame(() => searchRef.current?.focus());
+    return () => cancelAnimationFrame(f);
+  }, [tab, tabPicked]);
+
+  // What Use Worktree lists: worktrees, then branches that have none, local
+  // ones first, then ones only a remote has, by the name they get here.
+  const q = query.trim().toLowerCase();
+  const matches = (...texts: (string | null)[]) =>
+    !q || texts.some((t) => t?.toLowerCase().includes(q));
+  const shownWorktrees = worktrees.filter((w) => matches(w.branch, w.path));
+  const checkedOut = new Set(worktrees.map((w) => w.branch));
+  const local = new Set(branchList);
+  const freeBranches = [
+    ...branchList.filter((b) => !checkedOut.has(b)).map((name) => ({ name, remote: "" })),
+    ...remoteList
+      .map((r) => ({ name: r.slice(r.indexOf("/") + 1), remote: r.slice(0, r.indexOf("/")) }))
+      .filter((r) => !local.has(r.name) && !checkedOut.has(r.name)),
+  ].filter((b) => matches(b.name));
 
   // Enter in any text field creates the session (the default action), when
   // enabled. Scoped to inputs so it doesn't fire the worktree-list buttons or
@@ -476,7 +564,26 @@ export function NewSessionDialog() {
                             className={cn(inputClass, "font-mono text-xs")}
                           />
                         </Field>
+                        <Field label="Setup command">
+                          <input
+                            value={setup}
+                            onChange={(e) => setSetup(e.target.value)}
+                            placeholder="pnpm install && cp $THEL_REPO_DIR/.env ."
+                            spellCheck={false}
+                            className={cn(inputClass, "font-mono text-xs")}
+                          />
+                          <span className="block text-xs text-muted-foreground">
+                            Runs in a Setup tab of each new worktree of this
+                            repo. $THEL_REPO_DIR is the main checkout, and
+                            $THEL_PORT a port only this session has.
+                          </span>
+                        </Field>
                       </div>
+                    )}
+                    {!showOpts && setup.trim() && (
+                      <p className="mt-1 truncate pl-[18px] text-xs text-muted-foreground">
+                        Setup: <code className="font-mono">{setup}</code>
+                      </p>
                     )}
                   </div>
 
@@ -487,27 +594,73 @@ export function NewSessionDialog() {
                   )}
                 </TabsContent>
 
-                <TabsContent value="use">
-                  <div className="thin-scrollbar max-h-40 space-y-1 overflow-y-auto rounded-md border border-border p-1">
-                    {!folderIsWorktree && cwd && (
+                <TabsContent value="use" className="space-y-2">
+                  <input
+                    ref={searchRef}
+                    placeholder="Search worktrees and branches"
+                    aria-label="Search worktrees and branches"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    spellCheck={false}
+                    className={inputClass}
+                  />
+                  <div className="thin-scrollbar max-h-48 space-y-1 overflow-y-auto rounded-md border border-border p-1">
+                    {!q && !folderIsWorktree && cwd && (
                       <SelectRow
                         selected={selected === cwd}
-                        onSelect={() => setSelected(cwd)}
+                        onSelect={() => {
+                          setSelected(cwd);
+                          setPickedBranch(null);
+                        }}
                         primary="Selected folder"
                         secondary={abbreviatePath(cwd)}
                       />
                     )}
-                    {worktrees.map((w) => (
+                    {shownWorktrees.map((w) => (
                       <SelectRow
                         key={w.path}
                         selected={selected === w.path}
-                        onSelect={() => setSelected(w.path)}
+                        onSelect={() => {
+                          setSelected(w.path);
+                          setPickedBranch(null);
+                        }}
                         primary={w.branch ?? "(detached)"}
                         secondary={abbreviatePath(w.path)}
                         badge={w.is_main ? "main" : undefined}
                       />
                     ))}
+                    {freeBranches.length > 0 && (
+                      <p className="px-2 pb-0.5 pt-1.5 text-xs text-muted-foreground">
+                        Branches with no worktree, which get one here
+                      </p>
+                    )}
+                    {freeBranches.slice(0, MAX_BRANCHES).map((b) => (
+                      <SelectRow
+                        key={`${b.remote}/${b.name}`}
+                        selected={!selected && pickedBranch === b.name}
+                        onSelect={() => {
+                          setPickedBranch(b.name);
+                          setSelected(null);
+                        }}
+                        primary={b.name}
+                        secondary={abbreviatePath(branchPath(b.name))}
+                        badge={b.remote || undefined}
+                      />
+                    ))}
+                    {freeBranches.length > MAX_BRANCHES && (
+                      <p className="px-2 py-1 text-xs text-muted-foreground">
+                        {freeBranches.length - MAX_BRANCHES} more. Search to find them.
+                      </p>
+                    )}
+                    {shownWorktrees.length === 0 && freeBranches.length === 0 && (
+                      <p className="px-2 py-1.5 text-sm text-muted-foreground">
+                        No worktree or branch matches.
+                      </p>
+                    )}
                   </div>
+                  {error && (
+                    <p className="break-words text-xs text-destructive">{error}</p>
+                  )}
                 </TabsContent>
               </Tabs>
             </div>
@@ -536,9 +689,56 @@ export function NewSessionDialog() {
               Not a git repository. The session will use this folder.
             </p>
           )}
+
+          {(cwd || notFound) && (
+            <Field label="First input">
+              <input
+                value={firstInput}
+                onChange={(e) => setFirstInput(e.target.value)}
+                placeholder="Fix the flaky login test"
+                spellCheck={false}
+                className={inputClass}
+              />
+              <span className="block text-xs text-muted-foreground">
+                Typed into the first terminal, with Enter, once it has started
+                and gone quiet. For a coding agent, this is its task.
+              </span>
+            </Field>
+          )}
         </div>
 
         <DialogFooter>
+          {layouts.length > 0 && (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="outline"
+                  aria-label={`Layout: ${layout?.name ?? "One terminal"}`}
+                  className="mr-auto max-w-56 justify-start font-normal"
+                >
+                  <LayoutPanelLeft className="size-4 opacity-60" />
+                  <span className="truncate">{layout?.name ?? "One terminal"}</span>
+                  <ChevronDown className="ml-auto size-4 opacity-60" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="start" className="w-72">
+                {[null, ...layouts].map((l) => (
+                  <DropdownMenuCheckboxItem
+                    key={l?.id ?? "none"}
+                    checked={(l?.id ?? null) === layoutId}
+                    onSelect={() => setLayoutId(l?.id ?? null)}
+                  >
+                    <span className="truncate">{l?.name ?? "One terminal"}</span>
+                    {l && (
+                      <span className="ml-auto pl-2 text-xs text-muted-foreground">
+                        {layoutSummary(l)}
+                      </span>
+                    )}
+                  </DropdownMenuCheckboxItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
           <DialogClose asChild>
             <Button variant="ghost">Cancel</Button>
           </DialogClose>

@@ -94,6 +94,25 @@ finishes and waits for input"** if it fires at the wrong time. The reliable
 alternative is to have the agent run `thel notify` (or emit an OSC 9) when it
 finishes.
 
+## Output triggers
+
+**Settings → Notifications → Output triggers** takes a list of regular
+expressions (JavaScript syntax), each with an optional name. When a terminal
+you are not watching prints a line that matches one, thel notifies with the
+name and the line:
+
+| Pattern | Catches |
+|---|---|
+| `error\|FAILED\|panicked` | a failing build or test run |
+| `\(y/n\)\|\[Y/n\]` | a program asking a yes or no question |
+| `Listening on` | a dev server that is up |
+
+A line is matched without its colors. An unfinished last line is matched too,
+so a prompt waiting for an answer counts. A trigger that fired stays quiet in
+that terminal for 5 seconds, so a program repainting the same line notifies
+once. Old output replayed when a terminal reattaches does not fire, and a
+muted terminal never does.
+
 ## Muting a terminal
 
 A terminal that keeps crying wolf (a slow compile, a chatty log) can be muted

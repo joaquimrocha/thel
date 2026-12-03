@@ -9,6 +9,8 @@ import {
   type TerminalSchemeId,
 } from "@/lib/theme";
 import { isMac, runsDaemon } from "@/lib/platform";
+import { parseTriggers, type OutputTrigger } from "@/lib/triggers";
+import { parseLayouts, type SessionLayout } from "@/lib/sessionLayouts";
 
 // Small persisted UI preferences (localStorage, like the theme).
 const COPY_TOASTS_KEY = "thel.copyToasts";
@@ -30,13 +32,20 @@ const NOTIFY_FINISHED_KEY = "thel.notifyCommandFinished";
 const GROUP_BY_REPO_KEY = "thel.groupSessionsByRepo";
 const MARK_IDLE_KEY = "thel.markIdle";
 const SESSION_CLI_KEY = "thel.sessionCli";
+const PHONE_ACCESS_KEY = "thel.phoneAccess";
 const DIM_PANES_KEY = "thel.dimInactivePanes";
+const GROW_PANE_KEY = "thel.growActivePane";
 const OPTION_META_KEY = "thel.optionAsMeta";
 const MIN_CONTRAST_KEY = "thel.minimumContrast";
 const FONT_FAMILY_KEY = "thel.fontFamily";
 const SCHEME_KEY = "thel.terminalScheme";
 const SCROLLBACK_KEY = "thel.scrollback";
 const EDITOR_KEY = "thel.editorCommand";
+const TRIGGERS_KEY = "thel.outputTriggers";
+const LAYOUTS_KEY = "thel.sessionLayouts";
+const WORKTREE_SETUP_KEY = "thel.worktreeSetup";
+const DEFAULT_LAYOUT_KEY = "thel.defaultSessionLayout";
+const LAST_LAYOUT_KEY = "thel.lastSessionLayout";
 
 function toScheme(v: unknown): TerminalSchemeId {
   return typeof v === "string" && Object.prototype.hasOwnProperty.call(TERMINAL_SCHEMES, v)
@@ -95,6 +104,19 @@ function readNum(key: string, def: number): number {
   return Number.isFinite(n) ? n : def;
 }
 
+/** The stored setup commands: a JSON object of strings by repo path. */
+function toWorktreeSetup(json: string | null): Record<string, string> {
+  try {
+    const v: unknown = JSON.parse(json ?? "{}");
+    if (!v || typeof v !== "object" || Array.isArray(v)) return {};
+    return Object.fromEntries(
+      Object.entries(v).filter((e): e is [string, string] => typeof e[1] === "string" && !!e[1]),
+    );
+  } catch {
+    return {};
+  }
+}
+
 /** What a window closing does to the terminals it was showing. */
 export type SessionsOnClose = "keep" | "stop" | "ask";
 
@@ -115,6 +137,9 @@ function readSessionsOnClose(): SessionsOnClose {
 }
 
 interface PrefsState {
+  // The split pane with focus takes most of the room; the others shrink.
+  growActivePane: boolean;
+  setGrowActivePane: (value: boolean) => void;
   // Fade the split panes that do not have focus.
   dimInactivePanes: boolean;
   setDimInactivePanes: (value: boolean) => void;
@@ -137,6 +162,24 @@ interface PrefsState {
   // empty means the default app.
   editorCommand: string;
   setEditorCommand: (value: string) => void;
+  // Patterns that raise a notification when a terminal prints a match.
+  outputTriggers: OutputTrigger[];
+  setOutputTriggers: (value: OutputTrigger[]) => void;
+  // Pane arrangements saved from sessions, offered for new ones.
+  sessionLayouts: SessionLayout[];
+  setSessionLayouts: (value: SessionLayout[]) => void;
+  // The command to run in each new worktree of a repo, keyed by the repo's
+  // main checkout.
+  // Name of the saved layout New Session starts from ("" = one terminal).
+  // By name, since saving a layout again under its name gives it a new id.
+  defaultSessionLayout: string;
+  setDefaultSessionLayout: (name: string) => void;
+  // Name of the layout the last New Session used, picked when none is starred.
+  lastSessionLayout: string;
+  setLastSessionLayout: (name: string) => void;
+  worktreeSetup: Record<string, string>;
+  // An empty command forgets the repo's.
+  setWorktreeSetup: (repo: string, command: string) => void;
 
   // Show an in-app toast when copying from a terminal.
   copyToasts: boolean;
@@ -191,6 +234,9 @@ interface PrefsState {
   // lets them start and type into terminals with the user's authority.
   sessionCli: boolean;
   setSessionCli: (value: boolean) => void;
+  /** Serve the phone page to the user's tailnet (see docs/phone.md). */
+  phoneAccess: boolean;
+  setPhoneAccess: (on: boolean) => void;
 }
 
 export const usePrefs = create<PrefsState>((set) => ({
@@ -203,6 +249,11 @@ export const usePrefs = create<PrefsState>((set) => ({
   setOptionAsMeta: (optionAsMeta) => {
     persistBool(OPTION_META_KEY, optionAsMeta);
     set({ optionAsMeta });
+  },
+  growActivePane: readBool(GROW_PANE_KEY, false),
+  setGrowActivePane: (growActivePane) => {
+    persistBool(GROW_PANE_KEY, growActivePane);
+    set({ growActivePane });
   },
   dimInactivePanes: readBool(DIM_PANES_KEY, true),
   setDimInactivePanes: (dimInactivePanes) => {
@@ -231,6 +282,43 @@ export const usePrefs = create<PrefsState>((set) => ({
     persistStr(EDITOR_KEY, editorCommand);
     set({ editorCommand });
   },
+  outputTriggers: parseTriggers(
+    typeof localStorage === "undefined" ? null : localStorage.getItem(TRIGGERS_KEY),
+  ),
+  setOutputTriggers: (outputTriggers) => {
+    persistStr(TRIGGERS_KEY, JSON.stringify(outputTriggers));
+    set({ outputTriggers });
+  },
+  sessionLayouts: parseLayouts(
+    typeof localStorage === "undefined" ? null : localStorage.getItem(LAYOUTS_KEY),
+  ),
+  setSessionLayouts: (sessionLayouts) => {
+    persistStr(LAYOUTS_KEY, JSON.stringify(sessionLayouts));
+    set({ sessionLayouts });
+  },
+  defaultSessionLayout:
+    (typeof localStorage === "undefined" ? null : localStorage.getItem(DEFAULT_LAYOUT_KEY)) ?? "",
+  setDefaultSessionLayout: (defaultSessionLayout) => {
+    persistStr(DEFAULT_LAYOUT_KEY, defaultSessionLayout);
+    set({ defaultSessionLayout });
+  },
+  lastSessionLayout:
+    (typeof localStorage === "undefined" ? null : localStorage.getItem(LAST_LAYOUT_KEY)) ?? "",
+  setLastSessionLayout: (lastSessionLayout) => {
+    persistStr(LAST_LAYOUT_KEY, lastSessionLayout);
+    set({ lastSessionLayout });
+  },
+  worktreeSetup: toWorktreeSetup(
+    typeof localStorage === "undefined" ? null : localStorage.getItem(WORKTREE_SETUP_KEY),
+  ),
+  setWorktreeSetup: (repo, command) =>
+    set((s) => {
+      const worktreeSetup = { ...s.worktreeSetup };
+      if (command.trim()) worktreeSetup[repo] = command.trim();
+      else delete worktreeSetup[repo];
+      persistStr(WORKTREE_SETUP_KEY, JSON.stringify(worktreeSetup));
+      return { worktreeSetup };
+    }),
   setFontFamily: (value) => {
     const fontFamily = value.trim();
     persistStr(FONT_FAMILY_KEY, fontFamily);
@@ -317,6 +405,11 @@ export const usePrefs = create<PrefsState>((set) => ({
     persistBool(SESSION_CLI_KEY, sessionCli);
     set({ sessionCli });
   },
+  phoneAccess: readBool(PHONE_ACCESS_KEY, false),
+  setPhoneAccess: (phoneAccess) => {
+    persistBool(PHONE_ACCESS_KEY, phoneAccess);
+    set({ phoneAccess });
+  },
 }));
 
 // Apply a change received from another window. Reuses the public setters (under
@@ -343,13 +436,23 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
     usePrefs.getState().setGroupSessionsByRepo(Boolean(v)),
   [MARK_IDLE_KEY]: (v) => usePrefs.getState().setMarkIdle(Boolean(v)),
   [SESSION_CLI_KEY]: (v) => usePrefs.getState().setSessionCli(Boolean(v)),
+  [PHONE_ACCESS_KEY]: (v) => usePrefs.getState().setPhoneAccess(Boolean(v)),
   [DIM_PANES_KEY]: (v) => usePrefs.getState().setDimInactivePanes(Boolean(v)),
+  [GROW_PANE_KEY]: (v) => usePrefs.getState().setGrowActivePane(Boolean(v)),
   [OPTION_META_KEY]: (v) => usePrefs.getState().setOptionAsMeta(Boolean(v)),
   [MIN_CONTRAST_KEY]: (v) => usePrefs.getState().setMinimumContrast(Boolean(v)),
   [SCHEME_KEY]: (v) => usePrefs.getState().setTerminalScheme(toScheme(v)),
   [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
   [SCROLLBACK_KEY]: (v) => usePrefs.getState().setScrollback(Number(v)),
   [EDITOR_KEY]: (v) => usePrefs.getState().setEditorCommand(String(v ?? "")),
+  [DEFAULT_LAYOUT_KEY]: (v) => usePrefs.setState({ defaultSessionLayout: String(v ?? "") }),
+  [LAST_LAYOUT_KEY]: (v) => usePrefs.setState({ lastSessionLayout: String(v ?? "") }),
+  [WORKTREE_SETUP_KEY]: (v) =>
+    usePrefs.setState({ worktreeSetup: toWorktreeSetup(String(v ?? "")) }),
+  [LAYOUTS_KEY]: (v) =>
+    usePrefs.getState().setSessionLayouts(parseLayouts(String(v ?? ""))),
+  [TRIGGERS_KEY]: (v) =>
+    usePrefs.getState().setOutputTriggers(parseTriggers(String(v ?? ""))),
 };
 
 /** Mirror preference changes made in other app windows. No-op outside Tauri. */

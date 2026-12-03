@@ -4,11 +4,13 @@ import {
   activeGroupOf,
   layoutLeafIds,
   terminalDisplayTitle,
+  type Terminal,
 } from "@/store/sessions";
 import { useUI } from "@/store/ui";
+import { useInputQueue } from "@/store/inputQueue";
 import { usePrefs } from "@/store/prefs";
 import { clampZoomOffset } from "@/lib/theme";
-import { openUrl, terminalBusy, terminalCwdWithin } from "@/lib/pty";
+import { openUrl, terminalBusy, terminalCwd, terminalCwdWithin } from "@/lib/pty";
 import { copyTextOrFail } from "@/lib/clipboard";
 import { gitInfo, worktreeInfo, removeWorktree } from "@/lib/git";
 import { abbreviatePath, fileUrl } from "@/lib/paths";
@@ -44,6 +46,14 @@ export function copyFolderPath(dir: string): Promise<void> {
   );
 }
 
+/** Copy a session's port; a failure ends in a toast. */
+export function copySessionPort(port: number): Promise<void> {
+  return copyTextOrFail(String(port)).then(
+    () => void toast(`Copied port ${port}`),
+    (e) => void toast.error(`Could not copy the port: ${e}`),
+  );
+}
+
 /** Open the folder `dir` in the file manager; a failure ends in a toast. */
 export function openFolder(dir: string): Promise<void> {
   return openUrl(fileUrl(dir)).catch((e) => void toast.error(`Could not open the folder: ${e}`));
@@ -63,9 +73,69 @@ export async function openTerminalFolder(terminalId: string) {
   await openFolder(dir);
 }
 
+// What reopenClosedTerminal needs of a closed terminal, newest last. In
+// memory, so a restart or another window does not see them.
+const closedTerminals: {
+  sessionId: string;
+  groupId: string;
+  terminal: Omit<Terminal, "id">;
+}[] = [];
+const MAX_CLOSED = 20;
+// Terminals waiting on their folder before they close, so a second close of
+// one, like a double click on its tab's X, doesn't remember it twice.
+const closing = new Set<string>();
+
+/** Closes a terminal without asking, and remembers it for
+ * reopenClosedTerminal, in the folder it had got to rather than the one it
+ * started in. */
+export async function closeTerminal(terminalId: string) {
+  const s = useSessions
+    .getState()
+    .sessions.find((x) => sessionTerminals(x).some((t) => t.id === terminalId));
+  const group = s?.groups.find((g) => g.terminals.some((t) => t.id === terminalId));
+  const t = group?.terminals.find((x) => x.id === terminalId);
+  if (s && group && t) {
+    if (closing.has(terminalId)) return;
+    closing.add(terminalId);
+    const cwd = t.exited
+      ? null
+      : await terminalCwd(terminalId)
+          .catch(() => null)
+          .finally(() => closing.delete(terminalId));
+    const { title, defaultTitle, renamed, command, args, zoom, muted, launcher } = t;
+    closedTerminals.push({
+      sessionId: s.id,
+      groupId: group.id,
+      terminal: {
+        title, defaultTitle, renamed, command, args, zoom, muted, launcher, cwd: cwd || t.cwd,
+      },
+    });
+    if (closedTerminals.length > MAX_CLOSED) closedTerminals.shift();
+  }
+  useSessions.getState().closeTerminal(terminalId);
+}
+
+/**
+ * Open the most recently closed terminal again: same command, folder and
+ * title, in its old pane, or the session's active one if that pane is gone.
+ * Skips terminals whose session was closed. Its output is not restored.
+ */
+export function reopenClosedTerminal() {
+  const { sessions, addTerminal, setActiveSession } = useSessions.getState();
+  while (closedTerminals.length) {
+    const c = closedTerminals.pop()!;
+    const s = sessions.find((x) => x.id === c.sessionId);
+    if (!s) continue;
+    setActiveSession(s.id);
+    const groupId = s.groups.some((g) => g.id === c.groupId) ? c.groupId : undefined;
+    addTerminal(s.id, { ...c.terminal, id: crypto.randomUUID() }, groupId);
+    return;
+  }
+}
+
 /** Close a terminal, confirming first if a command is running. */
 export async function closeTerminalConfirmed(terminalId: string) {
-  const { sessions, closeTerminal } = useSessions.getState();
+  const { sessions } = useSessions.getState();
   let title = "this terminal";
   let running = false;
   for (const s of sessions) {
@@ -81,10 +151,10 @@ export async function closeTerminalConfirmed(terminalId: string) {
       title: `Close “${title}”?`,
       description: "A command is still running. Closing it ends the process.",
       confirmLabel: "Close terminal",
-      onConfirm: () => closeTerminal(terminalId),
+      onConfirm: () => void closeTerminal(terminalId),
     });
   } else {
-    closeTerminal(terminalId);
+    await closeTerminal(terminalId);
   }
 }
 
@@ -217,7 +287,7 @@ export function focusTerminalByIndex(n: number) {
 /** Close every terminal in a pane (the active one if omitted), after
  * confirmation. */
 export function closeAllTerminals(groupId?: string) {
-  const { sessions, activeSessionId, closeTerminal } = useSessions.getState();
+  const { sessions, activeSessionId } = useSessions.getState();
   const s = sessions.find((x) => x.id === activeSessionId);
   if (!s) return;
   const group = s.groups.find((g) => g.id === (groupId ?? s.activeGroupId));
@@ -230,13 +300,13 @@ export function closeAllTerminals(groupId?: string) {
       ids.length === 1 ? "" : "s"
     } in this pane.`,
     confirmLabel: "Close all",
-    onConfirm: () => ids.forEach((id) => closeTerminal(id)),
+    onConfirm: () => ids.forEach((id) => void closeTerminal(id)),
   });
 }
 
 /** Close the terminals after `terminalId` in its pane's tab strip, after one confirmation. */
 export function closeTerminalsToRight(terminalId: string) {
-  const { sessions, closeTerminal } = useSessions.getState();
+  const { sessions } = useSessions.getState();
   const terminals =
     sessions
       .flatMap((s) => s.groups)
@@ -249,7 +319,7 @@ export function closeTerminalsToRight(terminalId: string) {
     title: "Close terminals to the right?",
     description: `This closes the ${n} to the right of this one.`,
     confirmLabel: "Close to the right",
-    onConfirm: () => ids.forEach((id) => closeTerminal(id)),
+    onConfirm: () => ids.forEach((id) => void closeTerminal(id)),
   });
 }
 
@@ -362,6 +432,12 @@ export function toggleActiveSessionNotes() {
 export function renameActiveTerminal() {
   const id = activeTerminalId();
   if (id) useUI.getState().requestTerminalRename(id);
+}
+
+/** Open the queued-input dialog for the active terminal. */
+export function queueInputForActiveTerminal() {
+  const id = activeTerminalId();
+  if (id) useInputQueue.getState().setEditing(id);
 }
 
 /** Mute or unmute the active terminal's notifications. */

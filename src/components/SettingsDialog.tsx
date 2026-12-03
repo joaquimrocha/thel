@@ -9,6 +9,7 @@ import {
   Users,
   Info,
   Bell,
+  Globe,
   Sparkles,
   Search,
   Check,
@@ -36,6 +37,9 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { TriggersSettings } from "./TriggersSettings";
+import { LayoutsSettings } from "./LayoutsSettings";
+import { PhoneSettings } from "./PhoneSettings";
 import { useUI } from "@/store/ui";
 import { useTheme } from "@/store/theme";
 import { usePrefs, type SessionsOnClose } from "@/store/prefs";
@@ -200,6 +204,7 @@ const TABS = [
   { value: "terminal", label: "Terminal", icon: TerminalSquare },
   { value: "sessions", label: "Sessions", icon: FolderCog },
   { value: "notifications", label: "Notifications", icon: Bell },
+  { value: "phone", label: "Remote", icon: Globe },
   { value: "profiles", label: "Profiles", icon: Users },
   { value: "launchers", label: "Launchers", icon: Rocket },
   { value: "keyboard", label: "Keyboard", icon: Keyboard },
@@ -230,6 +235,8 @@ export function SettingsDialog() {
   const editorCommand = usePrefs((s) => s.editorCommand);
   const setEditorCommand = usePrefs((s) => s.setEditorCommand);
   const dimInactivePanes = usePrefs((s) => s.dimInactivePanes);
+  const growActivePane = usePrefs((s) => s.growActivePane);
+  const setGrowActivePane = usePrefs((s) => s.setGrowActivePane);
   const optionAsMeta = usePrefs((s) => s.optionAsMeta);
   const minimumContrast = usePrefs((s) => s.minimumContrast);
   const setMinimumContrast = usePrefs((s) => s.setMinimumContrast);
@@ -410,6 +417,12 @@ export function SettingsDialog() {
             onChange={setDimInactivePanes}
           />
           <Toggle
+            label="Grow the split pane with focus"
+            help="The pane you are in takes most of the room and the others shrink. Dragging the line between panes is off while this is on."
+            checked={growActivePane}
+            onChange={setGrowActivePane}
+          />
+          <Toggle
             label="Adjust text colors that are hard to read"
             find="contrast"
             checked={minimumContrast}
@@ -566,6 +579,11 @@ export function SettingsDialog() {
             onChange={setSessionCli}
           />
         )}
+        <Section title="Saved layouts">
+          <Setting find="saved layouts panes splits template preset">
+            <LayoutsSettings />
+          </Setting>
+        </Section>
       </>
     ),
     notifications: (
@@ -604,6 +622,11 @@ export function SettingsDialog() {
             onChange={setNotifyCommandFinished}
           />
         </Section>
+        <Section title="Output triggers">
+          <Setting find="output triggers regex regular expression pattern match notify">
+            <TriggersSettings />
+          </Setting>
+        </Section>
         <Setting find="thel notify script notifications">
           <p className="text-xs text-muted-foreground">
             Notify from a script with{" "}
@@ -622,6 +645,11 @@ export function SettingsDialog() {
           </p>
         </Setting>
       </>
+    ),
+    phone: (
+      <Setting find="phone mobile remote tailscale web browser access">
+        <PhoneSettings />
+      </Setting>
     ),
     profiles: (
       <Setting find="profiles windows new profile">

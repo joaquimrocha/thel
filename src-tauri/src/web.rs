@@ -1,0 +1,1797 @@
+//! Browser access: a web page that lists thel's sessions and shows their
+//! terminals, like `thel attach` in a browser, for the owner's other devices
+//! on their tailnet and for a browser on this computer.
+//!
+//! The server listens on this machine's Tailscale addresses and on loopback
+//! only, so other networks never reach it. From another device, it lets a
+//! connection in only when `tailscale whois` names this machine's owner for
+//! its source address: another tailnet user or a tagged device gets its
+//! connection closed. That address may stand for more than one device, such
+//! as a subnet router's whole LAN, so the API also needs the key of a device
+//! the owner linked (link_start): a one-time code from a QR in thel's
+//! window, then a match code the owner confirms there. A key works only from
+//! the Tailscale node that linked it, and thel keeps only its hash.
+//!
+//! A connection from this computer, by loopback or by this machine's own
+//! Tailscale address, could be any local program, including a sandboxed one,
+//! so a browser here links too: it asks with no code, and the owner confirms
+//! its match code in thel's window. thel changes none of Tailscale's
+//! settings.
+//!
+//! With a certificate for this machine's Tailscale name, which the user gets
+//! from Settings (get_cert), the Tailscale addresses serve HTTPS, so phone
+//! browsers can install the page as an app. Loopback stays HTTP: browsers
+//! count 127.0.0.1 as secure already.
+
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path as FsPath, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
+use parking_lot::Mutex;
+use serde::{Deserialize, Serialize};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+
+use crate::daemon::{self, AttachEvent};
+
+/// Looks up a file of the built frontend by its path, without the leading
+/// slash: its bytes and MIME type.
+pub type Assets = Box<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
+
+/// Sends an event to thel's windows: to the one labelled, or to all of
+/// them. The page asks this way to start a terminal a window restored but
+/// didn't start ("phone-start-terminals", the ids), to open a profile's
+/// window ("phone-open-profile", its id), or to change a session
+/// ("phone-action", a PageAction).
+pub type Notify = Box<dyn Fn(Option<String>, &'static str, serde_json::Value) + Send + Sync>;
+
+/// Whether browser access is on, and where to open it.
+#[derive(Serialize, Clone, Default)]
+pub struct WebStatus {
+    /// The address for the owner's other devices, while it is on and
+    /// Tailscale was connected when it started.
+    pub url: Option<String>,
+    /// The address for a browser on this computer, while it is on.
+    pub local_url: Option<String>,
+    /// What a browser on this computer must enter, while it is on.
+    /// Why the last start failed, or why other devices can't reach it.
+    pub error: Option<String>,
+    /// When the HTTPS certificate expires, in seconds since the epoch, while
+    /// other devices get HTTPS.
+    pub https_until: Option<u64>,
+    /// The devices the owner linked, while it is on.
+    pub devices: Vec<LinkedDevice>,
+    /// A device asking to link, from the QR of link_start, while the owner
+    /// hasn't answered.
+    pub link_request: Option<LinkAsk>,
+}
+
+/// A device that can use the page from another machine, for Settings.
+#[derive(Serialize, Clone)]
+pub struct LinkedDevice {
+    pub id: String,
+    /// Its Tailscale name when it linked, or its browser's on this computer.
+    pub name: String,
+    /// When it linked, in seconds since the epoch.
+    pub linked: u64,
+    /// Whether it uses the page now (connected).
+    pub connected: bool,
+}
+
+/// A device that scanned the link QR: the owner checks that it shows the
+/// same `code`, then confirms (link_confirm).
+#[derive(Serialize, Clone)]
+pub struct LinkAsk {
+    pub name: String,
+    pub code: String,
+}
+
+const PAGE: &str = "mobile.html";
+const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
+                   img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
+/// The port on the Tailscale addresses. Fixed, so a bookmark on the phone
+/// keeps working; above 1024, so thel needs no privilege to bind it, and
+/// inside the range Fedora's default firewall zone lets in.
+const PORT: u16 = 7339;
+// How often the bridge pings the page, and how long it waits for an answer
+// before it drops a phone that went away without closing, so the phone's
+// size stops holding the terminal small.
+const PING_EVERY: Duration = Duration::from_secs(15);
+const PONG_WITHIN: Duration = Duration::from_secs(45);
+// Output events waiting for a slow phone. A full queue stops reading the
+// daemon, which then drops this client, and the page reconnects.
+const QUEUE: usize = 64;
+
+/// What the server knows about the tailnet, from `tailscale status --json`.
+#[derive(Debug, PartialEq)]
+struct Tailnet {
+    /// The login of the user this machine belongs to.
+    owner: String,
+    /// The machine's MagicDNS name.
+    host: String,
+    /// The machine's own tailnet addresses.
+    own_ips: Vec<IpAddr>,
+}
+
+struct Running {
+    url: Option<String>,
+    https_until: Option<u64>,
+    local_url: String,
+    state: Arc<Shared>,
+    /// Where it keeps the linked devices (DEVICES_FILE).
+    dir: PathBuf,
+    /// The accept loops and servers, which hold the ports until they end.
+    tasks: Vec<JoinHandle<()>>,
+}
+
+static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
+
+/// A device the owner linked, as kept on disk. Only its key's hash, so the
+/// file is no use to a program that reads it.
+#[derive(Serialize, Deserialize, Clone)]
+struct Device {
+    id: String,
+    name: String,
+    linked: u64,
+    /// Its Tailscale node (StableID), or HERE_NODE for a browser on this
+    /// computer: the key works only from there.
+    node: String,
+    /// SHA-256 of its key, in hex.
+    key_hash: String,
+}
+
+const DEVICES_FILE: &str = "web-devices.json";
+
+// A device is connected while it has a terminal open on the page, or made a
+// request this recently. The page lists the sessions every few seconds.
+const CONNECTED_WITHIN: Duration = Duration::from_secs(10);
+/// Each device's last API request.
+static SEEN: Mutex<Option<std::collections::HashMap<String, Instant>>> = Mutex::new(None);
+/// Each device's terminals open on the page.
+static OPEN: Mutex<Option<std::collections::HashMap<String, usize>>> = Mutex::new(None);
+
+fn connected(id: &str) -> bool {
+    let open = OPEN.lock().as_ref().and_then(|o| o.get(id).copied()).unwrap_or(0) > 0;
+    open || SEEN.lock().as_ref().and_then(|s| s.get(id)).is_some_and(|t| t.elapsed() < CONNECTED_WITHIN)
+}
+
+/// Counts one of a device's terminals as open while it lives.
+struct Open(String);
+
+impl Open {
+    fn new(id: &str) -> Open {
+        *OPEN.lock().get_or_insert_with(Default::default).entry(id.to_string()).or_default() += 1;
+        Open(id.to_string())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if let Some(n) = OPEN.lock().as_mut().and_then(|o| o.get_mut(&self.0)) {
+            *n -= 1;
+        }
+    }
+}
+// The node of browsers on this computer. Tailscale's StableIDs never take it.
+const HERE_NODE: &str = "here";
+static DEVICES: Mutex<Vec<Device>> = Mutex::new(Vec::new());
+
+/// A link in progress: from link_start's code, through the device that
+/// scanned it, to the owner's answer.
+struct Linking {
+    /// The one-time code. None once a device used it, or too many guessed.
+    code: Option<String>,
+    /// Wrong codes so far: LINK_MISSES of them void the code.
+    misses: u8,
+    until: Instant,
+    ask: Option<Ask>,
+}
+
+// The code is short enough to type on a device without a camera. A device
+// must already pass the owner check to try one, and these many wrong codes
+// void it, so guessing gets nowhere.
+const LINK_CODE_DIGITS: usize = 8;
+const LINK_MISSES: u8 = 5;
+
+struct Ask {
+    /// What the asking device polls with (link_result).
+    id: String,
+    name: String,
+    node: String,
+    /// The match code both sides show.
+    code: String,
+    /// The device's key, once the owner confirmed, until it fetches it.
+    key: Option<String>,
+}
+
+// How long the QR's code works, and then how long the owner has to confirm.
+const LINK_FOR: Duration = Duration::from_secs(120);
+static LINKING: Mutex<Option<Linking>> = Mutex::new(None);
+/// What each open window reports for the page (src/lib/phone.ts
+/// windowReport), by window label. Opaque here: the page reads it.
+static WINDOWS: Mutex<Option<std::collections::BTreeMap<String, serde_json::Value>>> = Mutex::new(None);
+static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Records what `window` shows: its profile, and its sessions with their
+/// groups, tabs and splits. None forgets the window.
+pub fn report_window(window: String, report: Option<serde_json::Value>) {
+    let mut all = WINDOWS.lock();
+    let all = all.get_or_insert_with(Default::default);
+    match report {
+        Some(r) => all.insert(window, r),
+        None => all.remove(&window),
+    };
+}
+
+/// The current state, for the settings page.
+pub fn status() -> WebStatus {
+    let running = RUNNING.lock();
+    let on = running.is_some();
+    WebStatus {
+        url: running.as_ref().and_then(|r| r.url.clone()),
+        local_url: running.as_ref().map(|r| r.local_url.clone()),
+        error: LAST_ERROR.lock().clone(),
+        https_until: running.as_ref().and_then(|r| r.https_until),
+        devices: if on {
+            DEVICES
+                .lock()
+                .iter()
+                .map(|d| LinkedDevice { id: d.id.clone(), name: d.name.clone(), linked: d.linked, connected: connected(&d.id) })
+                .collect()
+        } else {
+            Vec::new()
+        },
+        link_request: LINKING
+            .lock()
+            .as_ref()
+            .filter(|l| l.until > Instant::now())
+            .and_then(|l| l.ask.as_ref())
+            .filter(|a| a.key.is_none())
+            .map(|a| LinkAsk { name: a.name.clone(), code: a.code.clone() }),
+    }
+}
+
+/// Starts the server and returns its status. Already running, returns that.
+/// Without a connected Tailscale, it serves this computer only, and the
+/// status says why. `dir` is where it keeps its certificate and the linked
+/// devices. Must run inside the tokio runtime.
+pub async fn start(assets: Assets, notify: Notify, dir: PathBuf) -> Result<WebStatus, String> {
+    static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _one_at_a_time = STARTING.lock().await;
+    if RUNNING.lock().is_none() {
+        *LAST_ERROR.lock() = None;
+        if let Err(e) = launch(assets, notify, dir).await {
+            *LAST_ERROR.lock() = Some(e.clone());
+            return Err(e);
+        }
+    }
+    Ok(status())
+}
+
+async fn launch(assets: Assets, notify: Notify, dir: PathBuf) -> Result<(), String> {
+    let port = std::env::var("THEL_PHONE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
+    let tailnet = match blocking(|| parse_status(&tailscale(&["status", "--json"])?)).await {
+        Ok(t) => Some(t),
+        Err(e) if e == NO_TAILSCALE => None,
+        Err(e) => {
+            *LAST_ERROR.lock() = Some(format!("{e}; only this computer can open it"));
+            None
+        }
+    };
+    *DEVICES.lock() = load_devices(&dir)?;
+    let bind = |ip: IpAddr| async move {
+        let addr = SocketAddr::new(ip, port);
+        TcpListener::bind(addr).await.map_err(|e| format!("can't listen on {addr}: {e}"))
+    };
+    let mut listeners = vec![(bind(IpAddr::from([127, 0, 0, 1])).await?, true)];
+    // A machine without IPv6 has no ::1, and 127.0.0.1 serves it.
+    if let Ok(l) = bind(IpAddr::from(std::net::Ipv6Addr::LOCALHOST)).await {
+        listeners.push((l, true));
+    }
+    for ip in tailnet.iter().flat_map(|t| t.own_ips.clone()) {
+        listeners.push((bind(ip).await?, false));
+    }
+    let tls = match &tailnet {
+        Some(t) => load_tls(&dir.join(CERT_DIR), &t.host).unwrap_or_else(|e| {
+            *LAST_ERROR.lock() = Some(e);
+            None
+        }),
+        None => None,
+    };
+    let https_until = tls.as_ref().map(|(_, until)| *until);
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let url = tailnet.as_ref().map(|t| format!("{scheme}://{}:{port}/", t.host));
+    let state = Arc::new(Shared {
+        tailnet,
+        assets,
+        notify,
+        whois: Mutex::new(std::collections::HashMap::new()),
+        stop: watch::channel(false).0,
+    });
+    let mut tasks = Vec::new();
+    for (listener, local) in listeners {
+        let app = router(state.clone()).into_make_service_with_connect_info::<Peer>();
+        let shutdown = stopped(state.stop.subscribe());
+        match &tls {
+            Some((acceptor, _)) if !local => {
+                let acceptor = acceptor.clone();
+                let handshake = move |io| {
+                    let acceptor = acceptor.clone();
+                    async move { tokio::time::timeout(HANDSHAKE_WITHIN, acceptor.accept(io)).await.ok()?.ok() }
+                };
+                let (incoming, accepting) = gate(listener, local, state.clone(), handshake);
+                tasks.push(accepting);
+                tasks.push(tokio::spawn(async move {
+                    let _ = axum::serve(incoming, app).with_graceful_shutdown(shutdown).await;
+                }));
+            }
+            _ => {
+                let (incoming, accepting) = gate(listener, local, state.clone(), |io| async move { Some(io) });
+                tasks.push(accepting);
+                tasks.push(tokio::spawn(async move {
+                    let _ = axum::serve(incoming, app).with_graceful_shutdown(shutdown).await;
+                }));
+            }
+        }
+    }
+    *RUNNING.lock() = Some(Running { url, https_until, local_url: format!("http://127.0.0.1:{port}/"), state, dir, tasks });
+    Ok(())
+}
+
+/// Resolves once `stop` says thel stopped serving.
+async fn stopped(mut stop: watch::Receiver<bool>) {
+    let _ = stop.wait_for(|s| *s).await;
+}
+
+/// `n` random bytes from the kernel.
+fn random_bytes(n: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut bytes = vec![0u8; n];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut f| f.read_exact(&mut bytes))
+        .map_err(|e| format!("can't make a key: {e}"))?;
+    Ok(bytes)
+}
+
+/// `n` random bytes, as hex.
+fn random_hex(n: usize) -> Result<String, String> {
+    Ok(random_bytes(n)?.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Stops the server and ends every open terminal on the page. The ports
+/// free up once its tasks end: stop_and_wait waits for that.
+pub fn stop() {
+    halt();
+}
+
+/// Stops the server, then waits a little for its ports to free up, so a
+/// start right after can bind them again.
+pub async fn stop_and_wait() {
+    let tasks = halt();
+    let _ = tokio::time::timeout(STOP_WITHIN, async {
+        for t in tasks {
+            let _ = t.await;
+        }
+    })
+    .await;
+}
+
+// How long stop_and_wait waits for the server to let go of its ports.
+const STOP_WITHIN: Duration = Duration::from_secs(3);
+
+fn halt() -> Vec<JoinHandle<()>> {
+    *LAST_ERROR.lock() = None;
+    *LINKING.lock() = None;
+    match RUNNING.lock().take() {
+        Some(r) => {
+            r.state.stop.send_replace(true);
+            r.tasks
+        }
+        None => Vec::new(),
+    }
+}
+
+fn load_devices(dir: &FsPath) -> Result<Vec<Device>, String> {
+    let path = dir.join(DEVICES_FILE);
+    match std::fs::read(&path) {
+        Ok(json) => serde_json::from_slice(&json).map_err(|e| format!("can't read {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("can't read {}: {e}", path.display())),
+    }
+}
+
+fn save_devices(dir: &FsPath, devices: &[Device]) -> Result<(), String> {
+    let json = serde_json::to_vec_pretty(devices).map_err(|e| e.to_string())?;
+    write_private(dir, &dir.join(DEVICES_FILE), &json)
+}
+
+fn sha256_hex(data: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, data.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Starts linking a device: returns a one-time code of LINK_CODE_DIGITS
+/// digits, for the page's address (`#link=<code>`, as Settings' QR shows
+/// it) or to type on the device. It works for LINK_FOR, and replaces any
+/// link in progress.
+pub fn link_start() -> Result<String, String> {
+    let running = RUNNING.lock();
+    if running.as_ref().is_none_or(|r| r.url.is_none()) {
+        return Err("Other devices can't reach thel: turn on browser access with Tailscale connected.".into());
+    }
+    let code = random_digits(LINK_CODE_DIGITS)?;
+    *LINKING.lock() = Some(Linking { code: Some(code.clone()), misses: 0, until: Instant::now() + LINK_FOR, ask: None });
+    Ok(code)
+}
+
+/// `n` random decimal digits.
+fn random_digits(n: usize) -> Result<String, String> {
+    // Each byte mod 10: a bias of 6 in 256, which no attempt limit notices.
+    Ok(random_bytes(n)?.iter().map(|b| char::from(b'0' + b % 10)).collect())
+}
+
+/// Links the device that asked (WebStatus.link_request): saves its key's
+/// hash, and hands the key to the device when it next asks. A device that
+/// links again, e.g. from a new address of the page, replaces its old entry.
+pub fn link_confirm() -> Result<(), String> {
+    let running = RUNNING.lock();
+    let r = running.as_ref().ok_or("Browser access is off.")?;
+    let mut linking = LINKING.lock();
+    let l = linking
+        .as_mut()
+        .filter(|l| l.until > Instant::now() && l.ask.as_ref().is_some_and(|a| a.key.is_none()))
+        .ok_or("No device is asking to link, or it took too long. Make a new code.")?;
+    // The device gets as long again to fetch its key.
+    l.until = Instant::now() + LINK_FOR;
+    let Some(ask) = l.ask.as_mut() else { unreachable!("checked above") };
+    let key = random_hex(32)?;
+    let device = Device {
+        id: random_hex(8)?,
+        name: ask.name.clone(),
+        linked: now(),
+        node: ask.node.clone(),
+        key_hash: sha256_hex(&key),
+    };
+    let mut devices = DEVICES.lock();
+    // Each browser here is a device of its own; another node is one device.
+    let replaced = |d: &Device| d.node == device.node && (d.node != HERE_NODE || d.name == device.name);
+    let mut next: Vec<Device> = devices.iter().filter(|d| !replaced(d)).cloned().collect();
+    next.push(device);
+    save_devices(&r.dir, &next)?;
+    *devices = next;
+    ask.key = Some(key);
+    // An old entry it replaced may have terminals open.
+    r.state.stop.send_modify(|_| {});
+    Ok(())
+}
+
+/// Ends linking: the asking device, if any, is refused.
+pub fn link_cancel() {
+    *LINKING.lock() = None;
+}
+
+/// Forgets a linked device, and ends its open terminals on the page.
+pub fn unlink(id: &str) -> Result<(), String> {
+    let running = RUNNING.lock();
+    let r = running.as_ref().ok_or("Browser access is off.")?;
+    let mut devices = DEVICES.lock();
+    let next: Vec<Device> = devices.iter().filter(|d| d.id != id).cloned().collect();
+    save_devices(&r.dir, &next)?;
+    *devices = next;
+    r.state.stop.send_modify(|_| {});
+    Ok(())
+}
+
+// Where, in start's `dir`, the HTTPS certificate is kept.
+const CERT_DIR: &str = "web-certs";
+
+/// The file with the certificate chain and key for `host`, as `tailscale
+/// cert` prints them.
+fn cert_file(dir: &FsPath, host: &str) -> PathBuf {
+    dir.join(format!("{host}.pem"))
+}
+
+/// The TLS setup for `host` from its certificate in `dir`, and when the
+/// certificate expires. None without one; an error for one that expired or
+/// that doesn't load.
+fn load_tls(dir: &FsPath, host: &str) -> Result<Option<(tokio_rustls::TlsAcceptor, u64)>, String> {
+    let pem = match std::fs::read(cert_file(dir, host)) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("can't read the HTTPS certificate: {e}")),
+    };
+    let (config, until) = tls_config(&pem)?;
+    if until <= now() {
+        return Err("The HTTPS certificate expired; renew it to use HTTPS again.".into());
+    }
+    Ok(Some((tokio_rustls::TlsAcceptor::from(Arc::new(config)), until)))
+}
+
+/// A server config from `tailscale cert`'s output, and when its certificate
+/// expires.
+fn tls_config(pem: &[u8]) -> Result<(tokio_rustls::rustls::ServerConfig, u64), String> {
+    use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    use tokio_rustls::rustls::{crypto::ring, ServerConfig};
+    let certs = CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>().map_err(|e| format!("bad certificate: {e}"))?;
+    let key = PrivateKeyDer::from_pem_slice(pem).map_err(|e| format!("bad certificate key: {e}"))?;
+    let until = certs.first().and_then(|c| not_after(c)).ok_or("bad certificate: no expiry date")?;
+    let mut config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| format!("bad certificate: {e}"))?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok((config, until))
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Gets a certificate for this machine's Tailscale name with `tailscale
+/// cert`, run as root through pkexec, so the system asks for the user's
+/// password, and keeps it in `dir` (as for start), readable by the user
+/// only. Browser access must restart to use it.
+pub async fn get_cert(dir: PathBuf) -> Result<(), String> {
+    let tailscale = root_owned(TAILSCALE_AT).ok_or("Can't find a tailscale owned by root in /usr/bin, /usr/sbin or /usr/local/bin.")?;
+    get_cert_with(dir.join(CERT_DIR), PathBuf::from(PKEXEC), tailscale).await
+}
+
+// pkexec runs tailscale as root, so both come from where only root can
+// change them, never from PATH.
+const PKEXEC: &str = "/usr/bin/pkexec";
+const TAILSCALE_AT: &[&str] = &["/usr/bin/tailscale", "/usr/sbin/tailscale", "/usr/local/bin/tailscale"];
+
+/// The first of `paths` that is a file root owns, in a folder root owns,
+/// neither writable by anyone else.
+fn root_owned(paths: &[&str]) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let only_root = |p: &FsPath| std::fs::metadata(p).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0);
+    paths
+        .iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file() && only_root(p) && p.parent().is_some_and(only_root))
+}
+
+async fn get_cert_with(dir: PathBuf, pkexec: PathBuf, tailscale_bin: PathBuf) -> Result<(), String> {
+    blocking(move || {
+        let host = parse_status(&tailscale(&["status", "--json"])?)?.host;
+        let out = Command::new(&pkexec)
+            .arg(&tailscale_bin)
+            .args(["cert", "--cert-file", "-", "--key-file", "-", &host])
+            .output()
+            .map_err(|e| format!("can't run pkexec: {e}"))?;
+        let err = String::from_utf8_lossy(&out.stderr);
+        // pkexec exits 126 when the password prompt is dismissed or refused.
+        match out.status.code() {
+            Some(0) => {}
+            Some(126) => return Err("No certificate: the password was not given.".into()),
+            _ if err.contains("not enabled") => {
+                return Err("Turn on HTTPS Certificates in the Tailscale admin console (DNS page), then try again.".into())
+            }
+            _ => return Err(format!("tailscale cert failed: {}", err.trim())),
+        }
+        tls_config(&out.stdout)?;
+        write_private(&dir, &cert_file(&dir, &host), &out.stdout)
+    })
+    .await
+}
+
+/// Writes `data` to `path` in `dir`, both readable by the user only.
+fn write_private(dir: &FsPath, path: &FsPath, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
+    f.write_all(data).and_then(|_| f.sync_all()).map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("can't write {}: {e}", path.display()))
+}
+
+/// One DER element at the start of `d`: its tag, its contents, and the rest.
+fn der(d: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, d) = d.split_first()?;
+    let (&first, d) = d.split_first()?;
+    let (len, d) = if first < 0x80 {
+        (first as usize, d)
+    } else {
+        let n = (first & 0x7f) as usize;
+        if n == 0 || n > 4 || d.len() < n {
+            return None;
+        }
+        (d[..n].iter().fold(0, |a, &b| a << 8 | b as usize), &d[n..])
+    };
+    (d.len() >= len).then(|| (tag, &d[..len], &d[len..]))
+}
+
+/// When an X.509 certificate (DER) expires, in seconds since the epoch: the
+/// end of its validity, after the optional version, serial number,
+/// signature algorithm and issuer of its TBSCertificate (RFC 5280 4.1).
+fn not_after(cert: &[u8]) -> Option<u64> {
+    let (_, cert, _) = der(cert)?;
+    let (_, mut tbs, _) = der(cert)?;
+    if tbs.first() == Some(&0xa0) {
+        tbs = der(tbs)?.2;
+    }
+    for _ in 0..3 {
+        tbs = der(tbs)?.2;
+    }
+    let (_, validity, _) = der(tbs)?;
+    let (tag, time, _) = der(der(validity)?.2)?;
+    let time = std::str::from_utf8(time).ok()?;
+    // UTCTime is YYMMDDHHMMSSZ, GeneralizedTime YYYYMMDDHHMMSSZ.
+    let (year, rest) = match tag {
+        0x17 => {
+            let yy: u64 = time.get(..2)?.parse().ok()?;
+            (if yy < 50 { 2000 + yy } else { 1900 + yy }, time.get(2..)?)
+        }
+        0x18 => (time.get(..4)?.parse().ok()?, time.get(4..)?),
+        _ => return None,
+    };
+    let n = |i: usize| rest.get(i..i + 2)?.parse::<u64>().ok();
+    Some(days_since_epoch(year, n(0)?, n(2)?) * 86400 + n(4)? * 3600 + n(6)? * 60 + n(8)?)
+}
+
+/// Days from 1970-01-01 to a date on or after it, by Howard Hinnant's
+/// days_from_civil.
+fn days_since_epoch(year: u64, month: u64, day: u64) -> u64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let (era, yoe) = (y / 400, y % 400);
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| e.to_string())?
+}
+
+// A machine without Tailscale is served locally with no error to show.
+const NO_TAILSCALE: &str = "Tailscale is not installed";
+
+fn tailscale(args: &[&str]) -> Result<String, String> {
+    let out = Command::new("tailscale").args(args).output().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => NO_TAILSCALE.to_string(),
+        _ => format!("can't run tailscale: {e}"),
+    })?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct StatusJson {
+    backend_state: String,
+    #[serde(rename = "Self")]
+    me: Option<SelfJson>,
+    #[serde(default)]
+    user: std::collections::HashMap<String, UserJson>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct SelfJson {
+    #[serde(rename = "DNSName")]
+    dns_name: String,
+    #[serde(rename = "UserID")]
+    user_id: u64,
+    #[serde(default, rename = "TailscaleIPs")]
+    tailscale_ips: Vec<IpAddr>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct UserJson {
+    login_name: String,
+}
+
+fn parse_status(json: &str) -> Result<Tailnet, String> {
+    let s: StatusJson = serde_json::from_str(json).map_err(|e| format!("tailscale status: {e}"))?;
+    if s.backend_state != "Running" {
+        return Err(format!("Tailscale is not connected ({})", s.backend_state));
+    }
+    let me = s.me.ok_or("tailscale status names no machine")?;
+    let owner = s
+        .user
+        .get(&me.user_id.to_string())
+        .map(|u| u.login_name.clone())
+        .filter(|l| !l.is_empty())
+        .ok_or("tailscale status names no owner for this machine")?;
+    let host = me.dns_name.trim_end_matches('.').to_string();
+    if host.is_empty() {
+        return Err("this machine has no MagicDNS name; turn on MagicDNS for the tailnet".into());
+    }
+    if me.tailscale_ips.is_empty() {
+        return Err("this machine has no Tailscale address".into());
+    }
+    Ok(Tailnet { owner, host, own_ips: me.tailscale_ips })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct WhoisJson {
+    node: NodeJson,
+    user_profile: UserJson,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct NodeJson {
+    #[serde(default)]
+    tags: Vec<String>,
+    #[serde(default, rename = "StableID")]
+    stable_id: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    computed_name: String,
+}
+
+/// A device on the tailnet, as `tailscale whois` names it.
+#[derive(Clone, Debug, PartialEq)]
+struct Who {
+    login: String,
+    /// Its Tailscale node (StableID).
+    node: String,
+    /// Its short name, e.g. "pixel-7".
+    name: String,
+}
+
+/// The device `tailscale whois --json` names for a peer, or None for a
+/// tagged device, which has no user.
+fn parse_whois(json: &str) -> Option<Who> {
+    let w: WhoisJson = serde_json::from_str(json).ok()?;
+    if !w.node.tags.is_empty() || w.node.stable_id.is_empty() {
+        return None;
+    }
+    let short = w.node.name.split('.').next().unwrap_or_default().to_string();
+    let name = if w.node.computed_name.is_empty() { short } else { w.node.computed_name };
+    Some(Who { login: w.user_profile.login_name, node: w.node.stable_id, name })
+}
+
+/// Whether the owner's login lets a connection from another device in.
+fn owner_device(login: Option<&str>, tailnet: &Tailnet) -> bool {
+    login == Some(tailnet.owner.as_str())
+}
+
+// How long a whois answer stands for its address. A page opens several
+// connections at once, one per pane among them.
+const WHOIS_FOR: Duration = Duration::from_secs(60);
+
+struct Shared {
+    /// None when Tailscale was not connected at start: this computer only.
+    tailnet: Option<Tailnet>,
+    assets: Assets,
+    notify: Notify,
+    whois: Mutex<std::collections::HashMap<IpAddr, (Option<Who>, Instant)>>,
+    /// True once the server stops. Also changes, with no new value, when a
+    /// device is unlinked: the page's terminals check theirs is still linked.
+    stop: watch::Sender<bool>,
+}
+
+// How long `tailscale whois` gets, so a hung tailscaled holds up no one for
+// long.
+const WHOIS_WITHIN: Duration = Duration::from_secs(5);
+
+impl Shared {
+    async fn who_is(&self, ip: IpAddr) -> Option<Who> {
+        if let Some((who, at)) = self.whois.lock().get(&ip) {
+            if at.elapsed() < WHOIS_FOR {
+                return who.clone();
+            }
+        }
+        let who = whois(ip).await;
+        self.whois.lock().insert(ip, (who.clone(), Instant::now()));
+        who
+    }
+}
+
+/// Runs `tailscale whois` for `ip`, killed after WHOIS_WITHIN.
+async fn whois(ip: IpAddr) -> Option<Who> {
+    blocking(move || {
+        let mut child = Command::new("tailscale")
+            .args(["whois", "--json", &ip.to_string()])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        let end = Instant::now() + WHOIS_WITHIN;
+        // Its answer is a few KB, well within a pipe's buffer, so it can end
+        // before anyone reads it. One that didn't would time out: no entry.
+        while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            if Instant::now() > end {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        Ok(if out.status.success() { parse_whois(&String::from_utf8_lossy(&out.stdout)) } else { None })
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Who a connection comes from, as the listener that took it judged.
+#[derive(Clone, Debug)]
+struct Peer {
+    /// This computer: any local program, so it links as HERE_NODE.
+    /// Otherwise one of the owner's devices, by `device`.
+    local: bool,
+    device: Option<Who>,
+}
+
+impl Peer {
+    const HERE: Peer = Peer { local: true, device: None };
+}
+
+/// The connections a listener let in, as axum takes them.
+struct Incoming<Io> {
+    rx: mpsc::Receiver<(Io, Peer)>,
+    local: bool,
+}
+
+impl<Io> axum::serve::Listener for Incoming<Io>
+where
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    type Io = Io;
+    type Addr = Peer;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.rx.recv().await {
+            Some(c) => c,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok(Peer { local: self.local, device: None })
+    }
+}
+
+impl<Io> axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Incoming<Io>>> for Peer
+where
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    fn connect_info(stream: axum::serve::IncomingStream<'_, Incoming<Io>>) -> Self {
+        stream.remote_addr().clone()
+    }
+}
+
+// How long a client gets to finish the TLS handshake.
+const HANDSHAKE_WITHIN: Duration = Duration::from_secs(10);
+
+/// Takes connections on `listener` until the server stops. Each one is
+/// judged (admit), then set up (`open`, e.g. a TLS handshake), on its own
+/// task, so a slow one holds up no other. The returned task holds the port.
+fn gate<Io, F, Fut>(mut listener: TcpListener, local: bool, state: Arc<Shared>, open: F) -> (Incoming<Io>, JoinHandle<()>)
+where
+    Io: Send + 'static,
+    F: Fn(TcpStream) -> Fut + Clone + Send + 'static,
+    Fut: std::future::Future<Output = Option<Io>> + Send,
+{
+    let (tx, rx) = mpsc::channel(16);
+    let shutdown = stopped(state.stop.subscribe());
+    let task = tokio::spawn(async move {
+        tokio::pin!(shutdown);
+        loop {
+            // The server dropping its Incoming ends this loop too.
+            let (io, addr) = tokio::select! {
+                c = axum::serve::Listener::accept(&mut listener) => c,
+                _ = &mut shutdown => return,
+                _ = tx.closed() => return,
+            };
+            let (tx, state, open) = (tx.clone(), state.clone(), open.clone());
+            tokio::spawn(async move {
+                if let Some(peer) = admit(&state, local, addr.ip()).await {
+                    if let Some(io) = open(io).await {
+                        let _ = tx.send((io, peer)).await;
+                    }
+                }
+            });
+        }
+    });
+    (Incoming { rx, local }, task)
+}
+
+/// Who a connection is, or None to close it. On loopback every connection
+/// is local. On a Tailscale address, one from this machine's own address is
+/// local too, and any other must be one of the owner's devices.
+async fn admit(state: &Shared, local: bool, ip: IpAddr) -> Option<Peer> {
+    if local {
+        return Some(Peer::HERE);
+    }
+    let ip = ip.to_canonical();
+    let tailnet = state.tailnet.as_ref()?;
+    if tailnet.own_ips.contains(&ip) {
+        return Some(Peer::HERE);
+    }
+    let who = state.who_is(ip).await?;
+    owner_device(Some(&who.login), tailnet).then_some(Peer { local: false, device: Some(who) })
+}
+
+fn router(state: Arc<Shared>) -> Router {
+    // Everything under /api, an unknown path too, needs a linked key.
+    let api = Router::new()
+        .route("/overview", get(overview))
+        .route("/start", axum::routing::post(start_terminals))
+        .route("/open-profile", axum::routing::post(open_profile))
+        .route("/action", axum::routing::post(page_action))
+        .route("/attach/{id}", get(attach))
+        .fallback(|| async { StatusCode::NOT_FOUND })
+        .layer(axum::middleware::from_fn_with_state(state.clone(), needs_key));
+    Router::new()
+        .nest("/api", api)
+        .route("/link", axum::routing::post(link))
+        .route("/link/{id}", get(link_result))
+        .fallback(get(asset))
+        .with_state(state)
+}
+
+/// The linked device an API call came from.
+#[derive(Clone)]
+struct Caller(String);
+
+/// Lets an API call through only by one of this machine's names, so a site
+/// whose DNS name was pointed at this machine can't read it from the owner's
+/// browser, and only with the key of a device linked from where it comes.
+/// As a bearer token, or in the `key` query parameter where a browser
+/// can't set headers (the WebSocket). A refusal says how the page links:
+/// "here" with no code, "link" with a code from Settings.
+async fn needs_key(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    if !host_is_ours(req.headers(), s.tailnet.as_ref(), peer.local) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let node = if peer.local { Some(HERE_NODE) } else { peer.device.as_ref().map(|d| d.node.as_str()) };
+    let Some(id) = credential(req.headers(), req.uri()).and_then(|g| linked_device(g, node)) else {
+        return (StatusCode::UNAUTHORIZED, if peer.local { "here" } else { "link" }).into_response();
+    };
+    SEEN.lock().get_or_insert_with(Default::default).insert(id.clone(), Instant::now());
+    req.extensions_mut().insert(Caller(id));
+    next.run(req).await
+}
+
+fn credential<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+    bearer.or_else(|| uri.query().into_iter().flat_map(|q| q.split('&')).find_map(|p| p.strip_prefix("key=")))
+}
+
+/// The id of the linked device with `key`, if it linked from `node`.
+fn linked_device(key: &str, node: Option<&str>) -> Option<String> {
+    let hash = sha256_hex(key);
+    DEVICES
+        .lock()
+        .iter()
+        .find(|d| same(d.key_hash.as_bytes(), hash.as_bytes()) && Some(d.node.as_str()) == node)
+        .map(|d| d.id.clone())
+}
+
+fn is_linked(id: &str) -> bool {
+    DEVICES.lock().iter().any(|d| d.id == id)
+}
+
+#[derive(Deserialize)]
+struct LinkRequest {
+    #[serde(default)]
+    code: String,
+}
+
+/// Who asks to link: another device by its Tailscale node, or a browser on
+/// this computer, named by its User-Agent.
+fn asker(peer: Peer, headers: &HeaderMap) -> Option<Who> {
+    if !peer.local {
+        return peer.device;
+    }
+    let agent = headers.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).unwrap_or_default();
+    // Edge and Opera say Chrome too, and Chrome says Safari: most specific first.
+    let browser = [("Edg/", "Edge"), ("OPR/", "Opera"), ("Firefox/", "Firefox"), ("Chrome/", "Chrome"), ("Safari/", "Safari")]
+        .into_iter()
+        .find(|(mark, _)| agent.contains(mark))
+        .map_or("A browser", |(_, name)| name);
+    Some(Who { login: String::new(), node: HERE_NODE.into(), name: format!("{browser} on this computer") })
+}
+
+/// A device asks to link: one elsewhere with the code from Settings' QR,
+/// which works once, a browser on this computer with none. It gets the
+/// match code to show, and an id to fetch its key with once the owner
+/// confirms (link_result). A browser here replaces any link in progress.
+async fn link(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Json(req): Json<LinkRequest>,
+) -> Response {
+    let local = peer.local;
+    let Some(who) = asker(peer, &headers).filter(|_| from_this_page(&headers, s.tailnet.as_ref(), local)) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let gone = (StatusCode::GONE, "This code is wrong, used or expired. Make a new one in thel.").into_response();
+    let mut linking = LINKING.lock();
+    if !local {
+        let Some(l) = linking.as_mut().filter(|l| l.until > Instant::now()) else { return gone };
+        if !l.code.as_ref().is_some_and(|c| same(c.as_bytes(), req.code.as_bytes())) {
+            l.misses += 1;
+            if l.misses >= LINK_MISSES {
+                l.code = None;
+            }
+            return gone;
+        }
+    }
+    let (Ok(id), Ok(code)) = (random_hex(16), match_code()) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let ask = Ask { id: id.clone(), name: who.name, node: who.node, code: code.clone(), key: None };
+    *linking = Some(Linking { code: None, misses: 0, until: Instant::now() + LINK_FOR, ask: Some(ask) });
+    Json(serde_json::json!({ "id": id, "code": code })).into_response()
+}
+
+/// Six digits, for the owner to compare between the device and thel.
+fn match_code() -> Result<String, String> {
+    random_digits(6)
+}
+
+/// What became of a device's request to link: 202 while the owner hasn't
+/// answered, its key once they confirmed (only to the device that asked,
+/// once), 410 when refused or too late.
+async fn link_result(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    let local = peer.local;
+    let Some(who) = asker(peer, &headers).filter(|_| host_is_ours(&headers, s.tailnet.as_ref(), local)) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let mut linking = LINKING.lock();
+    let ask = linking.as_ref().filter(|l| l.until > Instant::now()).and_then(|l| l.ask.as_ref());
+    match ask {
+        Some(a) if same(a.id.as_bytes(), id.as_bytes()) && a.node == who.node => match a.key.clone() {
+            Some(key) => {
+                *linking = None;
+                Json(serde_json::json!({ "key": key })).into_response()
+            }
+            None => StatusCode::ACCEPTED.into_response(),
+        },
+        _ => (StatusCode::GONE, "thel refused the link, or it took too long.").into_response(),
+    }
+}
+
+/// Equal, in a time that doesn't depend on where they differ.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// Whether the request names this machine (its Host): its Tailscale name or
+/// one of its addresses, or a loopback name for a local connection.
+fn host_is_ours(headers: &HeaderMap, tailnet: Option<&Tailnet>, local: bool) -> bool {
+    let Some(authority) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let name = authority.rsplit_once(':').map_or(authority, |(name, _)| name);
+    let ip = name.trim_start_matches('[').trim_end_matches(']').parse::<IpAddr>().ok();
+    let tailnet_name = tailnet.is_some_and(|t| name == t.host || ip.is_some_and(|ip| t.own_ips.contains(&ip)));
+    let loopback = local && (name == "localhost" || ip.is_some_and(|ip| ip.is_loopback()));
+    tailnet_name || loopback
+}
+
+/// Whether the browser opened the request from this page, on one of this
+/// machine's names. Another site open in the browser could call the API
+/// too, but browsers send its real Origin.
+fn from_this_page(headers: &HeaderMap, tailnet: Option<&Tailnet>, local: bool) -> bool {
+    let get = |name| headers.get(name).and_then(|v| v.to_str().ok());
+    let (Some(origin), Some(authority)) = (get(header::ORIGIN), get(header::HOST)) else {
+        return false;
+    };
+    host_is_ours(headers, tailnet, local)
+        && (origin == format!("http://{authority}") || origin == format!("https://{authority}"))
+}
+
+
+/// What the page shows: each open window's report, and the terminals the
+/// daemon runs, with their titles and busy states. The page puts the two
+/// together.
+#[derive(Serialize)]
+struct Overview {
+    windows: Vec<serde_json::Value>,
+    running: Vec<daemon::TerminalInfo>,
+}
+
+async fn overview() -> Response {
+    match blocking(daemon::terminals).await {
+        Ok(running) => {
+            let windows = WINDOWS.lock().as_ref().map(|w| w.values().cloned().collect()).unwrap_or_default();
+            Json(Overview { windows, running }).into_response()
+        }
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct StartRequest {
+    terminals: Vec<String>,
+}
+
+async fn start_terminals(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Json(req): Json<StartRequest>,
+) -> Response {
+    if !from_this_page(&headers, s.tailnet.as_ref(), peer.local) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    (s.notify)(None, "phone-start-terminals", serde_json::json!(req.terminals));
+    StatusCode::NO_CONTENT.into_response()
+}
+
+/// A change the page asks of the window that has the session
+/// (src/lib/phone.ts PageAction). Only ids, a split direction and a name: a
+/// new terminal runs the session's default, so the page can't name a program.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+enum PageAction {
+    NewTab { session: String, group: String },
+    Split { session: String, group: String, dir: SplitDir },
+    CloseTab { session: String, terminal: String },
+    RenameTab { session: String, terminal: String, name: String },
+    RenameSession { session: String, name: String },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SplitDir {
+    Row,
+    Col,
+}
+
+async fn page_action(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Json(action): Json<PageAction>,
+) -> Response {
+    if !from_this_page(&headers, s.tailnet.as_ref(), peer.local) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match serde_json::to_value(&action) {
+        Ok(v) => {
+            (s.notify)(None, "phone-action", v);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct OpenProfileRequest {
+    profile: String,
+}
+
+/// Asks one open window to open a profile's window, which then reports its
+/// sessions. One window, or each would open it.
+async fn open_profile(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Json(req): Json<OpenProfileRequest>,
+) -> Response {
+    if !from_this_page(&headers, s.tailnet.as_ref(), peer.local) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(window) = WINDOWS.lock().as_ref().and_then(|w| w.keys().next().cloned()) else {
+        return (StatusCode::CONFLICT, "No thel window is open.").into_response();
+    };
+    (s.notify)(Some(window), "phone-open-profile", serde_json::json!(req.profile));
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn asset(State(s): State<Arc<Shared>>, uri: Uri) -> Response {
+    let path = uri.path().trim_start_matches('/');
+    let path = if path.is_empty() { PAGE } else { path };
+    if path.split('/').any(|p| p == ".." || p.is_empty()) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some((bytes, mime)) = (s.assets)(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // Tauri answers a missing path with index.html, the desktop app.
+    if mime.starts_with("text/html") && !path.ends_with(".html") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    (
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_SECURITY_POLICY, CSP.to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            (header::REFERRER_POLICY, "no-referrer".to_string()),
+            (header::CACHE_CONTROL, "no-cache".to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+#[derive(Deserialize)]
+struct Size {
+    cols: u16,
+    rows: u16,
+}
+
+/// What the page sends as text: its new size.
+#[derive(Deserialize)]
+struct Resize {
+    cols: u16,
+    rows: u16,
+}
+
+/// What the server sends as text, after which it closes the socket.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum End {
+    /// The program ended, with its exit status if it had one.
+    Exited(Option<i32>),
+    /// The daemon refused, e.g. for a terminal it doesn't run.
+    Error(String),
+    /// The daemon hung up, e.g. on a client that read too slowly.
+    Lost(String),
+}
+
+async fn attach(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    axum::Extension(caller): axum::Extension<Caller>,
+    Path(id): Path<String>,
+    Query(size): Query<Size>,
+    headers: HeaderMap,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if !from_this_page(&headers, s.tailnet.as_ref(), peer.local) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let stop = s.stop.subscribe();
+    ws.on_upgrade(move |socket| bridge(socket, id, size, stop, caller))
+}
+
+/// Why the page's terminal for `caller` must end, if it must: the server
+/// stopped, or its device was unlinked.
+fn cut_off(stop: &watch::Receiver<bool>, caller: &Caller) -> Option<&'static str> {
+    if *stop.borrow() {
+        Some("thel turned off browser access.")
+    } else if !is_linked(&caller.0) {
+        Some("This device was unlinked in thel.")
+    } else {
+        None
+    }
+}
+
+/// Carries one terminal between the daemon and the page: output as binary
+/// messages, typed bytes back as binary messages, each one INPUT frame so
+/// the daemon tells a query reply from keys, and the size as text.
+async fn bridge(mut socket: WebSocket, id: String, size: Size, mut stop: watch::Receiver<bool>, caller: Caller) {
+    if let Some(why) = cut_off(&stop, &caller) {
+        return end(socket, End::Error(why.into())).await;
+    }
+    let _open = Open::new(&caller.0);
+    let attached = match blocking(move || daemon::attach(&id, size.cols, size.rows)).await {
+        Ok(a) => a,
+        Err(e) => return end(socket, End::Error(e)).await,
+    };
+    let mut reader = match attached.reader() {
+        Ok(r) => r,
+        Err(e) => return end(socket, End::Error(e.to_string())).await,
+    };
+    let attached = Arc::new(Mutex::new(attached));
+    let (tx, mut rx) = mpsc::channel(QUEUE);
+    tokio::task::spawn_blocking(move || loop {
+        let ev = reader.next();
+        let more = matches!(ev, Ok(AttachEvent::Output(_)));
+        if tx.blocking_send(ev).is_err() || !more {
+            return;
+        }
+    });
+    let mut ping = tokio::time::interval(PING_EVERY);
+    let mut heard = Instant::now();
+    loop {
+        tokio::select! {
+            _ = ping.tick() => {
+                if heard.elapsed() > PONG_WITHIN || socket.send(Message::Ping(Default::default())).await.is_err() {
+                    break;
+                }
+            }
+            ev = rx.recv() => match ev {
+                Some(Ok(AttachEvent::Output(b))) => {
+                    if socket.send(Message::Binary(b.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Ok(AttachEvent::Exited(code))) => return end(socket, End::Exited(code)).await,
+                Some(Ok(AttachEvent::Error(e))) => return end(socket, End::Error(e)).await,
+                Some(Err(e)) => return end(socket, End::Lost(e)).await,
+                None => break,
+            },
+            _ = stop.changed() => {
+                if let Some(why) = cut_off(&stop, &caller) {
+                    return end(socket, End::Error(why.into())).await;
+                }
+            }
+            msg = socket.recv() => {
+                heard = Instant::now();
+                if !forward(msg, &attached).await {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// Passes one message from the page to the terminal. False once the page is
+/// gone or the daemon stops taking input.
+async fn forward(msg: Option<Result<Message, axum::Error>>, attached: &Arc<Mutex<daemon::Attached>>) -> bool {
+    let a = attached.clone();
+    match msg {
+        Some(Ok(Message::Binary(b))) => blocking(move || a.lock().input(&b).map_err(|e| e.to_string())).await.is_ok(),
+        Some(Ok(Message::Text(t))) => {
+            if let Ok(r) = serde_json::from_str::<Resize>(&t) {
+                let _ = blocking(move || a.lock().resize(r.cols, r.rows).map_err(|e| e.to_string())).await;
+            }
+            true
+        }
+        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => false,
+        Some(Ok(_)) => true,
+    }
+}
+
+async fn end(mut socket: WebSocket, why: End) {
+    let text = serde_json::to_string(&why).unwrap_or_default();
+    let _ = socket.send(Message::Text(text.into())).await;
+    let _ = socket.send(Message::Close(None)).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const STATUS: &str = r#"{
+        "BackendState": "Running",
+        "Self": {"DNSName": "box.tail1234.ts.net.", "UserID": 42,
+                 "TailscaleIPs": ["100.64.0.1", "fd7a::1"]},
+        "User": {"42": {"LoginName": "me@example.com"},
+                 "7": {"LoginName": "friend@example.com"}}
+    }"#;
+
+    fn tailnet() -> Tailnet {
+        parse_status(STATUS).unwrap()
+    }
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        for (k, v) in pairs {
+            h.insert(*k, v.parse().unwrap());
+        }
+        h
+    }
+
+    #[test]
+    fn status_names_the_owner_host_and_addresses() {
+        assert_eq!(
+            tailnet(),
+            Tailnet {
+                owner: "me@example.com".into(),
+                host: "box.tail1234.ts.net".into(),
+                own_ips: vec!["100.64.0.1".parse().unwrap(), "fd7a::1".parse().unwrap()],
+            }
+        );
+    }
+
+    #[test]
+    fn status_refuses_a_stopped_tailscale() {
+        let err = parse_status(&STATUS.replace("\"Running\"", "\"Stopped\"")).unwrap_err();
+        assert!(err.contains("not connected"), "{err}");
+    }
+
+    #[test]
+    fn whois_names_a_user_and_device_but_not_a_tagged_device() {
+        let user = r#"{"Node": {"StableID": "nP1", "Name": "pixel-7.tail1234.ts.net."}, "UserProfile": {"LoginName": "me@example.com"}}"#;
+        let who = Who { login: "me@example.com".into(), node: "nP1".into(), name: "pixel-7".into() };
+        assert_eq!(parse_whois(user), Some(who));
+        let named = r#"{"Node": {"StableID": "nP1", "Name": "x.", "ComputedName": "Pixel 7"}, "UserProfile": {"LoginName": "me@example.com"}}"#;
+        assert_eq!(parse_whois(named).unwrap().name, "Pixel 7");
+        let tagged = r#"{"Node": {"StableID": "nS", "Tags": ["tag:server"]}, "UserProfile": {"LoginName": "tagged-devices"}}"#;
+        assert_eq!(parse_whois(tagged), None);
+        assert_eq!(parse_whois(r#"{"Node": {}, "UserProfile": {"LoginName": "me@example.com"}}"#), None);
+        assert_eq!(parse_whois("not json"), None);
+    }
+
+    #[test]
+    fn only_the_owner_gets_in_from_another_device() {
+        let t = tailnet();
+        assert!(owner_device(Some("me@example.com"), &t));
+        assert!(!owner_device(Some("friend@example.com"), &t));
+        assert!(!owner_device(None, &t));
+    }
+
+    #[test]
+    fn a_credential_comes_as_a_bearer_token_or_in_the_query() {
+        let uri = |s: &str| s.parse::<Uri>().unwrap();
+        let none = HeaderMap::new();
+        assert_eq!(credential(&none, &uri("/api/overview")), None);
+        assert_eq!(credential(&headers(&[("authorization", "Bearer abc123")]), &uri("/api/overview")), Some("abc123"));
+        assert_eq!(credential(&none, &uri("/api/attach/t1?cols=80&rows=24&key=abc123")), Some("abc123"));
+        assert!(same(b"abc123", b"abc123") && !same(b"abc123", b"abc124") && !same(b"abc12", b"abc123"));
+        assert_eq!(random_hex(16).unwrap().len(), 32);
+        assert_ne!(random_hex(16).unwrap(), random_hex(16).unwrap());
+        assert_eq!(match_code().unwrap().len(), 6);
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let mut template = std::env::temp_dir().join(format!("{name}.XXXXXX")).into_os_string().into_encoded_bytes();
+        template.push(0);
+        // SAFETY: template is a writable, NUL-terminated path ending in XXXXXX,
+        // which mkdtemp replaces in place.
+        assert!(!unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null());
+        template.pop();
+        PathBuf::from(String::from_utf8(template).unwrap())
+    }
+
+    fn shared() -> Arc<Shared> {
+        Arc::new(Shared {
+            tailnet: Some(tailnet()),
+            assets: Box::new(|_| None),
+            notify: Box::new(|_, _, _| {}),
+            whois: Mutex::new(std::collections::HashMap::new()),
+            stop: watch::channel(false).0,
+        })
+    }
+
+    fn device(node: &str) -> Peer {
+        Peer { local: false, device: Some(Who { login: "me@example.com".into(), node: node.into(), name: node.into() }) }
+    }
+
+    async fn call(app: &Router, method: &str, path: &str, peer: &Peer, key: Option<&str>, body: &str) -> (StatusCode, String) {
+        call_from(app, "Mozilla/5.0 Firefox/140.0", method, path, peer, key, body).await
+    }
+
+    async fn call_from(
+        app: &Router,
+        agent: &str,
+        method: &str,
+        path: &str,
+        peer: &Peer,
+        key: Option<&str>,
+        body: &str,
+    ) -> (StatusCode, String) {
+        use tower::ServiceExt;
+        let mut req = axum::http::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("user-agent", agent)
+            .header("host", "box.tail1234.ts.net:7339")
+            .header("origin", "http://box.tail1234.ts.net:7339")
+            .header("content-type", "application/json");
+        if let Some(k) = key {
+            req = req.header("authorization", format!("Bearer {k}"));
+        }
+        let mut req = req.body(axum::body::Body::from(body.to_string())).unwrap();
+        req.extensions_mut().insert(ConnectInfo(peer.clone()));
+        let res = app.clone().oneshot(req).await.unwrap();
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 16).await.unwrap();
+        (status, String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    fn rt() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
+    }
+
+    #[test]
+    fn every_api_call_needs_a_key_linked_from_where_it_comes() {
+        let _one = LINK_TESTS.lock();
+        let app = router(shared());
+        let linked = |id: &str, node: &str, key: &str| Device {
+            id: id.into(),
+            name: id.into(),
+            linked: 0,
+            node: node.into(),
+            key_hash: sha256_hex(key),
+        };
+        DEVICES.lock().extend([linked("dev-routes", "nROUTES", "routes-key"), linked("dev-here", HERE_NODE, "here-key")]);
+        let routes = [
+            ("GET", "/api/overview"),
+            ("POST", "/api/start"),
+            ("POST", "/api/open-profile"),
+            ("POST", "/api/action"),
+            ("GET", "/api/attach/t1?cols=80&rows=24"),
+            ("GET", "/api/not-a-route"),
+        ];
+        rt().block_on(async {
+            for (method, path) in routes {
+                let refused = |who: &Peer, key: Option<&'static str>| {
+                    let app = app.clone();
+                    let who = who.clone();
+                    async move { call(&app, method, path, &who, key, "{}").await }
+                };
+                assert_eq!(refused(&Peer::HERE, None).await, (StatusCode::UNAUTHORIZED, "here".into()), "{path}");
+                assert_eq!(refused(&Peer::HERE, Some("routes-key")).await.0, StatusCode::UNAUTHORIZED, "{path}");
+                assert_eq!(refused(&device("nROUTES"), None).await, (StatusCode::UNAUTHORIZED, "link".into()), "{path}");
+                assert_eq!(refused(&device("nROUTES"), Some("here-key")).await.0, StatusCode::UNAUTHORIZED, "{path}");
+                assert_eq!(refused(&device("nOTHER"), Some("routes-key")).await.0, StatusCode::UNAUTHORIZED, "{path}: a key from another node");
+                assert_ne!(refused(&Peer::HERE, Some("here-key")).await.0, StatusCode::UNAUTHORIZED, "{path}");
+                assert_ne!(refused(&device("nROUTES"), Some("routes-key")).await.0, StatusCode::UNAUTHORIZED, "{path}");
+            }
+        });
+        DEVICES.lock().retain(|d| d.id != "dev-routes" && d.id != "dev-here");
+    }
+
+    // The tests that link share DEVICES, LINKING and RUNNING.
+    static LINK_TESTS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_device_links_once_with_the_code_after_the_owner_confirms() {
+        let _one = LINK_TESTS.lock();
+        let dir = temp_dir("thel-web-link");
+        let state = shared();
+        let app = router(state.clone());
+        *RUNNING.lock() = Some(Running {
+            url: Some("http://box.tail1234.ts.net:7339/".into()),
+            https_until: None,
+            local_url: String::new(),
+            state,
+            dir: dir.clone(),
+            tasks: Vec::new(),
+        });
+        let (phone, other) = (device("nLINK"), device("nLINK-OTHER"));
+        rt().block_on(async {
+            let code = link_start().unwrap();
+            assert_eq!(code.len(), LINK_CODE_DIGITS);
+            assert!(code.bytes().all(|b| b.is_ascii_digit()), "{code}");
+            assert_eq!(call(&app, "POST", "/link", &phone, None, r#"{"code":"wrong"}"#).await.0, StatusCode::GONE);
+            let (st, body) = call(&app, "POST", "/link", &phone, None, &format!(r#"{{"code":"{code}"}}"#)).await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+            let asked: serde_json::Value = serde_json::from_str(&body).unwrap();
+            let id = asked["id"].as_str().unwrap().to_string();
+            let shown = status().link_request.unwrap();
+            assert_eq!((shown.name.as_str(), Some(shown.code.as_str())), ("nLINK", asked["code"].as_str()));
+            assert_eq!(call(&app, "POST", "/link", &other, None, &format!(r#"{{"code":"{code}"}}"#)).await.0, StatusCode::GONE, "the code works once");
+
+            let result = format!("/link/{id}");
+            assert_eq!(call(&app, "GET", &result, &phone, None, "").await.0, StatusCode::ACCEPTED);
+            link_confirm().unwrap();
+            assert_eq!(call(&app, "GET", &result, &other, None, "").await.0, StatusCode::GONE, "only the device that asked");
+            let (st, body) = call(&app, "GET", &result, &phone, None, "").await;
+            assert_eq!(st, StatusCode::OK);
+            let key = serde_json::from_str::<serde_json::Value>(&body).unwrap()["key"].as_str().unwrap().to_string();
+            assert_eq!(call(&app, "GET", &result, &phone, None, "").await.0, StatusCode::GONE, "the key comes once");
+
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&key), "").await.0, StatusCode::NOT_FOUND);
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &other, Some(&key), "").await.0, StatusCode::UNAUTHORIZED);
+            let saved = std::fs::read_to_string(dir.join(DEVICES_FILE)).unwrap();
+            assert!(saved.contains(&sha256_hex(&key)) && !saved.contains(&key), "only the key's hash is saved");
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(dir.join(DEVICES_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
+
+            // Linking again from the same device replaces its entry.
+            let again = link_start().unwrap();
+            let (_, body) = call(&app, "POST", "/link", &phone, None, &format!(r#"{{"code":"{again}"}}"#)).await;
+            let id2 = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string();
+            link_confirm().unwrap();
+            let (_, body) = call(&app, "GET", &format!("/link/{id2}"), &phone, None, "").await;
+            let key2 = serde_json::from_str::<serde_json::Value>(&body).unwrap()["key"].as_str().unwrap().to_string();
+            assert_eq!(status().devices.iter().filter(|d| d.name == "nLINK").count(), 1);
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&key), "").await.0, StatusCode::UNAUTHORIZED, "the old key");
+            let key = key2;
+            let linked = status().devices.into_iter().find(|d| d.name == "nLINK").unwrap();
+            let mut stop = RUNNING.lock().as_ref().unwrap().state.stop.subscribe();
+            unlink(&linked.id).unwrap();
+            assert!(stop.has_changed().unwrap(), "open terminals check whether they're still linked");
+            assert_eq!(cut_off(&stop, &Caller(linked.id.clone())), Some("This device was unlinked in thel."));
+            stop.mark_unchanged();
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&key), "").await.0, StatusCode::UNAUTHORIZED);
+        });
+        *RUNNING.lock() = None;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_browser_here_links_with_no_code_and_each_browser_is_a_device() {
+        let _one = LINK_TESTS.lock();
+        let dir = temp_dir("thel-web-here");
+        let state = shared();
+        let app = router(state.clone());
+        *RUNNING.lock() = Some(Running { url: None, https_until: None, local_url: String::new(), state, dir: dir.clone(), tasks: Vec::new() });
+        let link = |agent: &'static str| {
+            let app = app.clone();
+            async move {
+                let (st, body) = call_from(&app, agent, "POST", "/link", &Peer::HERE, None, "{}").await;
+                assert_eq!(st, StatusCode::OK, "{body}");
+                let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string();
+                let name = status().link_request.unwrap().name;
+                link_confirm().unwrap();
+                let (_, body) = call(&app, "GET", &format!("/link/{id}"), &Peer::HERE, None, "").await;
+                let key = serde_json::from_str::<serde_json::Value>(&body).unwrap()["key"].as_str().unwrap().to_string();
+                (name, key)
+            }
+        };
+        let names = || {
+            let mut n: Vec<String> = status().devices.into_iter().map(|d| d.name).collect();
+            n.sort();
+            n
+        };
+        rt().block_on(async {
+            let (name, firefox) = link("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0").await;
+            assert_eq!(name, "Firefox on this computer");
+            let is_connected = || status().devices.iter().any(|d| d.name == "Firefox on this computer" && d.connected);
+            assert!(!is_connected(), "linked but not using the page yet");
+            assert_ne!(call(&app, "GET", "/api/not-a-route", &Peer::HERE, Some(&firefox), "").await.0, StatusCode::UNAUTHORIZED);
+            assert!(is_connected(), "an API call counts");
+            let id = status().devices.into_iter().find(|d| d.name == "Firefox on this computer").unwrap().id;
+            SEEN.lock().as_mut().unwrap().remove(&id);
+            let open = Open::new(&id);
+            assert!(is_connected(), "an open terminal counts");
+            drop(open);
+            assert!(!is_connected());
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &device("nHERE"), Some(&firefox), "").await.0, StatusCode::UNAUTHORIZED);
+            let (_, _edge) = link("Mozilla/5.0 Chrome/140.0 Safari/537.36 Edg/140.0").await;
+            assert_eq!(names(), ["Edge on this computer", "Firefox on this computer"]);
+            let (_, again) = link("Mozilla/5.0 Firefox/141.0").await;
+            assert_eq!(names(), ["Edge on this computer", "Firefox on this computer"], "the same browser replaces its entry");
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &Peer::HERE, Some(&firefox), "").await.0, StatusCode::UNAUTHORIZED);
+            assert_ne!(call(&app, "GET", "/api/not-a-route", &Peer::HERE, Some(&again), "").await.0, StatusCode::UNAUTHORIZED);
+        });
+        DEVICES.lock().clear();
+        *RUNNING.lock() = None;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn wrong_codes_void_the_link_code() {
+        let _one = LINK_TESTS.lock();
+        let state = shared();
+        let app = router(state.clone());
+        *LINKING.lock() = Some(Linking { code: Some("12345678".into()), misses: 0, until: Instant::now() + LINK_FOR, ask: None });
+        rt().block_on(async {
+            for _ in 0..LINK_MISSES {
+                assert_eq!(call(&app, "POST", "/link", &device("nGUESS"), None, r#"{"code":"00000000"}"#).await.0, StatusCode::GONE);
+            }
+            assert_eq!(call(&app, "POST", "/link", &device("nGUESS"), None, r#"{"code":"12345678"}"#).await.0, StatusCode::GONE);
+        });
+    }
+
+    #[test]
+    fn pkexec_runs_a_tailscale_only_root_can_change() {
+        let dir = temp_dir("thel-web-bin");
+        let mine = dir.join("tailscale");
+        std::fs::write(&mine, "").unwrap();
+        assert_eq!(root_owned(&[mine.to_str().unwrap()]), None, "a file the user owns");
+        assert_eq!(root_owned(&["/nonexistent/tailscale", dir.to_str().unwrap()]), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_page_opens_the_terminal_from_its_own_address_only() {
+        let t = tailnet();
+        let from = |origin: &str, authority: &str| {
+            from_this_page(&headers(&[("origin", origin), ("host", authority)]), Some(&t), false)
+        };
+        assert!(from("http://box.tail1234.ts.net:7339", "box.tail1234.ts.net:7339"));
+        assert!(from("http://100.64.0.1:7339", "100.64.0.1:7339"));
+        assert!(from("http://[fd7a::1]:7339", "[fd7a::1]:7339"));
+        assert!(!from("http://100.64.0.7:7339", "100.64.0.7:7339"));
+        assert!(!from("http://box.tail1234.ts.net:9000", "box.tail1234.ts.net:7339"));
+        assert!(!from("https://evil.example", "box.tail1234.ts.net:7339"));
+        assert!(!from("http://evil.example:7339", "evil.example:7339"));
+        assert!(!from_this_page(&headers(&[("host", "box.tail1234.ts.net:7339")]), Some(&t), false));
+        assert!(!from("http://127.0.0.1:7339", "127.0.0.1:7339"), "loopback names are for local connections");
+        let local = |origin: &str, authority: &str, t: Option<&Tailnet>| {
+            from_this_page(&headers(&[("origin", origin), ("host", authority)]), t, true)
+        };
+        assert!(local("http://127.0.0.1:7339", "127.0.0.1:7339", None));
+        assert!(local("http://localhost:7339", "localhost:7339", None));
+        assert!(local("http://[::1]:7339", "[::1]:7339", None));
+        assert!(local("http://box.tail1234.ts.net:7339", "box.tail1234.ts.net:7339", Some(&t)));
+        assert!(!local("http://evil.example:7339", "evil.example:7339", None));
+        assert!(!local("http://evil.example", "127.0.0.1:7339", None));
+    }
+
+    // Shaped like `tailscale cert` output: a throwaway certificate for
+    // box.ts.net valid until 2027-03-02 10:11:12 UTC, the test CA that signed
+    // it, and its EC key.
+    const TEST_PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBrDCCAVKgAwIBAgIUMEEUzXlsKArPPaSne6sXrxBQHvUwCgYIKoZIzj0EAwIw
+FzEVMBMGA1UEAwwMdGhlbC10ZXN0LWNhMB4XDTI2MTIwMjE2MTg0MVoXDTI3MDMw
+MjEwMTExMlowFTETMBEGA1UEAwwKYm94LnRzLm5ldDBZMBMGByqGSM49AgEGCCqG
+SM49AwEHA0IABFmQpvU5r9MOHYj306otXN+vIP2HtnaqK6iVOrYpYBhix0wHfQgo
+1nKReRhpPwlk4QabF9zG/pStzu/9F2ztoSGjfjB8MBUGA1UdEQQOMAyCCmJveC50
+cy5uZXQwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMB8GA1Ud
+IwQYMBaAFJ3xJDBP0X7KfaYbHt4YxWZaiPeHMB0GA1UdDgQWBBSTA/W8ssQdc0dO
+cC3Gjn5JHri1jzAKBggqhkjOPQQDAgNIADBFAiAx0Auqy8mGD3Zew/jpWj2Tr1uX
+f8p9JMlMSdYflKDi8AIhAJ9tSTXIoxJr2OTaXlulKsJs3oJQvfHAYnEjO0FQRB47
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIBlDCCATmgAwIBAgIUAVL0S/MPWImUxA+hePL3STo+CIUwCgYIKoZIzj0EAwIw
+FzEVMBMGA1UEAwwMdGhlbC10ZXN0LWNhMB4XDTI2MTIwMjE2MTg0MVoXDTM2MTEy
+OTE2MTg0MVowFzEVMBMGA1UEAwwMdGhlbC10ZXN0LWNhMFkwEwYHKoZIzj0CAQYI
+KoZIzj0DAQcDQgAEI08ELXqMSyhLpiMbndcNT70t6KM2CDhXCx91ZYJPldsnukDW
+fmftehVfDE3wHAzlBNp7lCxCbD4K12sI98EytqNjMGEwHQYDVR0OBBYEFJ3xJDBP
+0X7KfaYbHt4YxWZaiPeHMB8GA1UdIwQYMBaAFJ3xJDBP0X7KfaYbHt4YxWZaiPeH
+MA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMCA0kA
+MEYCIQD6j3oVjFHgsqejeIyPLC9MEkEQXV6FselOlUzzhA6IJgIhAM79a3zbImUN
+gkO99y/lGfXfhWGLDyEL1lOv9RtFDXWx
+-----END CERTIFICATE-----
+-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIMe0HfhWcmhhPIkNPoGlsGhP7399xrxSsc0/NPZPv3FFoAoGCCqGSM49
+AwEHoUQDQgAEWZCm9Tmv0w4diPfTqi1c368g/Ye2dqorqJU6tilgGGLHTAd9CCjW
+cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
+-----END EC PRIVATE KEY-----
+";
+
+    #[test]
+    fn reads_when_a_certificate_expires() {
+        assert_eq!(days_since_epoch(1970, 1, 1), 0);
+        assert_eq!(days_since_epoch(2000, 3, 1), 11017);
+        let (_, until) = tls_config(TEST_PEM.as_bytes()).unwrap();
+        assert_eq!(until, 1803982272);
+    }
+
+    #[test]
+    fn refuses_a_certificate_without_its_key_or_an_expired_one() {
+        let cert_only = &TEST_PEM[..TEST_PEM.find("-----BEGIN EC PRIVATE KEY").unwrap()];
+        assert!(tls_config(cert_only.as_bytes()).is_err());
+        assert!(tls_config(b"junk").is_err());
+        let dir = temp_dir("thel-web-cert").join("certs");
+        assert!(load_tls(&dir, "box.ts.net").unwrap().is_none());
+        write_private(&dir, &cert_file(&dir, "box.ts.net"), TEST_PEM.as_bytes()).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(cert_file(&dir, "box.ts.net")).unwrap().permissions().mode() & 0o777, 0o600);
+        let loaded = load_tls(&dir, "box.ts.net");
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+        // Until 2027-03-02 it loads; after, it is refused.
+        match loaded {
+            Ok(Some((_, until))) => assert!(now() < until),
+            Err(e) => assert!(now() >= 1803982272 && e.contains("expired"), "{e}"),
+            Ok(None) => panic!("the certificate was not found"),
+        }
+    }
+
+    #[test]
+    fn a_page_action_names_ids_only() {
+        let ok = r#"{"action":"split","session":"s","group":"g","dir":"col"}"#;
+        let a: PageAction = serde_json::from_str(ok).unwrap();
+        assert_eq!(serde_json::to_string(&a).unwrap(), ok);
+        for bad in [
+            r#"{"action":"new-tab","session":"s","group":"g","command":"rm"}"#,
+            r#"{"action":"split","session":"s","group":"g","dir":"up"}"#,
+            r#"{"action":"run","session":"s"}"#,
+        ] {
+            assert!(serde_json::from_str::<PageAction>(bad).is_err(), "{bad}");
+        }
+    }
+}

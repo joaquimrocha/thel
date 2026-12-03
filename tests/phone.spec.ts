@@ -1,0 +1,286 @@
+import type { Page } from "@playwright/test";
+import { test, gotoApp, expect, createSession } from "./app";
+
+async function openPhoneTab(page: Page) {
+  await page.keyboard.press("Control+Shift+P");
+  await page.getByText("Settings…").click();
+  await page.getByRole("tab", { name: "Remote" }).click();
+}
+
+const phoneSwitch = (page: Page) =>
+  page.getByRole("switch", { name: "Open thel in a web browser" });
+
+test("turning phone access on shows its settings, and off hides them", async ({ page }) => {
+  await gotoApp(page, { phone: { url: "http://box.tail.ts.net:7339/" } });
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await expect(page.getByText(/^Plain HTTP/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Link a device" })).toBeVisible();
+  await phoneSwitch(page).click();
+  await expect(page.getByRole("button", { name: "Link a device" })).toHaveCount(0);
+});
+
+const askToLink = (page: Page, name: string, code: string) =>
+  page.evaluate(
+    ([name, code]) => {
+      (window as unknown as { __MOCK__: { phoneStatus: { link_request: unknown } } }).__MOCK__.phoneStatus.link_request = { name, code };
+    },
+    [name, code],
+  );
+
+test("a device links in its own dialog with a one-time code and the code it shows, and Remove forgets it", async ({ page }) => {
+  await gotoApp(page);
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await expect(page.getByText("No device linked yet.")).toBeVisible();
+  await page.getByRole("button", { name: "Link a device" }).click();
+  const dialog = page.getByRole("dialog", { name: "Link a device" });
+  const qr = dialog.getByRole("img", { name: "QR code to link a device" });
+  await expect(qr).toBeVisible();
+  await expect(dialog.getByLabel("Link code")).toHaveText("4829 1736");
+
+  await askToLink(page, "pixel-7", "482913");
+  await expect(dialog.getByText("pixel-7 asks to link.")).toBeVisible();
+  await expect(dialog.getByLabel("Match code")).toHaveText("482 913");
+  await expect(qr).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Link", exact: true }).click();
+  await expect(dialog.getByText("pixel-7 is linked.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("listitem").filter({ hasText: "pixel-7" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Link a device" }).click();
+  await askToLink(page, "stranger", "111111");
+  await dialog.getByRole("button", { name: "Refuse" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("stranger")).toHaveCount(0);
+  await expect(page.getByRole("listitem")).toHaveCount(1);
+
+  await page.getByRole("listitem").filter({ hasText: "pixel-7" }).getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByText("No device linked yet.")).toBeVisible();
+});
+
+test("without Tailscale, the dialog links a browser on this computer", async ({ page }) => {
+  await gotoApp(page, { phone: { url: null } });
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await expect(page.getByRole("heading", { name: "Tailscale" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Link a device" }).click();
+  const dialog = page.getByRole("dialog", { name: "Link a device" });
+  await expect(dialog.getByRole("tab", { name: "This computer" })).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByRole("button", { name: "Open in browser" })).toBeVisible();
+  await expect(dialog.getByText("http://127.0.0.1:7339/")).toBeVisible();
+  await dialog.getByRole("tab", { name: "Another device" }).click();
+  await expect(dialog.getByText("Other devices reach thel over Tailscale.", { exact: false })).toBeVisible();
+  await askToLink(page, "Firefox on this computer", "305118");
+  await expect(dialog.getByText("Firefox on this computer asks to link.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Link", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "Firefox on this computer" })).toBeVisible();
+});
+
+type Report = { profile: { id: string }; sessions: { groups: { tabs: { state: string }[] }[]; layout: { t: string } }[] };
+const report = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __MOCK__: { windowReport?: Report } }).__MOCK__.windowReport ?? null);
+
+test("the window reports its profile, sessions, tabs and splits for the page", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await expect
+    .poll(async () => {
+      const r = await report(page);
+      return r?.sessions[0] ? { profile: r.profile.id, tabs: r.sessions[0].groups[0].tabs.length, leaf: r.sessions[0].layout.t, state: r.sessions[0].groups[0].tabs[0].state } : null;
+    })
+    .toEqual({ profile: "default", tabs: 1, leaf: "leaf", state: "live" });
+});
+
+test("the window makes the page's changes, in a session it isn't showing", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  type Full = { sessions: { id: string; name: string; groups: { id: string; tabs: { id: string; name: string }[] }[] }[] };
+  const full = async () => (await report(page)) as unknown as Full | null;
+  await expect.poll(async () => (await full())?.sessions.length).toBe(2);
+  const first = (await full())!.sessions[0];
+  const emit = (payload: unknown) =>
+    page.evaluate(
+      (p) => (window as never as { __TAURI_INTERNALS__: { __emitEvent(e: string, p: unknown): number } }).__TAURI_INTERNALS__.__emitEvent("phone-action", p),
+      payload,
+    );
+  const firstNow = async () => (await full())?.sessions.find((s) => s.id === first.id);
+  const active = page.locator("[data-row-id][class*='bg-secondary ']");
+  const activeBefore = await active.getAttribute("data-row-id");
+
+  await emit({ action: "new-tab", session: first.id, group: first.groups[0].id });
+  await expect.poll(async () => (await firstNow())?.groups[0].tabs.length).toBe(2);
+  // It starts though the window doesn't show it.
+  const added = (await firstNow())!.groups[0].tabs[1].id;
+  await expect
+    .poll(() => page.evaluate((id) => id in ((window as unknown as { __MOCK__: { spawns?: object } }).__MOCK__.spawns ?? {}), added))
+    .toBe(true);
+  await emit({ action: "split", session: first.id, group: first.groups[0].id, dir: "col" });
+  await expect.poll(async () => (await firstNow())?.groups.length).toBe(2);
+  const tab = first.groups[0].tabs[0].id;
+  await emit({ action: "rename-tab", session: first.id, terminal: tab, name: "from-page" });
+  await expect.poll(async () => (await firstNow())?.groups[0].tabs[0].name).toBe("from-page");
+  await emit({ action: "rename-session", session: first.id, name: "renamed-here" });
+  await expect.poll(async () => (await firstNow())?.name).toBe("renamed-here");
+  await emit({ action: "close-tab", session: first.id, terminal: tab });
+  await expect.poll(async () => (await firstNow())?.groups[0].tabs.map((t) => t.id)).not.toContain(tab);
+  // A terminal of another session is no target.
+  const second = (await full())!.sessions[1];
+  await emit({ action: "close-tab", session: first.id, terminal: second.groups[0].tabs[0].id });
+  await page.waitForTimeout(700);
+  expect((await full())!.sessions[1].groups[0].tabs).toHaveLength(1);
+  expect(await active.getAttribute("data-row-id")).toBe(activeBefore);
+
+  // Closing a pane's only tab, then the session's only one, asks nothing in
+  // the window.
+  const splitTab = (await firstNow())!.groups[1].tabs[0].id;
+  await emit({ action: "close-tab", session: first.id, terminal: splitTab });
+  await expect.poll(async () => (await firstNow())?.groups.length).toBe(1);
+  const last = (await firstNow())!.groups[0].tabs;
+  expect(last).toHaveLength(1);
+  await emit({ action: "close-tab", session: first.id, terminal: last[0].id });
+  await expect.poll(async () => (await firstNow())?.groups.flatMap((g) => g.tabs).length ?? 0).toBe(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  expect((await full())!.sessions.find((s) => s.id === second.id)?.groups[0].tabs).toHaveLength(1);
+});
+
+test("layout reports keep coming while a terminal keeps renaming itself", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const sessionsReported = async () => (await report(page))?.sessions.length ?? 0;
+  await expect.poll(sessionsReported).toBe(1);
+  // A program that animates its title changes the store every 100 ms, more
+  // often than the report waits.
+  await page.evaluate(() => {
+    let n = 0;
+    const w = window as unknown as { __TAURI_INTERNALS__: { __emitTerminal(i: number, d: string): void } };
+    setInterval(() => w.__TAURI_INTERNALS__.__emitTerminal(0, `\x1b]0;spin ${n++}\x07`), 100);
+  });
+  await createSession(page);
+  await expect.poll(sessionsReported, { timeout: 4000 }).toBe(2);
+});
+
+test("Use HTTPS gets a certificate and switches the address to HTTPS", async ({ page }) => {
+  await gotoApp(page, { phone: { url: "http://box.tail.ts.net:7339/" } });
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await expect(page.getByText(/^Plain HTTP/)).toBeVisible();
+  await page.getByRole("button", { name: "Use HTTPS…" }).click();
+  await expect(page.getByText(/^HTTPS until/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Renew" })).toBeVisible();
+  await page.getByRole("button", { name: "Link a device" }).click();
+  await expect(page.getByRole("button", { name: "https://box.tail.ts.net:7339/" })).toBeVisible();
+});
+
+test("a certificate that can't be had says why and keeps HTTP", async ({ page }) => {
+  await gotoApp(page, { phone: { url: "http://box.tail.ts.net:7339/" }, certError: "No certificate: the password was not given." });
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await page.getByRole("button", { name: "Use HTTPS…" }).click();
+  await expect(page.getByText("No certificate: the password was not given.")).toBeVisible();
+  await expect(page.getByText(/^Plain HTTP/)).toBeVisible();
+});
+
+test("a failed start shows why", async ({ page }) => {
+  await gotoApp(page, { phone: { error: "Tailscale is not connected (Stopped)" } });
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await expect(page.getByText("Tailscale is not connected (Stopped)")).toBeVisible();
+});
+
+test("phone access left on starts with the app", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.phoneAccess", "1"));
+  await gotoApp(page, { daemonHealth: "ok" });
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __MOCK__: { phoneStarts?: number } }).__MOCK__.phoneStarts))
+    .toBeGreaterThan(0);
+  await openPhoneTab(page);
+  await expect(phoneSwitch(page)).toBeChecked();
+  await expect(page.getByText(/^Plain HTTP/)).toBeVisible();
+});
+
+test("phone access stays off at launch unless turned on", async ({ page }) => {
+  await gotoApp(page, { daemonHealth: "ok" });
+  await page.waitForTimeout(500);
+  expect(
+    await page.evaluate(() => (window as unknown as { __MOCK__: { phoneStarts?: number } }).__MOCK__.phoneStarts),
+  ).toBeUndefined();
+});
+
+
+test("the page's request opens a closed profile's window, which the report lists", async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "__store__thel-profiles.json",
+      JSON.stringify({ profiles: [{ id: "default", name: "Default" }, { id: "w1", name: "Work" }], open: [] }),
+    ),
+  );
+  await gotoApp(page);
+  await expect
+    .poll(async () => (await report(page) as unknown as { profiles?: { id: string }[] } | null)?.profiles?.map((p) => p.id))
+    .toEqual(["default", "w1"]);
+  type Internals = { __emitEvent(e: string, p: unknown): number; __createdWindows(): string[] };
+  const internals = () => (window as never as { __TAURI_INTERNALS__: Internals }).__TAURI_INTERNALS__;
+  await page.evaluate(`(${internals.toString()})().__emitEvent("phone-open-profile", "w1")`);
+  await expect.poll(() => page.evaluate(`(${internals.toString()})().__createdWindows()`)).toContain("profile-w1");
+});
+
+test("a device that asks to link opens the dialog, even in Settings opened after the scan", async ({ page }) => {
+  await gotoApp(page);
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await page.keyboard.press("Escape");
+  await expect(phoneSwitch(page)).toHaveCount(0);
+  await askToLink(page, "pixel-7", "482913");
+  await openPhoneTab(page);
+  const dialog = page.getByRole("dialog", { name: "Link a device" });
+  await expect(dialog.getByText("pixel-7 asks to link.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Link", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "pixel-7" })).toBeVisible();
+});
+
+test("the title bar counts connected devices and opens their dialog, which links new ones", async ({ page }) => {
+  await gotoApp(page);
+  await expect(page.getByRole("button", { name: /^Linked devices/ })).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__.phoneDevices = [
+      { id: "a", name: "Firefox on this computer", linked: 1764700000, connected: false },
+      { id: "b", name: "pixel-7", linked: 1764780000, connected: true },
+    ];
+  });
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await page.keyboard.press("Escape");
+  const button = page.getByRole("button", { name: "Linked devices, 1 connected" });
+  await expect(button).toHaveText("1");
+  await expect(button.locator("svg")).toHaveClass(/text-green-500/);
+  await button.click();
+  const dialog = page.getByRole("dialog", { name: "Linked devices" });
+  await expect(dialog.getByRole("listitem").filter({ hasText: "pixel-7" }).getByText("connected")).toBeVisible();
+  await expect(dialog.getByRole("listitem").filter({ hasText: "Firefox on this computer" }).getByText(/^linked /)).toBeVisible();
+  await dialog.getByRole("button", { name: "Link a device" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Link a device" }).getByLabel("Link code")).toHaveText("4829 1736");
+  await page.keyboard.press("Escape");
+  await button.click();
+  await dialog.getByRole("button", { name: "Settings" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(phoneSwitch(page)).toBeChecked();
+});
+
+test("a browser that asks to link opens the dialog without Settings", async ({ page }) => {
+  await gotoApp(page);
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await page.keyboard.press("Escape");
+  await askToLink(page, "Chrome on this computer", "305118");
+  const dialog = page.getByRole("dialog", { name: "Link a device" });
+  await expect(dialog.getByText("Chrome on this computer asks to link.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Refuse" }).click();
+  await expect(dialog).toHaveCount(0);
+});

@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod attach;
 #[cfg(target_os = "linux")]
 mod cgroup;
 #[cfg(unix)]
@@ -8,6 +10,8 @@ mod notify_cmd;
 mod opener;
 mod pty;
 mod session;
+#[cfg(unix)]
+mod web;
 
 use pty::{CreateOpts, TermMsg, TermStatus};
 use tauri::ipc::Channel;
@@ -82,6 +86,23 @@ async fn terminal_status(id: String) -> TermStatus {
     blocking(move || pty::status(&id)).await
 }
 
+/// The ones among `ids` the daemon is running. A restored terminal left out
+/// would start a new process on attach, so the GUI waits until it is shown.
+#[tauri::command]
+async fn live_terminals(ids: Vec<String>) -> Vec<String> {
+    #[cfg(unix)]
+    return blocking(move || {
+        let live = daemon::statuses();
+        ids.into_iter().filter(|id| live.contains_key(id)).collect()
+    })
+    .await;
+    #[cfg(not(unix))]
+    {
+        let _ = ids;
+        Vec::new()
+    }
+}
+
 /// CPU time and memory of each terminal's process tree. Sampled only while the
 /// session usage dialog is open; the /proc walk runs off the main thread, where
 /// it would compete with terminal input.
@@ -151,6 +172,16 @@ fn report_sessions(window: tauri::Window, sessions: Vec<session::DirSession>) ->
     }
 }
 
+/// Tells the browser page what the calling window shows: its profile, and its
+/// sessions with their groups, tabs and splits. None forgets the window.
+#[tauri::command]
+fn report_window(window: tauri::Window, report: Option<serde_json::Value>) {
+    #[cfg(unix)]
+    web::report_window(window.label().to_string(), report);
+    #[cfg(not(unix))]
+    let _ = (window, report);
+}
+
 /// Permanently destroy a terminal (the user closed the tab, or its window).
 #[tauri::command]
 async fn kill_terminal_window(id: String) {
@@ -174,6 +205,120 @@ fn update_app_menu(app: tauri::AppHandle, profiles: Vec<menu::ProfileItem>, curr
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (app, profiles, current);
+}
+
+/// Turns on browser access: serves the page on loopback and this machine's
+/// Tailscale addresses, and returns its status (web::WebStatus).
+#[tauri::command]
+async fn web_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(unix)]
+    {
+        let assets = app.asset_resolver();
+        let dir = web_dir(&app)?;
+        let notify = Box::new(move |window: Option<String>, event: &'static str, payload: serde_json::Value| {
+            let _ = match window {
+                Some(label) => tauri::Emitter::emit_to(&app, label.as_str(), event, payload),
+                None => tauri::Emitter::emit(&app, event, payload),
+            };
+        });
+        let status = web::start(Box::new(move |path: &str| assets.get(path.to_string()).map(|a| (a.bytes, a.mime_type))), notify, dir).await?;
+        serde_json::to_value(status).map_err(|e| e.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = app;
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Where browser access keeps its HTTPS certificate and linked devices. A
+/// dev run shares them with the installed app: both serve the same machine.
+#[cfg(unix)]
+fn web_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path().app_config_dir().map_err(|e| e.to_string())
+}
+
+/// Gets an HTTPS certificate for this machine's Tailscale name, asking for
+/// the user's password (web::get_cert). Browser access uses it once it
+/// restarts.
+#[tauri::command]
+async fn web_get_cert(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        web::get_cert(web_dir(&app)?).await
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = app;
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Turns off browser access, ending the terminals open on the page, and
+/// waits for its ports to free up.
+#[tauri::command]
+async fn web_stop() {
+    #[cfg(unix)]
+    web::stop_and_wait().await;
+}
+
+/// Starts linking a device: a one-time code for the QR (web::link_start).
+#[tauri::command]
+fn web_link_start() -> Result<String, String> {
+    #[cfg(unix)]
+    {
+        web::link_start()
+    }
+    #[cfg(not(unix))]
+    {
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Links the device that asked, after the user checked its code.
+#[tauri::command]
+fn web_link_confirm() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        web::link_confirm()
+    }
+    #[cfg(not(unix))]
+    {
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Ends linking, refusing the device that asked.
+#[tauri::command]
+fn web_link_cancel() {
+    #[cfg(unix)]
+    web::link_cancel();
+}
+
+/// Forgets a linked device and ends its terminals on the page.
+#[tauri::command]
+fn web_unlink(id: String) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        web::unlink(&id)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = id;
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+#[cfg(unix)]
+#[tauri::command]
+fn web_status() -> web::WebStatus {
+    web::status()
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+fn web_status() -> serde_json::Value {
+    serde_json::json!({ "url": null, "local_url": null, "error": null, "https_until": null, "devices": [], "link_request": null })
 }
 
 /// Probe the running session daemon at startup: "ok", "skew" (an incompatible
@@ -646,6 +791,8 @@ Usage:
   thel session CMD    Open, list, type into and take notes on sessions from
                       inside a thel terminal, e.g. from an agent
                       (see `thel session --help`)
+  thel attach [TERM]  Show a running terminal in this one and type into it,
+                      e.g. over SSH from a phone (see `thel attach --help`)
 
 Options:
   -h, --help          Show this help and exit
@@ -737,6 +884,14 @@ pub fn run() {
         }
         // `thel session ...`: drive sessions and their notes from a terminal.
         Some("session") => std::process::exit(session::run(&argv[2..])),
+        // `thel attach [TERMINAL]`: show a running terminal here, e.g. over SSH.
+        #[cfg(unix)]
+        Some("attach") => std::process::exit(attach::run(&argv[2..])),
+        #[cfg(not(unix))]
+        Some("attach") => {
+            eprintln!("thel attach needs the thel daemon (Linux, macOS)");
+            std::process::exit(1);
+        }
         Some("-h" | "--help") => {
             print_help();
             return;
@@ -819,6 +974,7 @@ pub fn run() {
             resize_session,
             close_session,
             terminal_status,
+            live_terminals,
             session_usage,
             stop_port_process,
             watch_sessions,
@@ -829,6 +985,15 @@ pub fn run() {
             terminal_cwd,
             update_app_menu,
             check_daemon,
+            web_start,
+            web_get_cert,
+            report_window,
+            web_stop,
+            web_status,
+            web_link_start,
+            web_link_confirm,
+            web_link_cancel,
+            web_unlink,
             restart_daemon,
             default_shell,
             home_dir,
@@ -851,6 +1016,14 @@ pub fn run() {
             git::remove_worktree,
             git::create_folder,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            #[cfg(unix)]
+            if let tauri::RunEvent::Exit = event {
+                web::stop();
+            }
+            #[cfg(not(unix))]
+            let _ = event;
+        });
 }

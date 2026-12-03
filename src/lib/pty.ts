@@ -87,6 +87,10 @@ export interface TerminalStatus {
   code: number | null;
 }
 
+/** The ones among `ids` the daemon is running. The rest would start a new
+ * process on attach. Empty when the daemon can't be reached. */
+export const liveTerminals = (ids: string[]) => invoke<string[]>("live_terminals", { ids });
+
 export const terminalStatus = (id: string) =>
   invoke<TerminalStatus>("terminal_status", { id });
 

@@ -59,6 +59,7 @@ interface PersistedTerminal {
   cwd?: string;
   zoom?: number;
   muted?: boolean;
+  launcher?: string;
 }
 
 // Project a live terminal down to just its persisted fields, dropping runtime
@@ -75,6 +76,7 @@ export function toPersistedTerminal(t: Terminal): PersistedTerminal {
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,
+    launcher: t.launcher,
   };
 }
 
@@ -91,6 +93,7 @@ interface PersistedSession {
   repoRoot?: string;
   repoMain?: string;
   icon?: string;
+  port?: number;
   groups?: PersistedGroup[];
   layout?: LayoutNode;
   activeGroupId?: string;
@@ -115,6 +118,7 @@ function restoreTerminal(t: PersistedTerminal): Terminal {
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,
+    launcher: t.launcher,
   };
 }
 
@@ -151,6 +155,7 @@ function restoreSession(s: PersistedSession): Session {
     repoRoot: s.repoRoot,
     repoMain: s.repoMain,
     icon: s.icon,
+    port: s.port,
     groups,
     layout,
     activeGroupId: s.activeGroupId ?? groups[0].id,
@@ -165,6 +170,7 @@ function persistSession(s: Session): PersistedSession {
     repoRoot: s.repoRoot,
     repoMain: s.repoMain,
     icon: s.icon,
+    port: s.port,
     layout: s.layout,
     activeGroupId: s.activeGroupId,
     groups: s.groups.map((g) => ({

@@ -1,0 +1,343 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowLeft } from "lucide-react";
+import { Terminal } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import { TERMINAL_SCHEMES, DEFAULT_SCHEME, type TerminalSchemeId } from "@/lib/schemes";
+import { arrow, bufferText, reconnectBudget, withCtrl } from "./keys";
+import { attachUrl } from "./api";
+import type { Look } from "./sessions";
+
+function schemeOf(look?: Look | null) {
+  const id = look?.scheme as TerminalSchemeId | undefined;
+  return (id && Object.prototype.hasOwnProperty.call(TERMINAL_SCHEMES, id) ? TERMINAL_SCHEMES[id] : TERMINAL_SCHEMES[DEFAULT_SCHEME]).theme;
+}
+
+/** How the server ends a socket (see End in web.rs). */
+type End = { exited: number | null } | { error: string } | { lost: string };
+
+const FONT_SIZE = 13;
+const PANE_FONT_SIZE = 14;
+
+function endMessage(end: End): string {
+  if ("exited" in end) return end.exited === null ? "The program ended." : `The program ended with status ${end.exited}.`;
+  if ("error" in end) return end.error;
+  return "This terminal prints faster than the connection carries it.";
+}
+
+/** One terminal: full screen with the keys a phone keyboard lacks, or, as
+ * a `pane` of a desktop browser's layout, just the terminal, drawn with the
+ * window's `look`. */
+export function MobileTerminal({
+  id,
+  onBack,
+  pane = false,
+  look,
+}: {
+  id: string;
+  onBack: () => void;
+  pane?: boolean;
+  look?: Look | null;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const term = useRef<Terminal | null>(null);
+  const send = useRef<(data: string) => void>(() => {});
+  const [ctrl, setCtrl] = useState(false);
+  const ctrlRef = useRef(false);
+  const [ended, setEnded] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [selecting, setSelecting] = useState<{ text: string; at: number } | null>(null);
+  const selectBox = useRef<HTMLPreElement>(null);
+
+  const toggleCtrl = (on: boolean) => {
+    ctrlRef.current = on;
+    setCtrl(on);
+  };
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const t = new Terminal({
+      fontSize: pane ? (look?.fontSize ?? PANE_FONT_SIZE) : FONT_SIZE,
+      fontFamily: `${pane && look?.fontFamily ? `${look.fontFamily}, ` : ""}ui-monospace, Menlo, monospace, "thel Symbols"`,
+      theme: schemeOf(look),
+      scrollback: 2000,
+    });
+    const fit = new FitAddon();
+    t.loadAddon(fit);
+    t.open(el);
+    fit.fit();
+    term.current = t;
+
+    const encoder = new TextEncoder();
+    let ws: WebSocket | null = null;
+    let done = false;
+    const allow = reconnectBudget();
+
+    const connect = () => {
+      t.reset();
+      const sock = new WebSocket(attachUrl(id, t.cols, t.rows));
+      sock.binaryType = "arraybuffer";
+      // The terminal may have been refit while the socket was connecting.
+      sock.onopen = () => sock.send(JSON.stringify({ cols: t.cols, rows: t.rows }));
+      let end: End | null = null;
+      sock.onmessage = (e) => {
+        if (typeof e.data === "string") end = JSON.parse(e.data) as End;
+        else t.write(new Uint8Array(e.data as ArrayBuffer));
+      };
+      sock.onclose = () => {
+        if (done || ws !== sock) return;
+        ws = null;
+        if (end && !("lost" in end)) {
+          done = true;
+          setEnded(endMessage(end));
+        } else if (document.visibilityState === "visible") {
+          if (allow()) connect();
+          else {
+            done = true;
+            setEnded(end ? endMessage(end) : "Lost the connection to thel.");
+          }
+        }
+      };
+      ws = sock;
+    };
+
+    // Each piece of input goes in its own message: the daemon tells a
+    // terminal query's reply from typed keys one message at a time.
+    send.current = (data) => {
+      if (ws?.readyState === WebSocket.OPEN) ws.send(encoder.encode(data));
+    };
+    const onData = t.onData((d) => {
+      if (ctrlRef.current) {
+        toggleCtrl(false);
+        d = withCtrl(d);
+      }
+      send.current(d);
+    });
+    // On a desktop browser Ctrl+Shift+C copies the selection and
+    // Ctrl+Shift+V pastes, as in thel's window: the browser's paste event
+    // reaches the terminal, and plain Ctrl+C stays an interrupt.
+    t.attachCustomKeyEventHandler((e) => {
+      if (e.type !== "keydown" || !e.ctrlKey || !e.shiftKey) return true;
+      if (e.code === "KeyC") {
+        const text = t.getSelection();
+        if (text) void navigator.clipboard?.writeText(text).catch(() => {});
+        return false;
+      }
+      return e.code !== "KeyV";
+    });
+    const onBinary = t.onBinary((d) => {
+      if (ws?.readyState === WebSocket.OPEN) ws.send(Uint8Array.from(d, (c) => c.charCodeAt(0)));
+    });
+
+    let size = `${t.cols}x${t.rows}`;
+    const refit = () => {
+      fit.fit();
+      const now = `${t.cols}x${t.rows}`;
+      if (now === size) return;
+      size = now;
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ cols: t.cols, rows: t.rows }));
+    };
+    const observer = new ResizeObserver(refit);
+    const stopFling = fling(el, () => t.modes.mouseTrackingMode === "none");
+    observer.observe(el);
+
+    // A hidden page lets go of the terminal, so its size stops holding the
+    // terminal small in thel's window, and takes it back when shown.
+    const onVisible = () => {
+      if (done) return;
+      if (document.visibilityState === "hidden") {
+        const sock = ws;
+        ws = null;
+        sock?.close();
+      } else if (!ws) connect();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    connect();
+    return () => {
+      done = true;
+      document.removeEventListener("visibilitychange", onVisible);
+      observer.disconnect();
+      stopFling();
+      onData.dispose();
+      onBinary.dispose();
+      ws?.close();
+      t.dispose();
+      term.current = null;
+    };
+  }, [id, attempt, pane]);
+
+  const scheme = look?.scheme;
+  useEffect(() => {
+    if (term.current) term.current.options.theme = schemeOf(look);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the scheme id is what matters
+  }, [scheme]);
+
+  const key = (data: string | (() => string)) => ({
+    // Keep the focus, and so the keyboard, on the terminal.
+    onPointerDown: (e: React.PointerEvent) => e.preventDefault(),
+    onClick: () => {
+      send.current(typeof data === "string" ? data : data());
+      term.current?.scrollToBottom();
+    },
+  });
+
+  // xterm.js has no touch selection, so Select shows the terminal's text
+  // as page text, where the phone's own selection and Copy work.
+  const startSelecting = () => {
+    const t = term.current;
+    if (!t) return;
+    const buf = t.buffer.active;
+    t.blur();
+    setSelecting({ text: bufferText(buf), at: buf.length ? buf.viewportY / buf.length : 1 });
+  };
+  useLayoutEffect(() => {
+    const el = selectBox.current;
+    if (el && selecting) el.scrollTop = selecting.at * el.scrollHeight;
+  }, [selecting]);
+  const appCursor = () => term.current?.modes.applicationCursorKeysMode ?? false;
+
+  const endedBox = ended && (
+    <div className="absolute inset-x-0 bottom-0 space-y-2 border-t border-border bg-background/95 p-3 text-sm">
+      <p>{ended}</p>
+      <div className="flex gap-2">
+        {!pane && (
+          <button className="rounded border border-border px-3 py-1" onClick={onBack}>
+            Back
+          </button>
+        )}
+        <button
+          className="rounded border border-border px-3 py-1"
+          onClick={() => {
+            setEnded(null);
+            setAttempt((a) => a + 1);
+          }}
+        >
+          Try again
+        </button>
+      </div>
+    </div>
+  );
+  if (pane)
+    return (
+      <div
+        className="relative h-full min-h-0 w-full"
+        style={{ background: schemeOf(look).background }}
+        onClick={() => term.current?.focus()}
+      >
+        <div ref={box} className="absolute inset-0 p-1" />
+        {endedBox}
+      </div>
+    );
+
+  return (
+    <div className="flex h-dvh flex-col bg-background pb-[env(safe-area-inset-bottom)] text-foreground">
+      <header className="flex items-center gap-2 border-b border-border px-2 pb-1 pt-[max(0.25rem,env(safe-area-inset-top))]">
+        <button aria-label="Back to the list" className="rounded p-2 active:bg-muted" onClick={onBack}>
+          <ArrowLeft className="h-5 w-5" />
+        </button>
+        <span className="truncate font-mono text-xs text-muted-foreground">{id.slice(0, 8)}</span>
+      </header>
+      <div className="relative min-h-0 flex-1">
+        <div ref={box} className="absolute inset-0 p-1" />
+        {selecting && (
+          <pre
+            ref={selectBox}
+            aria-label="Terminal text"
+            className="absolute inset-0 select-text overflow-auto whitespace-pre-wrap break-all p-1"
+            style={{
+              background: schemeOf(look).background,
+              color: schemeOf(look).foreground,
+              fontFamily: term.current?.options.fontFamily,
+              fontSize: FONT_SIZE,
+              WebkitUserSelect: "text",
+            }}
+          >
+            {selecting.text}
+          </pre>
+        )}
+        {endedBox}
+      </div>
+      {selecting ? (
+        <div className="flex items-center gap-2 border-t border-border p-1 text-sm">
+          <span className="flex-1 px-2 text-muted-foreground">Press and hold to select, then Copy.</span>
+          <KeyButton onClick={() => setSelecting(null)}>Done</KeyButton>
+        </div>
+      ) : (
+        <div className="grid grid-cols-5 gap-1 border-t border-border p-1 font-mono text-sm">
+          <KeyButton {...key("\x1b")}>Esc</KeyButton>
+          <KeyButton {...key("\t")}>Tab</KeyButton>
+          <KeyButton
+            aria-pressed={ctrl}
+            className={ctrl ? "bg-primary text-primary-foreground" : ""}
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => toggleCtrl(!ctrl)}
+          >
+            Ctrl
+          </KeyButton>
+          <KeyButton {...key("\x03")}>^C</KeyButton>
+          <KeyButton onClick={startSelecting}>Select</KeyButton>
+          <KeyButton aria-label="Left" {...key(() => arrow("left", appCursor()))}>←</KeyButton>
+          <KeyButton aria-label="Down" {...key(() => arrow("down", appCursor()))}>↓</KeyButton>
+          <KeyButton aria-label="Up" {...key(() => arrow("up", appCursor()))}>↑</KeyButton>
+          <KeyButton aria-label="Right" {...key(() => arrow("right", appCursor()))}>→</KeyButton>
+          <KeyButton {...key("\r")}>Enter</KeyButton>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
+ * Keeps the terminal scrolling after a swipe, slowing to a stop, as a page
+ * does. xterm.js follows the finger but stops dead when it lifts. Listens
+ * in the capture phase, beside xterm's own touch handling. `scrolls` says
+ * whether touch scrolls at all: it doesn't while the program reads the mouse.
+ * Returns a function that removes the listeners.
+ */
+function fling(el: HTMLElement, scrolls: () => boolean): () => void {
+  let samples: { y: number; t: number }[] = [];
+  let frame = 0;
+  const stop = () => cancelAnimationFrame(frame);
+  const onStart = (e: TouchEvent) => {
+    stop();
+    samples = [{ y: e.touches[0].pageY, t: e.timeStamp }];
+  };
+  const onMove = (e: TouchEvent) => {
+    samples.push({ y: e.touches[0].pageY, t: e.timeStamp });
+    // Only the last 100 ms of the swipe sets its speed.
+    while (samples.length > 2 && e.timeStamp - samples[0].t > 100) samples.shift();
+  };
+  const onEnd = (e: TouchEvent) => {
+    const viewport = el.querySelector<HTMLElement>(".xterm-viewport");
+    // A finger that stopped before lifting doesn't fling.
+    const first = samples[0];
+    const last = samples[samples.length - 1];
+    if (!viewport || !first || e.timeStamp - last.t > 100 || last.t === first.t || !scrolls()) return;
+    let v = (first.y - last.y) / (last.t - first.t); // px per ms, + scrolls down
+    if (Math.abs(v) < 0.3) return;
+    let then = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(now - then, 50);
+      then = now;
+      viewport.scrollTop += v * dt;
+      v *= Math.pow(0.995, dt); // about half the speed every 140 ms
+      if (Math.abs(v) > 0.02) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+  };
+  const opts = { capture: true, passive: true };
+  el.addEventListener("touchstart", onStart, opts);
+  el.addEventListener("touchmove", onMove, opts);
+  el.addEventListener("touchend", onEnd, opts);
+  return () => {
+    stop();
+    el.removeEventListener("touchstart", onStart, opts);
+    el.removeEventListener("touchmove", onMove, opts);
+    el.removeEventListener("touchend", onEnd, opts);
+  };
+}
+
+function KeyButton({ className = "", ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
+  return <button className={`min-w-11 shrink-0 rounded bg-muted px-2 py-2 active:opacity-70 ${className}`} {...props} />;
+}

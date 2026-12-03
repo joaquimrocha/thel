@@ -1,0 +1,190 @@
+/** A split tree, as thel's window stores it (LayoutNode in the store). */
+export type LayoutNode =
+  | { t: "leaf"; group: string }
+  | { t: "split"; dir: "row" | "col"; children: LayoutNode[]; sizes?: number[] };
+
+/** A tab as a window reports it: started, waiting to be shown, or ended. */
+export type TabState = "live" | "dormant" | "exited";
+
+/** A status dot as thel's window draws it (src/components/StatusDot.tsx). */
+export type DotState = "none" | "exited" | "dormant" | "running" | "idle" | "busy" | "attention";
+
+/** How a window draws: its theme, and its terminals' font and colours. */
+export interface Look {
+  dark: boolean;
+  fontFamily: string;
+  fontSize: number;
+  /** A terminal colour scheme id (TERMINAL_SCHEMES in src/lib/theme.ts). */
+  scheme: string;
+}
+
+/** What one open thel window reports (windowReport in src/lib/phone.ts). */
+export interface WindowReport {
+  profile: { id: string; name: string; color?: string };
+  profiles: { id: string; name: string; color?: string }[];
+  look?: Look;
+  sessions: {
+    id: string;
+    name: string;
+    dot?: DotState;
+    branch?: string | null;
+    dirty?: boolean;
+    group: { key: string; name: string } | null;
+    layout: LayoutNode;
+    groups: { id: string; active: string | null; tabs: { id: string; name: string; state: TabState; dot?: DotState }[] }[];
+  }[];
+}
+
+/** A terminal the daemon runs (daemon::TerminalInfo). */
+export interface Running {
+  id: string;
+  title: string;
+  busy: boolean;
+}
+
+/** What the server sends (web.rs Overview). */
+export interface Overview {
+  windows: WindowReport[];
+  running: Running[];
+}
+
+/** A tab as the page shows it. */
+export interface PageTab {
+  id: string;
+  name: string;
+  busy: boolean;
+  running: boolean;
+  /** Its program ended; the window shows it until closed. */
+  ended: boolean;
+  dot: DotState;
+}
+
+/** A pane: its tabs, and the one its window shows. */
+export interface PageGroup {
+  id: string;
+  active: string | null;
+  tabs: PageTab[];
+}
+
+export interface PageSession {
+  id: string;
+  name: string;
+  dot: DotState;
+  branch: string | null;
+  dirty: boolean;
+  /** Its repo group, or null for a session in no repo. */
+  group: { key: string; name: string } | null;
+  layout: LayoutNode;
+  groups: PageGroup[];
+}
+
+export interface PageProfile {
+  id: string;
+  name: string;
+  /** Its accent color in thel, if it has one. */
+  color: string | null;
+  /** A window shows it, so the page knows its sessions. */
+  open: boolean;
+  /** How its window draws, while open. */
+  look: Look | null;
+  sessions: PageSession[];
+}
+
+/** The id of the pseudo profile for running terminals no window shows. */
+export const LOOSE = "loose";
+
+/** The profiles in the windows' order, each with its sessions and their tabs'
+ * running state. Running terminals no window shows go to one more profile,
+ * LOOSE, when there are any. */
+export function buildProfiles(o: Overview): PageProfile[] {
+  const running = new Map(o.running.map((r) => [r.id, r]));
+  const seen = new Set<string>();
+  const known = o.windows[0]?.profiles ?? [];
+  const all = [...known, ...o.windows.map((w) => w.profile).filter((p) => !known.some((k) => k.id === p.id))];
+  const profiles: PageProfile[] = all.map((p) => {
+    const windows = o.windows.filter((w) => w.profile.id === p.id);
+    const sessions = windows.flatMap((w) =>
+      w.sessions.map((s) => ({
+        id: s.id,
+        name: s.name,
+        dot: s.dot ?? "running",
+        branch: s.branch ?? null,
+        dirty: !!s.dirty,
+        group: s.group,
+        layout: s.layout,
+        groups: s.groups.map((g) => ({
+          id: g.id,
+          active: g.active,
+          tabs: g.tabs.map((t) => {
+            seen.add(t.id);
+            const r = running.get(t.id);
+            const dot = t.dot ?? (r ? (r.busy ? "busy" : "running") : t.state === "exited" ? "exited" : "dormant");
+            return { id: t.id, name: t.name || r?.title || "", busy: r?.busy ?? false, running: !!r, ended: t.state === "exited", dot };
+          }),
+        })),
+      })),
+    );
+    return { id: p.id, name: p.name, color: p.color ?? null, open: windows.length > 0, look: windows[0]?.look ?? null, sessions };
+  });
+  const loose = o.running.filter((r) => !seen.has(r.id));
+  if (loose.length > 0) {
+    const tabs = loose.map((r) => ({ id: r.id, name: r.title, busy: r.busy, running: true, ended: false, dot: (r.busy ? "busy" : "running") as DotState }));
+    const session: PageSession = {
+      id: LOOSE,
+      name: "Not in a window",
+      dot: tabs.some((t) => t.busy) ? "busy" : "running",
+      branch: null,
+      dirty: false,
+      group: null,
+      layout: { t: "leaf", group: LOOSE },
+      groups: [{ id: LOOSE, active: null, tabs }],
+    };
+    profiles.push({ id: LOOSE, name: "Not in a window", color: null, open: true, look: o.windows[0]?.look ?? null, sessions: [session] });
+  }
+  return profiles;
+}
+
+export const sessionTabs = (s: PageSession): PageTab[] => s.groups.flatMap((g) => g.tabs);
+
+/** A session with a running terminal. The others are inactive. */
+export const isActive = (s: PageSession) => sessionTabs(s).some((t) => t.running);
+
+/** A row at a profile's top level: a repo group, or a session in no repo. */
+export type Item = { t: "group"; key: string; name: string; sessions: PageSession[] } | { t: "session"; session: PageSession };
+
+/** A profile's top level in sidebar order, with only the active sessions
+ * unless `showInactive`. A group with none left is dropped. */
+export function profileItems(sessions: PageSession[], showInactive: boolean): Item[] {
+  const items: Item[] = [];
+  for (const s of sessions) {
+    if (!showInactive && !isActive(s)) continue;
+    if (!s.group) {
+      items.push({ t: "session", session: s });
+      continue;
+    }
+    const g = items.find((i): i is Extract<Item, { t: "group" }> => i.t === "group" && i.key === s.group?.key);
+    if (g) g.sessions.push(s);
+    else items.push({ t: "group", key: s.group.key, name: s.group.name, sessions: [s] });
+  }
+  return items;
+}
+
+/** The sessions whose name, group or a tab's name has `query`. */
+export function searchSessions(sessions: PageSession[], query: string, showInactive: boolean): PageSession[] {
+  const q = query.trim().toLowerCase();
+  return sessions.filter(
+    (s) =>
+      (showInactive || isActive(s)) &&
+      (s.name.toLowerCase().includes(q) ||
+        !!s.group?.name.toLowerCase().includes(q) ||
+        sessionTabs(s).some((t) => t.name.toLowerCase().includes(q))),
+  );
+}
+
+/** A split's child shares: its sizes when they fit, else even. */
+export function shares(node: Extract<LayoutNode, { t: "split" }>): number[] {
+  const n = node.children.length;
+  const sizes = node.sizes;
+  if (sizes && sizes.length === n && sizes.every((x) => x > 0)) return sizes;
+  return Array.from({ length: n }, () => 1);
+}
