@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { TERMINAL_SCHEMES, DEFAULT_SCHEME, type TerminalSchemeId } from "@/lib/schemes";
-import { arrow, reconnectBudget, withCtrl } from "./keys";
+import { arrow, bufferText, reconnectBudget, withCtrl } from "./keys";
 import { attachUrl } from "./api";
 import type { Look } from "./sessions";
 
@@ -45,6 +45,8 @@ export function MobileTerminal({
   const ctrlRef = useRef(false);
   const [ended, setEnded] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [selecting, setSelecting] = useState<{ text: string; at: number } | null>(null);
+  const selectBox = useRef<HTMLPreElement>(null);
 
   const toggleCtrl = (on: boolean) => {
     ctrlRef.current = on;
@@ -172,8 +174,25 @@ export function MobileTerminal({
   const key = (data: string | (() => string)) => ({
     // Keep the focus, and so the keyboard, on the terminal.
     onPointerDown: (e: React.PointerEvent) => e.preventDefault(),
-    onClick: () => send.current(typeof data === "string" ? data : data()),
+    onClick: () => {
+      send.current(typeof data === "string" ? data : data());
+      term.current?.scrollToBottom();
+    },
   });
+
+  // xterm.js has no touch selection, so Select shows the terminal's text
+  // as page text, where the phone's own selection and Copy work.
+  const startSelecting = () => {
+    const t = term.current;
+    if (!t) return;
+    const buf = t.buffer.active;
+    t.blur();
+    setSelecting({ text: bufferText(buf), at: buf.length ? buf.viewportY / buf.length : 1 });
+  };
+  useLayoutEffect(() => {
+    const el = selectBox.current;
+    if (el && selecting) el.scrollTop = selecting.at * el.scrollHeight;
+  }, [selecting]);
   const appCursor = () => term.current?.modes.applicationCursorKeysMode ?? false;
 
   const endedBox = ended && (
@@ -219,25 +238,50 @@ export function MobileTerminal({
       </header>
       <div className="relative min-h-0 flex-1">
         <div ref={box} className="absolute inset-0 p-1" />
+        {selecting && (
+          <pre
+            ref={selectBox}
+            aria-label="Terminal text"
+            className="absolute inset-0 select-text overflow-auto whitespace-pre-wrap break-all p-1"
+            style={{
+              background: schemeOf(look).background,
+              color: schemeOf(look).foreground,
+              fontFamily: term.current?.options.fontFamily,
+              fontSize: FONT_SIZE,
+              WebkitUserSelect: "text",
+            }}
+          >
+            {selecting.text}
+          </pre>
+        )}
         {endedBox}
       </div>
-      <div className="flex gap-1 overflow-x-auto border-t border-border p-1 font-mono text-sm">
-        <KeyButton {...key("\x1b")}>Esc</KeyButton>
-        <KeyButton {...key("\t")}>Tab</KeyButton>
-        <KeyButton
-          aria-pressed={ctrl}
-          className={ctrl ? "bg-primary text-primary-foreground" : ""}
-          onPointerDown={(e) => e.preventDefault()}
-          onClick={() => toggleCtrl(!ctrl)}
-        >
-          Ctrl
-        </KeyButton>
-        <KeyButton {...key("\x03")}>^C</KeyButton>
-        <KeyButton aria-label="Left" {...key(() => arrow("left", appCursor()))}>←</KeyButton>
-        <KeyButton aria-label="Down" {...key(() => arrow("down", appCursor()))}>↓</KeyButton>
-        <KeyButton aria-label="Up" {...key(() => arrow("up", appCursor()))}>↑</KeyButton>
-        <KeyButton aria-label="Right" {...key(() => arrow("right", appCursor()))}>→</KeyButton>
-      </div>
+      {selecting ? (
+        <div className="flex items-center gap-2 border-t border-border p-1 text-sm">
+          <span className="flex-1 px-2 text-muted-foreground">Press and hold to select, then Copy.</span>
+          <KeyButton onClick={() => setSelecting(null)}>Done</KeyButton>
+        </div>
+      ) : (
+        <div className="grid grid-cols-5 gap-1 border-t border-border p-1 font-mono text-sm">
+          <KeyButton {...key("\x1b")}>Esc</KeyButton>
+          <KeyButton {...key("\t")}>Tab</KeyButton>
+          <KeyButton
+            aria-pressed={ctrl}
+            className={ctrl ? "bg-primary text-primary-foreground" : ""}
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => toggleCtrl(!ctrl)}
+          >
+            Ctrl
+          </KeyButton>
+          <KeyButton {...key("\x03")}>^C</KeyButton>
+          <KeyButton onClick={startSelecting}>Select</KeyButton>
+          <KeyButton aria-label="Left" {...key(() => arrow("left", appCursor()))}>←</KeyButton>
+          <KeyButton aria-label="Down" {...key(() => arrow("down", appCursor()))}>↓</KeyButton>
+          <KeyButton aria-label="Up" {...key(() => arrow("up", appCursor()))}>↑</KeyButton>
+          <KeyButton aria-label="Right" {...key(() => arrow("right", appCursor()))}>→</KeyButton>
+          <KeyButton {...key("\r")}>Enter</KeyButton>
+        </div>
+      )}
     </div>
   );
 }
