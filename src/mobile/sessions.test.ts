@@ -57,8 +57,8 @@ describe("buildProfiles", () => {
   it("marks the tabs the daemon runs, keeping the window's tab names", () => {
     const api = built[0].sessions[0];
     expect(api.groups[0].tabs).toEqual([
-      { id: "a1", name: "vim", busy: true, running: true, ended: false },
-      { id: "a2", name: "tests", busy: false, running: false, ended: false },
+      { id: "a1", name: "vim", busy: true, running: true, ended: false, dot: "busy" },
+      { id: "a2", name: "tests", busy: false, running: false, ended: false, dot: "dormant" },
     ]);
     expect(built[0].sessions[2].groups[0].tabs[0].ended).toBe(true);
     expect(built[0].sessions.map(isActive)).toEqual([true, false, false, true]);

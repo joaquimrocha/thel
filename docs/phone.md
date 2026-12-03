@@ -15,10 +15,14 @@ window shows. A profile whose window is closed has **Open it in thel**,
 which opens its window. The filter box keeps the sessions whose name, repo
 or a tab's name matches.
 
-- **On a wide screen with a mouse** (768 px and up), the sessions are in a
-  sidebar, and the picked one shows its panes and tabs as thel's window
-  lays them out, with every pane live. A tab you pick in the page doesn't
-  change the window's. Ctrl+Shift+C copies the selection, and Ctrl+Shift+V
+- **On a wide screen with a mouse** (768 px and up), the page looks like
+  thel's window, in its theme, terminal font and colours: the sessions in a
+  sidebar, and the picked one with its panes and tabs, every pane live.
+  **+** adds a tab to a pane, the split buttons split it, a tab's **X**
+  closes it (asking first while a command runs), and a double click renames
+  a tab or a session. thel's window makes each change, so it shows there
+  too. The session and tab you pick stay in the page, and the window keeps
+  showing its own. Ctrl+Shift+C copies the selection, and Ctrl+Shift+V
   pastes.
 - **On a phone**, the page goes a step at a time: the repo groups, a
   group's sessions, a session's tabs, then the terminal, full screen with
@@ -97,8 +101,8 @@ program's terminal queries.
 
 ## What does not work from the page
 
-- **Changing the layout.** The page shows the window's panes and tabs; it
-  can't create, close, move or resize them.
+- **Moving or resizing panes and tabs**, a new session, and the menus of
+  thel's window. A new tab or split runs the default launcher.
 - **Questions thel asks in its window.** A sandboxed program's request to use
   `thel session`, and a request to close a terminal or a session, wait for an
   answer in a thel window and are refused after two minutes.

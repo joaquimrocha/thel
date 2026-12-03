@@ -6,16 +6,32 @@ export type LayoutNode =
 /** A tab as a window reports it: started, waiting to be shown, or ended. */
 export type TabState = "live" | "dormant" | "exited";
 
+/** A status dot as thel's window draws it (src/components/StatusDot.tsx). */
+export type DotState = "none" | "exited" | "dormant" | "running" | "idle" | "busy" | "attention";
+
+/** How a window draws: its theme, and its terminals' font and colours. */
+export interface Look {
+  dark: boolean;
+  fontFamily: string;
+  fontSize: number;
+  /** A terminal colour scheme id (TERMINAL_SCHEMES in src/lib/theme.ts). */
+  scheme: string;
+}
+
 /** What one open thel window reports (windowReport in src/lib/phone.ts). */
 export interface WindowReport {
   profile: { id: string; name: string; color?: string };
   profiles: { id: string; name: string; color?: string }[];
+  look?: Look;
   sessions: {
     id: string;
     name: string;
+    dot?: DotState;
+    branch?: string | null;
+    dirty?: boolean;
     group: { key: string; name: string } | null;
     layout: LayoutNode;
-    groups: { id: string; active: string | null; tabs: { id: string; name: string; state: TabState }[] }[];
+    groups: { id: string; active: string | null; tabs: { id: string; name: string; state: TabState; dot?: DotState }[] }[];
   }[];
 }
 
@@ -40,6 +56,7 @@ export interface PageTab {
   running: boolean;
   /** Its program ended; the window shows it until closed. */
   ended: boolean;
+  dot: DotState;
 }
 
 /** A pane: its tabs, and the one its window shows. */
@@ -52,6 +69,9 @@ export interface PageGroup {
 export interface PageSession {
   id: string;
   name: string;
+  dot: DotState;
+  branch: string | null;
+  dirty: boolean;
   /** Its repo group, or null for a session in no repo. */
   group: { key: string; name: string } | null;
   layout: LayoutNode;
@@ -61,8 +81,12 @@ export interface PageSession {
 export interface PageProfile {
   id: string;
   name: string;
+  /** Its accent color in thel, if it has one. */
+  color: string | null;
   /** A window shows it, so the page knows its sessions. */
   open: boolean;
+  /** How its window draws, while open. */
+  look: Look | null;
   sessions: PageSession[];
 }
 
@@ -83,6 +107,9 @@ export function buildProfiles(o: Overview): PageProfile[] {
       w.sessions.map((s) => ({
         id: s.id,
         name: s.name,
+        dot: s.dot ?? "running",
+        branch: s.branch ?? null,
+        dirty: !!s.dirty,
         group: s.group,
         layout: s.layout,
         groups: s.groups.map((g) => ({
@@ -91,24 +118,28 @@ export function buildProfiles(o: Overview): PageProfile[] {
           tabs: g.tabs.map((t) => {
             seen.add(t.id);
             const r = running.get(t.id);
-            return { id: t.id, name: t.name || r?.title || "", busy: r?.busy ?? false, running: !!r, ended: t.state === "exited" };
+            const dot = t.dot ?? (r ? (r.busy ? "busy" : "running") : t.state === "exited" ? "exited" : "dormant");
+            return { id: t.id, name: t.name || r?.title || "", busy: r?.busy ?? false, running: !!r, ended: t.state === "exited", dot };
           }),
         })),
       })),
     );
-    return { id: p.id, name: p.name, open: windows.length > 0, sessions };
+    return { id: p.id, name: p.name, color: p.color ?? null, open: windows.length > 0, look: windows[0]?.look ?? null, sessions };
   });
   const loose = o.running.filter((r) => !seen.has(r.id));
   if (loose.length > 0) {
-    const tabs = loose.map((r) => ({ id: r.id, name: r.title, busy: r.busy, running: true, ended: false }));
-    profiles.push({
+    const tabs = loose.map((r) => ({ id: r.id, name: r.title, busy: r.busy, running: true, ended: false, dot: (r.busy ? "busy" : "running") as DotState }));
+    const session: PageSession = {
       id: LOOSE,
       name: "Not in a window",
-      open: true,
-      sessions: [
-        { id: LOOSE, name: "Not in a window", group: null, layout: { t: "leaf", group: LOOSE }, groups: [{ id: LOOSE, active: null, tabs }] },
-      ],
-    });
+      dot: tabs.some((t) => t.busy) ? "busy" : "running",
+      branch: null,
+      dirty: false,
+      group: null,
+      layout: { t: "leaf", group: LOOSE },
+      groups: [{ id: LOOSE, active: null, tabs }],
+    };
+    profiles.push({ id: LOOSE, name: "Not in a window", color: null, open: true, look: o.windows[0]?.look ?? null, sessions: [session] });
   }
   return profiles;
 }
