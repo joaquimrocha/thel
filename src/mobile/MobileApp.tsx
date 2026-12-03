@@ -93,7 +93,11 @@ export function MobileApp() {
   if (page.need === "here") return <LinkScreen code="" onDone={page.retry} />;
   if (page.need === "link") return <NotLinked onCode={setLinking} />;
   if (wide) return <DesktopApp page={page} />;
-  if (where.t === "terminal") return <MobileTerminal id={where.id} onBack={() => history.back()} />;
+  if (where.t === "terminal") {
+    const session = page.profiles?.flatMap((p) => p.sessions).find((s) => sessionTabs(s).some((t) => t.id === where.id));
+    const tab = session && sessionTabs(session).find((t) => t.id === where.id);
+    return <MobileTerminal id={where.id} name={tab?.name} session={session?.name} onBack={() => history.back()} />;
+  }
   return <PhoneList page={page} where={where} />;
 }
 
