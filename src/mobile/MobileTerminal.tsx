@@ -5,6 +5,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { TERMINAL_SCHEMES, DEFAULT_SCHEME, type TerminalSchemeId } from "@/lib/schemes";
 import { arrow, bufferText, reconnectBudget, withCtrl } from "./keys";
 import { attachUrl } from "./api";
+import { CommandsSheet } from "./Commands";
 import type { Look } from "./sessions";
 
 function schemeOf(look?: Look | null) {
@@ -47,6 +48,7 @@ export function MobileTerminal({
   const [attempt, setAttempt] = useState(0);
   const [selecting, setSelecting] = useState<{ text: string; at: number } | null>(null);
   const selectBox = useRef<HTMLPreElement>(null);
+  const [commands, setCommands] = useState(false);
 
   const toggleCtrl = (on: boolean) => {
     ctrlRef.current = on;
@@ -264,7 +266,7 @@ export function MobileTerminal({
           <KeyButton onClick={() => setSelecting(null)}>Done</KeyButton>
         </div>
       ) : (
-        <div className="grid grid-cols-5 gap-1 border-t border-border p-1 font-mono text-sm">
+        <div className="grid grid-cols-6 gap-1 border-t border-border p-1 font-mono text-sm">
           <KeyButton {...key("\x1b")}>Esc</KeyButton>
           <KeyButton {...key("\t")}>Tab</KeyButton>
           <KeyButton
@@ -277,13 +279,24 @@ export function MobileTerminal({
           </KeyButton>
           <KeyButton {...key("\x03")}>^C</KeyButton>
           <KeyButton onClick={startSelecting}>Select</KeyButton>
+          <KeyButton onClick={() => setCommands(true)}>Cmds</KeyButton>
           <KeyButton aria-label="Left" {...key(() => arrow("left", appCursor()))}>←</KeyButton>
           <KeyButton aria-label="Down" {...key(() => arrow("down", appCursor()))}>↓</KeyButton>
           <KeyButton aria-label="Up" {...key(() => arrow("up", appCursor()))}>↑</KeyButton>
           <KeyButton aria-label="Right" {...key(() => arrow("right", appCursor()))}>→</KeyButton>
-          <KeyButton {...key("\r")}>Enter</KeyButton>
+          <KeyButton className="col-span-2" {...key("\r")}>Enter</KeyButton>
         </div>
       )}
+      <CommandsSheet
+        open={commands}
+        onOpenChange={setCommands}
+        onSend={(c, run) => {
+          term.current?.paste(c);
+          if (run) send.current("\r");
+          term.current?.scrollToBottom();
+        }}
+        onClosed={() => term.current?.focus()}
+      />
     </div>
   );
 }
