@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod attach;
 #[cfg(target_os = "linux")]
 mod cgroup;
 #[cfg(unix)]
@@ -663,6 +665,8 @@ Usage:
   thel session CMD    Open, list, type into and take notes on sessions from
                       inside a thel terminal, e.g. from an agent
                       (see `thel session --help`)
+  thel attach [TERM]  Show a running terminal in this one and type into it,
+                      e.g. over SSH from a phone (see `thel attach --help`)
 
 Options:
   -h, --help          Show this help and exit
@@ -754,6 +758,14 @@ pub fn run() {
         }
         // `thel session ...`: drive sessions and their notes from a terminal.
         Some("session") => std::process::exit(session::run(&argv[2..])),
+        // `thel attach [TERMINAL]`: show a running terminal here, e.g. over SSH.
+        #[cfg(unix)]
+        Some("attach") => std::process::exit(attach::run(&argv[2..])),
+        #[cfg(not(unix))]
+        Some("attach") => {
+            eprintln!("thel attach needs the thel daemon (Linux, macOS)");
+            std::process::exit(1);
+        }
         Some("-h" | "--help") => {
             print_help();
             return;
