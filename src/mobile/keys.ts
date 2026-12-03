@@ -14,6 +14,15 @@ export function arrow(dir: "up" | "down" | "right" | "left", appCursor: boolean)
   return (appCursor ? "\x1bO" : "\x1b[") + c;
 }
 
+/** What Home or End sends, in the cursor mode the program asked for. */
+export function homeEnd(key: "home" | "end", appCursor: boolean): string {
+  return (appCursor ? "\x1bO" : "\x1b[") + (key === "home" ? "H" : "F");
+}
+
+/** What Page Up and Page Down send. */
+export const PAGE_UP = "\x1b[5~";
+export const PAGE_DOWN = "\x1b[6~";
+
 /**
  * Allows `max` reconnects in any `windowMs`, as `thel attach` does, so a
  * terminal that prints faster than the phone reads ends with a message
