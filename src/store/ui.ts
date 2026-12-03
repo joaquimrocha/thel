@@ -57,6 +57,13 @@ interface UIState {
 
   notificationsOpen: boolean;
   setNotificationsOpen: (open: boolean) => void;
+
+  // The linked devices dialog, and the one that links a device
+  // (RemoteDevices.tsx).
+  devicesOpen: boolean;
+  setDevicesOpen: (open: boolean) => void;
+  linkOpen: boolean;
+  setLinkOpen: (open: boolean) => void;
   openNotifications: () => void;
 
   // The sessions/backend dialog.
@@ -230,6 +237,11 @@ export const useUI = create<UIState>((set) => ({
 
   notificationsOpen: false,
   setNotificationsOpen: (open) => set({ notificationsOpen: open }),
+
+  devicesOpen: false,
+  setDevicesOpen: (open) => set({ devicesOpen: open }),
+  linkOpen: false,
+  setLinkOpen: (open) => set({ linkOpen: open }),
   openNotifications: () => set({ notificationsOpen: true }),
 
   sessionsOpen: false,

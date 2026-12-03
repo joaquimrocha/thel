@@ -243,3 +243,44 @@ test("a device that asks to link opens the dialog, even in Settings opened after
   await dialog.getByRole("button", { name: "Done" }).click();
   await expect(page.getByRole("listitem").filter({ hasText: "pixel-7" })).toBeVisible();
 });
+
+test("the title bar counts connected devices and opens their dialog, which links new ones", async ({ page }) => {
+  await gotoApp(page);
+  await expect(page.getByRole("button", { name: /^Linked devices/ })).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__.phoneDevices = [
+      { id: "a", name: "Firefox on this computer", linked: 1764700000, connected: false },
+      { id: "b", name: "pixel-7", linked: 1764780000, connected: true },
+    ];
+  });
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await page.keyboard.press("Escape");
+  const button = page.getByRole("button", { name: "Linked devices, 1 connected" });
+  await expect(button).toHaveText("1");
+  await expect(button.locator("svg")).toHaveClass(/text-green-500/);
+  await button.click();
+  const dialog = page.getByRole("dialog", { name: "Linked devices" });
+  await expect(dialog.getByRole("listitem").filter({ hasText: "pixel-7" }).getByText("connected")).toBeVisible();
+  await expect(dialog.getByRole("listitem").filter({ hasText: "Firefox on this computer" }).getByText(/^linked /)).toBeVisible();
+  await dialog.getByRole("button", { name: "Link a device" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Link a device" }).getByLabel("Link code")).toHaveText("4829 1736");
+  await page.keyboard.press("Escape");
+  await button.click();
+  await dialog.getByRole("button", { name: "Settings" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(phoneSwitch(page)).toBeChecked();
+});
+
+test("a browser that asks to link opens the dialog without Settings", async ({ page }) => {
+  await gotoApp(page);
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await page.keyboard.press("Escape");
+  await askToLink(page, "Chrome on this computer", "305118");
+  const dialog = page.getByRole("dialog", { name: "Link a device" });
+  await expect(dialog.getByText("Chrome on this computer asks to link.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Refuse" }).click();
+  await expect(dialog).toHaveCount(0);
+});

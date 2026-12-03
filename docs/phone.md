@@ -80,9 +80,17 @@ its old entry.
 The device keeps its key in the page's storage, so it stays linked across
 thel restarts. The key works only from where it linked, the Tailscale
 device or this computer, and thel keeps only its hash, in its config
-folder (`web-devices.json`). Settings lists the linked devices. **Remove** forgets one and ends its open
-terminals on the page. Each new device is linked the same way, and a device
-linked again replaces its old entry.
+folder (`web-devices.json`).
+
+Settings lists the linked devices, and so does the button next to the
+profile name at the top of thel's window, which shows how many are
+connected now: with a terminal open on the page, or a request in the
+last 10 seconds. Its dialog also links new ones. **Remove** forgets a
+device and ends its open terminals on the page. A device linked again
+replaces its old entry.
+
+A device or browser that asks to link opens the link dialog in the thel
+window you use.
 
 The key belongs to the page's address: after a switch to [HTTPS](#https),
 or opening it by IP address instead of by name, the device must link again.

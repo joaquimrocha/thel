@@ -53,6 +53,7 @@ import { StatusDot, sessionDotState } from "./StatusDot";
 import { showTrust, trustEnd } from "@/lib/sessionBridge";
 import { ActionTooltip } from "./ActionTooltip";
 import { ProfileMenu } from "./Titlebar";
+import { DevicesButton } from "./RemoteDevices";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -509,6 +510,7 @@ export function SessionSidebar() {
         {/* With the OS drawing the window there is no title bar to hold the app
             menu, so it sits here instead of a decorative logo. */}
         {!customTitlebar && <ProfileMenu withName={false} />}
+        {!customTitlebar && <DevicesButton />}
         <ActionTooltip label="New session" shortcutId="new-session">
           <Button
             variant="ghost"
