@@ -33,6 +33,7 @@ or a tab's name matches.
   select it and copy it with the phone's own menu. **Done** goes back to the
   terminal. **Cmds** keeps the commands you run often, in that browser
   only: **Run** types one and presses Enter, **Paste** only types it.
+  **A−** and **A+** at the top change the text size, kept by that browser.
   **New tab**, under a session's tabs, opens a tab that runs one
   of thel's launchers, and shows it.
 
