@@ -46,6 +46,60 @@ test("the window reports its profile, sessions, tabs and splits for the page", a
     .toEqual({ profile: "default", tabs: 1, leaf: "leaf", state: "live" });
 });
 
+test("the window makes the page's changes, in a session it isn't showing", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  type Full = { sessions: { id: string; name: string; groups: { id: string; tabs: { id: string; name: string }[] }[] }[] };
+  const full = async () => (await report(page)) as unknown as Full | null;
+  await expect.poll(async () => (await full())?.sessions.length).toBe(2);
+  const first = (await full())!.sessions[0];
+  const emit = (payload: unknown) =>
+    page.evaluate(
+      (p) => (window as never as { __TAURI_INTERNALS__: { __emitEvent(e: string, p: unknown): number } }).__TAURI_INTERNALS__.__emitEvent("phone-action", p),
+      payload,
+    );
+  const firstNow = async () => (await full())?.sessions.find((s) => s.id === first.id);
+  const active = page.locator("[data-row-id][class*='bg-secondary ']");
+  const activeBefore = await active.getAttribute("data-row-id");
+
+  await emit({ action: "new-tab", session: first.id, group: first.groups[0].id });
+  await expect.poll(async () => (await firstNow())?.groups[0].tabs.length).toBe(2);
+  // It starts though the window doesn't show it.
+  const added = (await firstNow())!.groups[0].tabs[1].id;
+  await expect
+    .poll(() => page.evaluate((id) => id in ((window as unknown as { __MOCK__: { spawns?: object } }).__MOCK__.spawns ?? {}), added))
+    .toBe(true);
+  await emit({ action: "split", session: first.id, group: first.groups[0].id, dir: "col" });
+  await expect.poll(async () => (await firstNow())?.groups.length).toBe(2);
+  const tab = first.groups[0].tabs[0].id;
+  await emit({ action: "rename-tab", session: first.id, terminal: tab, name: "from-page" });
+  await expect.poll(async () => (await firstNow())?.groups[0].tabs[0].name).toBe("from-page");
+  await emit({ action: "rename-session", session: first.id, name: "renamed-here" });
+  await expect.poll(async () => (await firstNow())?.name).toBe("renamed-here");
+  await emit({ action: "close-tab", session: first.id, terminal: tab });
+  await expect.poll(async () => (await firstNow())?.groups[0].tabs.map((t) => t.id)).not.toContain(tab);
+  // A terminal of another session is no target.
+  const second = (await full())!.sessions[1];
+  await emit({ action: "close-tab", session: first.id, terminal: second.groups[0].tabs[0].id });
+  await page.waitForTimeout(700);
+  expect((await full())!.sessions[1].groups[0].tabs).toHaveLength(1);
+  expect(await active.getAttribute("data-row-id")).toBe(activeBefore);
+
+  // Closing a pane's only tab, then the session's only one, asks nothing in
+  // the window.
+  const splitTab = (await firstNow())!.groups[1].tabs[0].id;
+  await emit({ action: "close-tab", session: first.id, terminal: splitTab });
+  await expect.poll(async () => (await firstNow())?.groups.length).toBe(1);
+  const last = (await firstNow())!.groups[0].tabs;
+  expect(last).toHaveLength(1);
+  await emit({ action: "close-tab", session: first.id, terminal: last[0].id });
+  await expect.poll(async () => (await firstNow())?.groups.flatMap((g) => g.tabs).length ?? 0).toBe(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("alertdialog")).toHaveCount(0);
+  expect((await full())!.sessions.find((s) => s.id === second.id)?.groups[0].tabs).toHaveLength(1);
+});
+
 test("layout reports keep coming while a terminal keeps renaming itself", async ({ page }) => {
   await gotoApp(page);
   await createSession(page);

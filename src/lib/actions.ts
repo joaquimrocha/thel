@@ -85,9 +85,10 @@ const MAX_CLOSED = 20;
 // one, like a double click on its tab's X, doesn't remember it twice.
 const closing = new Set<string>();
 
-// Close a terminal and remember it for reopenClosedTerminal, in the folder it
-// had got to rather than the one it started in.
-async function closeTerminal(terminalId: string) {
+/** Closes a terminal without asking, and remembers it for
+ * reopenClosedTerminal, in the folder it had got to rather than the one it
+ * started in. */
+export async function closeTerminal(terminalId: string) {
   const s = useSessions
     .getState()
     .sessions.find((x) => sessionTerminals(x).some((t) => t.id === terminalId));

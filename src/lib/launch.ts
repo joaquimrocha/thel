@@ -324,11 +324,12 @@ async function newTerminalCwd(session: Session): Promise<string | undefined> {
   return cwd || session.cwd;
 }
 
-/** Add a terminal to the active session, following the terminal you were last
- * in. Targets the given split group, or the active one when omitted. */
-export async function addTerminal(launcher?: Launcher, groupId?: string) {
+/** Add a terminal to a session, the active one by default, following the
+ * terminal you were last in. Targets the given split group, or the session's
+ * active one when omitted. A session given by id is not switched to. */
+export async function addTerminal(launcher?: Launcher, groupId?: string, sessionId?: string) {
   const store = useSessions.getState();
-  const session = store.sessions.find((s) => s.id === store.activeSessionId);
+  const session = store.sessions.find((s) => s.id === (sessionId ?? store.activeSessionId));
   if (!session) return; // no active session; the UI opens the dialog instead
   const l = launcher ?? getDefaultLauncher();
   const ctx = {
@@ -342,21 +343,24 @@ export async function addTerminal(launcher?: Launcher, groupId?: string) {
       await launchDetached(l, ctx);
       return;
     }
-    store.addTerminal(session.id, await makeTerminal(l, ctx), groupId);
+    store.addTerminal(session.id, await makeTerminal(l, ctx), groupId, sessionId !== undefined);
   } catch (e) {
     showLaunchError(l, e);
   }
 }
 
 /** Split a pane into a new terminal pane in the given direction ("row" = right,
- * "col" = down). Targets the given pane, or the active one when omitted. */
+ * "col" = down). Targets the given pane, or the active one when omitted, in a
+ * session, the active one by default. A session given by id is not switched
+ * to. */
 export async function splitPane(
   groupId?: string,
   dir: SplitDir = "row",
   launcher?: Launcher,
+  sessionId?: string,
 ) {
   const store = useSessions.getState();
-  const session = store.sessions.find((s) => s.id === store.activeSessionId);
+  const session = store.sessions.find((s) => s.id === (sessionId ?? store.activeSessionId));
   if (!session) return;
   const l = launcher ?? getDefaultLauncher();
   const ctx = {
@@ -370,7 +374,7 @@ export async function splitPane(
       await launchDetached(l, ctx);
       return;
     }
-    store.splitGroup(session.id, await makeTerminal(l, ctx), dir, groupId);
+    store.splitGroup(session.id, await makeTerminal(l, ctx), dir, groupId, sessionId !== undefined);
   } catch (e) {
     showLaunchError(l, e);
   }
