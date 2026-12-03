@@ -31,7 +31,9 @@ or a tab's name matches.
   terminal back to the bottom, as typing does. **Select** shows the
   terminal's text, scrollback included, as plain text: press and hold to
   select it and copy it with the phone's own menu. **Done** goes back to the
-  terminal. **New tab**, under a session's tabs, opens a tab that runs one
+  terminal. **Cmds** keeps the commands you run often, in that browser
+  only: **Run** types one and presses Enter, **Paste** only types it.
+  **New tab**, under a session's tabs, opens a tab that runs one
   of thel's launchers, and shows it.
 
 ## On the home screen
