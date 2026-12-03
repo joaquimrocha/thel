@@ -18,20 +18,49 @@ export interface PhoneStatus {
   url: string | null;
   /** The address for a browser on this computer. */
   local_url: string | null;
-  /** What a browser on this computer must enter; new at each start. */
-  secret: string | null;
   /** Why the last start failed, or why other devices can't reach it. */
   error: string | null;
   /** When the HTTPS certificate expires (seconds since the epoch), while
    * other devices get HTTPS. */
   https_until: number | null;
+  /** The devices linked to use the page, while it is on. */
+  devices: LinkedDevice[];
+  /** A device or browser that asked to link and waits for the user to
+   * confirm. */
+  link_request: { name: string; code: string } | null;
 }
 
-export const NO_PHONE: PhoneStatus = { url: null, local_url: null, secret: null, error: null, https_until: null };
+/** A device or a browser on this computer that can use the page
+ * (web::LinkedDevice). */
+export interface LinkedDevice {
+  id: string;
+  /** Its Tailscale name when it linked, or its browser's on this computer. */
+  name: string;
+  /** When it linked, in seconds since the epoch. */
+  linked: number;
+}
+
+export const NO_PHONE: PhoneStatus = {
+  url: null,
+  local_url: null,
+  error: null,
+  https_until: null,
+  devices: [],
+  link_request: null,
+};
 
 export const phoneStatus = () => invoke<PhoneStatus>("web_status");
 export const startPhone = () => invoke<PhoneStatus>("web_start");
 export const stopPhone = () => invoke<void>("web_stop");
+
+/** Starts linking a device: resolves to the one-time code its QR carries. */
+export const startLink = () => invoke<string>("web_link_start");
+/** Links the device that asked, once the user checked its match code. */
+export const confirmLink = () => invoke<void>("web_link_confirm");
+/** Ends linking, refusing a device that asked. */
+export const cancelLink = () => invoke<void>("web_link_cancel");
+/** Forgets a linked device and ends its open terminals. */
+export const unlinkDevice = (id: string) => invoke<void>("web_unlink", { id });
 
 /** Gets an HTTPS certificate for this machine's Tailscale name (the system
  * asks for the user's password), then restarts browser access to use it. */

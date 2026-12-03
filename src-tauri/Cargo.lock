@@ -4255,6 +4255,7 @@ dependencies = [
  "notify-rust",
  "parking_lot",
  "portable-pty",
+ "ring",
  "serde",
  "serde_json",
  "tauri",
@@ -4265,6 +4266,7 @@ dependencies = [
  "tauri-plugin-window-state",
  "tokio",
  "tokio-rustls",
+ "tower",
  "vt100",
 ]
 

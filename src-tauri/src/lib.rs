@@ -214,28 +214,28 @@ async fn web_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(unix)]
     {
         let assets = app.asset_resolver();
-        let certs = cert_dir(&app)?;
+        let dir = web_dir(&app)?;
         let notify = Box::new(move |window: Option<String>, event: &'static str, payload: serde_json::Value| {
             let _ = match window {
                 Some(label) => tauri::Emitter::emit_to(&app, label.as_str(), event, payload),
                 None => tauri::Emitter::emit(&app, event, payload),
             };
         });
-        let status = web::start(Box::new(move |path: &str| assets.get(path.to_string()).map(|a| (a.bytes, a.mime_type))), notify, certs).await?;
+        let status = web::start(Box::new(move |path: &str| assets.get(path.to_string()).map(|a| (a.bytes, a.mime_type))), notify, dir).await?;
         serde_json::to_value(status).map_err(|e| e.to_string())
     }
     #[cfg(not(unix))]
     {
         let _ = app;
-        Err("phone access needs the thel daemon (Linux, macOS)".into())
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
     }
 }
 
-/// Where browser access keeps its HTTPS certificate. A dev run shares it with
-/// the installed app: both serve the same machine name.
+/// Where browser access keeps its HTTPS certificate and linked devices. A
+/// dev run shares them with the installed app: both serve the same machine.
 #[cfg(unix)]
-fn cert_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    Ok(app.path().app_config_dir().map_err(|e| e.to_string())?.join("web-certs"))
+fn web_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path().app_config_dir().map_err(|e| e.to_string())
 }
 
 /// Gets an HTTPS certificate for this machine's Tailscale name, asking for
@@ -245,7 +245,7 @@ fn cert_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
 async fn web_get_cert(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(unix)]
     {
-        web::get_cert(cert_dir(&app)?).await
+        web::get_cert(web_dir(&app)?).await
     }
     #[cfg(not(unix))]
     {
@@ -254,10 +254,59 @@ async fn web_get_cert(app: tauri::AppHandle) -> Result<(), String> {
     }
 }
 
+/// Turns off browser access, ending the terminals open on the page, and
+/// waits for its ports to free up.
 #[tauri::command]
-fn web_stop() {
+async fn web_stop() {
     #[cfg(unix)]
-    web::stop();
+    web::stop_and_wait().await;
+}
+
+/// Starts linking a device: a one-time code for the QR (web::link_start).
+#[tauri::command]
+fn web_link_start() -> Result<String, String> {
+    #[cfg(unix)]
+    {
+        web::link_start()
+    }
+    #[cfg(not(unix))]
+    {
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Links the device that asked, after the user checked its code.
+#[tauri::command]
+fn web_link_confirm() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        web::link_confirm()
+    }
+    #[cfg(not(unix))]
+    {
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Ends linking, refusing the device that asked.
+#[tauri::command]
+fn web_link_cancel() {
+    #[cfg(unix)]
+    web::link_cancel();
+}
+
+/// Forgets a linked device and ends its terminals on the page.
+#[tauri::command]
+fn web_unlink(id: String) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        web::unlink(&id)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = id;
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
 }
 
 #[cfg(unix)]
@@ -269,7 +318,7 @@ fn web_status() -> web::WebStatus {
 #[cfg(not(unix))]
 #[tauri::command]
 fn web_status() -> serde_json::Value {
-    serde_json::json!({ "url": null, "local_url": null, "secret": null, "error": null, "https_until": null })
+    serde_json::json!({ "url": null, "local_url": null, "error": null, "https_until": null, "devices": [], "link_request": null })
 }
 
 /// Probe the running session daemon at startup: "ok", "skew" (an incompatible
@@ -941,6 +990,10 @@ pub fn run() {
             report_window,
             web_stop,
             web_status,
+            web_link_start,
+            web_link_confirm,
+            web_link_cancel,
+            web_unlink,
             restart_daemon,
             default_shell,
             home_dir,

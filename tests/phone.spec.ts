@@ -10,25 +10,73 @@ async function openPhoneTab(page: Page) {
 const phoneSwitch = (page: Page) =>
   page.getByRole("switch", { name: "Open thel in a web browser" });
 
-test("turning phone access on shows the address, and off hides it", async ({ page }) => {
+test("turning phone access on shows its settings, and off hides them", async ({ page }) => {
   await gotoApp(page, { phone: { url: "http://box.tail.ts.net:7339/" } });
   await openPhoneTab(page);
   await phoneSwitch(page).click();
-  await expect(page.getByText("http://box.tail.ts.net:7339/")).toBeVisible();
-  await expect(page.getByRole("img", { name: "QR code for http://box.tail.ts.net:7339/" })).toBeVisible();
+  await expect(page.getByText(/^Plain HTTP/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Link a device" })).toBeVisible();
   await phoneSwitch(page).click();
-  await expect(page.getByText("http://box.tail.ts.net:7339/")).toHaveCount(0);
-  await expect(page.getByRole("img", { name: /QR code/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Link a device" })).toHaveCount(0);
 });
 
-test("the tab gives this computer's address and its secret", async ({ page }) => {
+const askToLink = (page: Page, name: string, code: string) =>
+  page.evaluate(
+    ([name, code]) => {
+      (window as unknown as { __MOCK__: { phoneStatus: { link_request: unknown } } }).__MOCK__.phoneStatus.link_request = { name, code };
+    },
+    [name, code],
+  );
+
+test("a device links in its own dialog with a one-time code and the code it shows, and Remove forgets it", async ({ page }) => {
   await gotoApp(page);
   await openPhoneTab(page);
   await phoneSwitch(page).click();
-  await expect(page.getByText("http://127.0.0.1:7339/")).toBeVisible();
-  await expect(page.getByLabel("Secret")).toHaveText("0123456789abcdef0123456789abcdef");
+  await expect(page.getByText("No device linked yet.")).toBeVisible();
+  await page.getByRole("button", { name: "Link a device" }).click();
+  const dialog = page.getByRole("dialog", { name: "Link a device" });
+  const qr = dialog.getByRole("img", { name: "QR code to link a device" });
+  await expect(qr).toBeVisible();
+  await expect(dialog.getByLabel("Link code")).toHaveText("4829 1736");
+
+  await askToLink(page, "pixel-7", "482913");
+  await expect(dialog.getByText("pixel-7 asks to link.")).toBeVisible();
+  await expect(dialog.getByLabel("Match code")).toHaveText("482 913");
+  await expect(qr).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Link", exact: true }).click();
+  await expect(dialog.getByText("pixel-7 is linked.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("listitem").filter({ hasText: "pixel-7" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Link a device" }).click();
+  await askToLink(page, "stranger", "111111");
+  await dialog.getByRole("button", { name: "Refuse" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByText("stranger")).toHaveCount(0);
+  await expect(page.getByRole("listitem")).toHaveCount(1);
+
+  await page.getByRole("listitem").filter({ hasText: "pixel-7" }).getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByText("No device linked yet.")).toBeVisible();
+});
+
+test("without Tailscale, the dialog links a browser on this computer", async ({ page }) => {
+  await gotoApp(page, { phone: { url: null } });
+  await openPhoneTab(page);
   await phoneSwitch(page).click();
-  await expect(page.getByLabel("Secret")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Tailscale" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Link a device" }).click();
+  const dialog = page.getByRole("dialog", { name: "Link a device" });
+  await expect(dialog.getByRole("tab", { name: "This computer" })).toHaveAttribute("aria-selected", "true");
+  await expect(dialog.getByRole("button", { name: "Open in browser" })).toBeVisible();
+  await expect(dialog.getByText("http://127.0.0.1:7339/")).toBeVisible();
+  await dialog.getByRole("tab", { name: "Another device" }).click();
+  await expect(dialog.getByText("Other devices reach thel over Tailscale.", { exact: false })).toBeVisible();
+  await askToLink(page, "Firefox on this computer", "305118");
+  await expect(dialog.getByText("Firefox on this computer asks to link.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Link", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "Firefox on this computer" })).toBeVisible();
 });
 
 type Report = { profile: { id: string }; sessions: { groups: { tabs: { state: string }[] }[]; layout: { t: string } }[] };
@@ -122,9 +170,10 @@ test("Use HTTPS gets a certificate and switches the address to HTTPS", async ({ 
   await phoneSwitch(page).click();
   await expect(page.getByText(/^Plain HTTP/)).toBeVisible();
   await page.getByRole("button", { name: "Use HTTPS…" }).click();
-  await expect(page.getByText("https://box.tail.ts.net:7339/")).toBeVisible();
   await expect(page.getByText(/^HTTPS until/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Renew" })).toBeVisible();
+  await page.getByRole("button", { name: "Link a device" }).click();
+  await expect(page.getByRole("button", { name: "https://box.tail.ts.net:7339/" })).toBeVisible();
 });
 
 test("a certificate that can't be had says why and keeps HTTP", async ({ page }) => {
@@ -133,7 +182,7 @@ test("a certificate that can't be had says why and keeps HTTP", async ({ page })
   await phoneSwitch(page).click();
   await page.getByRole("button", { name: "Use HTTPS…" }).click();
   await expect(page.getByText("No certificate: the password was not given.")).toBeVisible();
-  await expect(page.getByText("http://box.tail.ts.net:7339/")).toBeVisible();
+  await expect(page.getByText(/^Plain HTTP/)).toBeVisible();
 });
 
 test("a failed start shows why", async ({ page }) => {
@@ -151,7 +200,7 @@ test("phone access left on starts with the app", async ({ page }) => {
     .toBeGreaterThan(0);
   await openPhoneTab(page);
   await expect(phoneSwitch(page)).toBeChecked();
-  await expect(page.getByText("http://box.tail.ts.net:7339/")).toBeVisible();
+  await expect(page.getByText(/^Plain HTTP/)).toBeVisible();
 });
 
 test("phone access stays off at launch unless turned on", async ({ page }) => {
@@ -178,4 +227,19 @@ test("the page's request opens a closed profile's window, which the report lists
   const internals = () => (window as never as { __TAURI_INTERNALS__: Internals }).__TAURI_INTERNALS__;
   await page.evaluate(`(${internals.toString()})().__emitEvent("phone-open-profile", "w1")`);
   await expect.poll(() => page.evaluate(`(${internals.toString()})().__createdWindows()`)).toContain("profile-w1");
+});
+
+test("a device that asks to link opens the dialog, even in Settings opened after the scan", async ({ page }) => {
+  await gotoApp(page);
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await page.keyboard.press("Escape");
+  await expect(phoneSwitch(page)).toHaveCount(0);
+  await askToLink(page, "pixel-7", "482913");
+  await openPhoneTab(page);
+  const dialog = page.getByRole("dialog", { name: "Link a device" });
+  await expect(dialog.getByText("pixel-7 asks to link.")).toBeVisible();
+  await dialog.getByRole("button", { name: "Link", exact: true }).click();
+  await dialog.getByRole("button", { name: "Done" }).click();
+  await expect(page.getByRole("listitem").filter({ hasText: "pixel-7" })).toBeVisible();
 });

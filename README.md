@@ -228,7 +228,7 @@ in thel's window too. See [docs/attach.md](docs/attach.md).
 
 **Settings > Remote** serves a page that shows thel's sessions, with their
 tabs and splits, in a web browser: on your phone or other devices over
-Tailscale, and on this computer with a secret. See
+Tailscale, and on this computer, each linked once. See
 [docs/phone.md](docs/phone.md). In development, run `pnpm build` once so
 `dist/mobile.html` exists, since `tauri dev` serves the page from `dist/`.
 

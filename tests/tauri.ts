@@ -43,7 +43,7 @@ export interface MockConfig {
   // check_daemon response (default "none": nothing running to talk to).
   daemonHealth?: "ok" | "skew" | "none";
   // web_start result: the phone page's address, or the error it fails with.
-  phone?: { url: string } | { error: string };
+  phone?: { url: string | null } | { error: string };
   // web_get_cert: the error it fails with; unset, it gets a certificate.
   certError?: string;
   // worktree_info response (whether the session dir is a linked worktree).
@@ -73,6 +73,16 @@ export interface MockConfig {
 // (localStorage-backed) store plugin, no-op window/dialog/clipboard plugins, and
 // stubbed app commands. Must not reference anything outside itself.
 function install(config: MockConfig) {
+  // Browser access while it is off (web::WebStatus). Here, not at the top:
+  // this function runs in the page, without the module around it.
+  const NO_PHONE = {
+    url: null,
+    local_url: null,
+    error: null,
+    https_until: null,
+    devices: [],
+    link_request: null,
+  };
   const cfg = config || {};
   const w = window as unknown as Record<string, unknown>;
   w.__MOCK__ = cfg;
@@ -402,7 +412,6 @@ function install(config: MockConfig) {
       case "check_daemon":
         return m.daemonHealth ?? "none";
       case "web_start": {
-        const NO_PHONE = { url: null, local_url: null, secret: null, error: null, https_until: null };
         const store = w.__MOCK__ as Record<string, unknown>;
         const until = store.certUntil as number | undefined;
         store.phoneStarts = ((store.phoneStarts as number) || 0) + 1;
@@ -413,10 +422,10 @@ function install(config: MockConfig) {
         }
         store.phoneStatus = {
           ...NO_PHONE,
-          url: until ? phone.url.replace("http:", "https:") : phone.url,
+          devices: (store.phoneDevices as unknown[] | undefined) ?? [],
+          url: phone.url && until ? phone.url.replace("http:", "https:") : phone.url,
           https_until: until ?? null,
           local_url: "http://127.0.0.1:7339/",
-          secret: "0123456789abcdef0123456789abcdef",
         };
         return store.phoneStatus;
       }
@@ -426,10 +435,34 @@ function install(config: MockConfig) {
         (w.__MOCK__ as Record<string, unknown>).certUntil = 1803982272;
         return null;
       case "web_stop":
-        (w.__MOCK__ as Record<string, unknown>).phoneStatus = { url: null, local_url: null, secret: null, error: null, https_until: null };
+        (w.__MOCK__ as Record<string, unknown>).phoneStatus = NO_PHONE;
         return null;
       case "web_status":
-        return (w.__MOCK__ as Record<string, unknown>).phoneStatus ?? { url: null, local_url: null, secret: null, error: null, https_until: null };
+        // A copy, as the real command gives: tests change the stored one in place.
+        return { ...(((w.__MOCK__ as Record<string, unknown>).phoneStatus as object) ?? NO_PHONE) };
+      // Linking: a test stands in for the device by setting
+      // phoneStatus.link_request.
+      case "web_link_start":
+        return "48291736";
+      case "web_link_confirm": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        const st = store.phoneStatus as { link_request: { name: string } | null; devices: unknown[] };
+        if (!st.link_request) throw "No device is asking to link.";
+        st.devices = [...st.devices, { id: `d${st.devices.length + 1}`, name: st.link_request.name, linked: 1764700000 }];
+        store.phoneDevices = st.devices;
+        st.link_request = null;
+        return null;
+      }
+      case "web_link_cancel":
+        (w.__MOCK__ as { phoneStatus: { link_request: unknown } }).phoneStatus.link_request = null;
+        return null;
+      case "web_unlink": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        const st = store.phoneStatus as { devices: { id: string }[] };
+        st.devices = st.devices.filter((d) => d.id !== args.id);
+        store.phoneDevices = st.devices;
+        return null;
+      }
       case "report_window":
         (w.__MOCK__ as Record<string, unknown>).windowReport = args.report;
         return null;

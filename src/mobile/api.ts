@@ -3,38 +3,58 @@ import { buildProfiles, sessionTabs, type Overview, type PageProfile } from "./s
 
 // localStorage, not a cookie: a cookie for 127.0.0.1 goes to every port on
 // it, including a server another program on this computer runs. It outlives
-// the tab so an installed page doesn't ask at each launch; thel makes a new
-// secret at each start anyway.
-const SECRET_KEY = "thel.secret";
+// the tab so an installed page doesn't ask at each launch.
+const KEY = "thel.key";
 
-/** The secret this browser tab entered, for a page opened on thel's own
- * computer (web.rs needs_secret). */
-export function secret(): string | null {
+/** The key this browser got when it linked, which it sends thel (web.rs
+ * needs_key). */
+export function deviceKey(): string | null {
   try {
-    return localStorage.getItem(SECRET_KEY);
+    return localStorage.getItem(KEY);
   } catch {
     return null;
   }
 }
 
-export function setSecret(value: string | null) {
+function setDeviceKey(value: string) {
   try {
-    if (value) localStorage.setItem(SECRET_KEY, value);
-    else localStorage.removeItem(SECRET_KEY);
+    localStorage.setItem(KEY, value);
   } catch {
-    // Without storage the page asks again on the next load.
+    // Without storage the page links again on the next load.
   }
 }
 
-/** The server wants the secret: the page runs on thel's own computer. */
-export class NeedSecret extends Error {}
+/** The one-time code of a link QR in the address (`#link=<code>`), taken
+ * off it so it isn't kept in history. */
+export function takeLinkCode(): string | null {
+  const m = location.hash.match(/^#link=(\d+)$/);
+  if (!m) return null;
+  history.replaceState(null, "", location.pathname + location.search);
+  return m[1];
+}
+
+// Taken before the page's first render reads the hash as a route.
+const firstLinkCode = takeLinkCode();
+
+/** The link code the page was opened with, if any. */
+export const initialLinkCode = () => firstLinkCode;
+
+/** How this browser links first: on thel's own computer it just asks
+ * ("here"), on another device with a code from thel's Settings ("link"). */
+export type Need = "here" | "link";
+
+export class NeedCredential extends Error {
+  constructor(readonly need: Need) {
+    super(need);
+  }
+}
 
 async function api(path: string, init: RequestInit = {}): Promise<Response> {
-  const s = secret();
+  const key = deviceKey();
   const headers = new Headers(init.headers);
-  if (s) headers.set("Authorization", `Bearer ${s}`);
+  if (key) headers.set("Authorization", `Bearer ${key}`);
   const r = await fetch(path, { ...init, headers });
-  if (r.status === 401) throw new NeedSecret(await r.text());
+  if (r.status === 401) throw new NeedCredential((await r.text()) === "link" ? "link" : "here");
   if (!r.ok) throw new Error(await r.text());
   return r;
 }
@@ -46,8 +66,8 @@ export async function fetchProfiles(): Promise<PageProfile[]> {
 /** The WebSocket address of terminal `id`, at the given size. */
 export function attachUrl(id: string, cols: number, rows: number): string {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const s = secret();
-  return `${proto}//${location.host}/api/attach/${encodeURIComponent(id)}?cols=${cols}&rows=${rows}${s ? `&secret=${encodeURIComponent(s)}` : ""}`;
+  const key = deviceKey();
+  return `${proto}//${location.host}/api/attach/${encodeURIComponent(id)}?cols=${cols}&rows=${rows}${key ? `&key=${encodeURIComponent(key)}` : ""}`;
 }
 
 // How long a started terminal gets to show up as running before the page
@@ -108,12 +128,55 @@ export async function act(a: PageAction, onList?: (l: PageProfile[]) => void): P
 
 const LIST_POLL_MS = 3000;
 
-/** The profiles and their sessions, polled. `needSecret` is set when the
- * server asks for it. */
+// How often a device that asked to link checks whether thel's user said yes.
+const LINK_POLL_MS = 1000;
+
+/** Linking with one code: the match code to compare with thel's window,
+ * then the end, once the user confirmed there and the key is kept. Either
+ * rejects with thel's reason: the code is used or expired, or the user
+ * refused. */
+export interface Linking {
+  match: Promise<string>;
+  done: Promise<void>;
+}
+
+// One attempt per code, which works once: React's StrictMode runs a
+// component's effect twice in development.
+const linkings = new Map<string, Linking>();
+
+/** Links this device with the code from thel's QR, or a browser on thel's
+ * computer with none (""). */
+export function linkDevice(code: string): Linking {
+  let l = linkings.get(code);
+  if (l) return l;
+  const match = (async () => {
+    const r = await fetch("/link", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+    if (r.status === 403) throw new Error("Link this device from the device itself, not from thel's computer.");
+    if (!r.ok) throw new Error(await r.text());
+    return (await r.json()) as { id: string; code: string };
+  })();
+  const done = (async () => {
+    const { id } = await match;
+    for (;;) {
+      await new Promise((wait) => setTimeout(wait, LINK_POLL_MS));
+      const res = await fetch(`/link/${encodeURIComponent(id)}`);
+      if (res.status === 202) continue;
+      if (!res.ok) throw new Error(await res.text());
+      setDeviceKey(((await res.json()) as { key: string }).key);
+      return;
+    }
+  })();
+  l = { match: match.then((m) => m.code), done };
+  linkings.set(code, l);
+  return l;
+}
+
+/** The profiles and their sessions, polled. `need` says what the server
+ * asks for before it answers. */
 export function usePageSessions() {
   const [profiles, setProfiles] = useState<PageProfile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [needSecret, setNeedSecret] = useState(false);
+  const [need, setNeed] = useState<Need | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
@@ -123,10 +186,10 @@ export function usePageSessions() {
         if (!live) return;
         setProfiles(list);
         setError(null);
-        setNeedSecret(false);
+        setNeed(null);
       } catch (e) {
         if (!live) return;
-        if (e instanceof NeedSecret) setNeedSecret(true);
+        if (e instanceof NeedCredential) setNeed(e.need);
         else setError(e instanceof Error ? e.message : String(e));
       }
     };
@@ -137,7 +200,7 @@ export function usePageSessions() {
       clearInterval(timer);
     };
   }, [attempt]);
-  return { profiles, setProfiles, error, needSecret, retry: () => setAttempt((a) => a + 1) };
+  return { profiles, setProfiles, error, need, retry: () => setAttempt((a) => a + 1) };
 }
 
 const SHOW_INACTIVE_KEY = "thel.page.showInactive";

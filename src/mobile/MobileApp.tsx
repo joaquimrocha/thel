@@ -10,10 +10,12 @@ import {
 import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { MobileTerminal } from "./MobileTerminal";
 import {
+  initialLinkCode,
+  deviceKey,
+  linkDevice,
   openProfile,
-  secret,
-  setSecret,
   startTerminal,
+  takeLinkCode,
   usePageSessions,
   useProfileChoice,
   useShowInactive,
@@ -58,52 +60,116 @@ function useWide(): boolean {
   return wide;
 }
 
-/** The page: asks for the secret on thel's own computer, then shows the
- * sessions as thel's window lays them out on a wide screen, or step by step
- * on a phone: profile, repo group, session, terminal. */
+/** The page: links this browser first, then shows the sessions as thel's window lays them out on
+ * a wide screen, or step by step on a phone: profile, repo group, session,
+ * terminal. */
 export function MobileApp() {
   const [where, setWhere] = useState(route);
+  const [linking, setLinking] = useState(initialLinkCode);
   const wide = useWide();
   const page = usePageSessions();
   useEffect(() => {
-    const onHash = () => setWhere(route());
+    const onHash = () => {
+      const code = takeLinkCode();
+      if (code) setLinking(code);
+      setWhere(route());
+    };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  if (page.needSecret) return <SecretForm onDone={page.retry} />;
+  if (linking)
+    return (
+      <LinkScreen
+        code={linking}
+        onDone={() => {
+          setLinking(null);
+          page.retry();
+        }}
+      />
+    );
+  if (page.need === "here") return <LinkScreen code="" onDone={page.retry} />;
+  if (page.need === "link") return <NotLinked onCode={setLinking} />;
   if (wide) return <DesktopApp page={page} />;
   if (where.t === "terminal") return <MobileTerminal id={where.id} onBack={() => history.back()} />;
   return <PhoneList page={page} where={where} />;
 }
 
-function SecretForm({ onDone }: { onDone: () => void }) {
+const SCREEN = "mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-3 bg-background p-6 text-sm text-foreground";
+
+/** Links this device with the code from thel's QR, or a browser on thel's
+ * computer with none (""): shows the match code to check in thel's window,
+ * and waits for the user to confirm there. */
+function LinkScreen({ code, onDone }: { code: string; onDone: () => void }) {
+  const [match, setMatch] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    const l = linkDevice(code);
+    const fail = (e: unknown) => live && setError(e instanceof Error ? e.message : String(e));
+    l.match.then((m) => live && setMatch(m), fail);
+    l.done.then(() => live && onDone(), fail);
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one attempt per code
+  }, [code]);
+  return (
+    <div className={SCREEN}>
+      <h1 className="text-lg font-semibold">Link {code ? "this device" : "this browser"} to thel</h1>
+      {error ? (
+        <>
+          <p className="text-destructive">{error}</p>
+          {!code && (
+            <button className="rounded bg-primary px-3 py-2 text-primary-foreground" onClick={() => location.reload()}>
+              Ask again
+            </button>
+          )}
+        </>
+      ) : match ? (
+        <>
+          <p>In thel, open Settings, Remote tab. Check that it shows this code, then press Link there.</p>
+          <p className="font-mono text-3xl tracking-widest" aria-label="Match code">
+            {match.slice(0, 3)} {match.slice(3)}
+          </p>
+        </>
+      ) : (
+        <p className="text-muted-foreground">Asking thel…</p>
+      )}
+    </div>
+  );
+}
+
+/** Another device that thel doesn't know, or no longer does. Without a
+ * camera, or in an installed app the camera's link doesn't open, the code
+ * can be typed. */
+function NotLinked({ onCode }: { onCode: (code: string) => void }) {
+  const had = deviceKey() !== null;
   const [value, setValue] = useState("");
-  const wrong = secret() !== null;
   return (
     <form
-      className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-3 bg-background p-6 text-sm text-foreground"
+      className={SCREEN}
       onSubmit={(e) => {
         e.preventDefault();
-        setSecret(value.trim());
-        onDone();
+        const code = value.replace(/\D/g, "");
+        if (code) onCode(code);
       }}
     >
       <h1 className="text-lg font-semibold">thel</h1>
-      <p className="text-muted-foreground">
-        This page runs on thel's own computer, where any program could open it. Enter the secret from
-        thel's Settings, Remote tab.
+      {had && <p className="text-destructive">thel no longer knows this device. It was removed in thel's Settings.</p>}
+      <p>
+        To use thel from this device, link it: in thel, open Settings, Remote tab, press Link a device,
+        and scan the QR code with this device's camera, or type its code here.
       </p>
-      {wrong && <p className="text-destructive">That secret is not the current one. thel makes a new one each time it starts.</p>}
       <input
-        autoFocus
-        type="password"
-        aria-label="Secret"
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        aria-label="Link code"
         value={value}
         onChange={(e) => setValue(e.target.value)}
         className="rounded border border-border bg-muted px-3 py-2 font-mono outline-none focus:border-primary"
       />
       <button type="submit" className="rounded bg-primary px-3 py-2 text-primary-foreground">
-        Open
+        Link
       </button>
     </form>
   );
