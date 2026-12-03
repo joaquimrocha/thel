@@ -144,7 +144,8 @@ async function makeTerminal(
 // A no-shell launcher is an app launcher, not a terminal: run it detached (its
 // own session) so no tab close or shell exit can take it down, and don't open a
 // terminal for it. Shell mode (makeTerminal) is the only path that gets a tab.
-const isAppLauncher = (l: Launcher) => !!l.command.trim() && l.shell === false;
+/** A launcher that starts a program outside thel instead of a terminal. */
+export const isAppLauncher = (l: Launcher) => !!l.command.trim() && l.shell === false;
 
 async function launchDetached(launcher: Launcher, session: SessionCtx) {
   const argv = splitArgs(launcher.command.trim()).map((t) =>

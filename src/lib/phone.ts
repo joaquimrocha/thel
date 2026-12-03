@@ -7,7 +7,8 @@ import { usePrefs } from "@/store/prefs";
 import { useTheme } from "@/store/theme";
 import { sessionDotState, terminalDotState, type DotState } from "@/components/StatusDot";
 import { terminalFontFamily, zoomedFontSize } from "@/lib/theme";
-import { addTerminal, splitPane } from "@/lib/launch";
+import { addTerminal, isAppLauncher, splitPane } from "@/lib/launch";
+import { useLaunchers } from "@/store/launchers";
 import { useProfiles } from "@/store/profiles";
 import { itemSessions, sidebarItems } from "@/lib/sessionGroups";
 import type { TabState, WindowReport } from "@/mobile/sessions";
@@ -127,15 +128,19 @@ export function windowReport(): WindowReport {
     fontSize: zoomedFontSize(prefs.terminalZoom),
     scheme: prefs.terminalScheme,
   };
-  return { profile, profiles, sessions, look };
+  const { launchers: all, defaultLauncherId } = useLaunchers.getState();
+  const launchers = all.filter((l) => !isAppLauncher(l)).map((l) => ({ id: l.id, name: l.name }));
+  const defaultLauncher = launchers.some((l) => l.id === defaultLauncherId) ? defaultLauncherId : null;
+  return { profile, profiles, sessions, look, launchers, defaultLauncher };
 }
 
 /** A change to the window's sessions, asked by the browser page (web.rs
  * PageAction). Names only ids, a split direction and a name, never what to
- * run: a new terminal runs the session's default. */
+ * run: a new terminal runs one of this window's launchers, the session's
+ * default unless the page names another. */
 export type PageAction =
-  | { action: "new-tab"; session: string; group: string }
-  | { action: "split"; session: string; group: string; dir: "row" | "col" }
+  | { action: "new-tab"; session: string; group: string; launcher?: string }
+  | { action: "split"; session: string; group: string; dir: "row" | "col"; launcher?: string }
   | { action: "close-tab"; session: string; terminal: string }
   | { action: "rename-tab"; session: string; terminal: string; name: string }
   | { action: "rename-session"; session: string; name: string };
@@ -147,13 +152,21 @@ export function doPageAction(a: PageAction) {
   if (!session) return;
   const owns = (terminal: string) => session.groups.some((g) => g.terminals.some((t) => t.id === terminal));
   const hasGroup = (group: string) => session.groups.some((g) => g.id === group);
+  // A launcher the page names must be one this window reports. Undefined
+  // runs the default; null is an unknown one, and starts nothing.
+  const launcher = (id?: string) =>
+    id === undefined ? undefined : (useLaunchers.getState().launchers.find((l) => l.id === id && !isAppLauncher(l)) ?? null);
   switch (a.action) {
-    case "new-tab":
-      if (hasGroup(a.group)) void addTerminal(undefined, a.group, session.id);
+    case "new-tab": {
+      const l = launcher(a.launcher);
+      if (hasGroup(a.group) && l !== null) void addTerminal(l, a.group, session.id);
       break;
-    case "split":
-      if (hasGroup(a.group)) void splitPane(a.group, a.dir === "col" ? "col" : "row", undefined, session.id);
+    }
+    case "split": {
+      const l = launcher(a.launcher);
+      if (hasGroup(a.group) && l !== null) void splitPane(a.group, a.dir === "col" ? "col" : "row", l, session.id);
       break;
+    }
     case "close-tab":
       if (owns(a.terminal)) store.closeTerminal(a.terminal);
       break;
