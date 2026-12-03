@@ -209,4 +209,10 @@ test("the notes panel resizes from its left edge and keeps its width", async ({ 
   await page.reload();
   await openNotes(page, rows(page).first());
   await expect.poll(width).toBe(start + 104);
+
+  await handle.dblclick();
+  await expect.poll(width).toBe(start);
+  await page.reload();
+  await openNotes(page, rows(page).first());
+  await expect.poll(width).toBe(start);
 });

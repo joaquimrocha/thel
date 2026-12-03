@@ -66,15 +66,17 @@ function readPanelWidth(key: string | undefined): number | undefined {
 /**
  * A full-height panel docked to the right edge (for longer, list-style
  * content). With `widthKey`, its left edge drags (or takes the arrow keys) to
- * resize it, and the width is kept in localStorage under that key.
+ * resize it, and the width is kept in localStorage under that key. A double
+ * click on the edge goes back to the default width.
  */
 const DialogPanel = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { widthKey?: string }
 >(({ className, children, widthKey, style, ...props }, ref) => {
   const [width, setWidth] = React.useState(() => readPanelWidth(widthKey));
+  const clamp = (w: number) => Math.round(Math.min(window.innerWidth * 0.9, Math.max(PANEL_MIN, w)));
   const resize = (w: number) => {
-    const next = Math.round(Math.min(window.innerWidth * 0.9, Math.max(PANEL_MIN, w)));
+    const next = clamp(w);
     setWidth(next);
     try {
       localStorage.setItem(widthKey!, String(next));
@@ -82,17 +84,33 @@ const DialogPanel = React.forwardRef<
       // Not kept past this window; the panel still resizes.
     }
   };
+  const resetWidth = () => {
+    setWidth(undefined);
+    try {
+      localStorage.removeItem(widthKey!);
+    } catch {
+      // Nothing stored to remove.
+    }
+  };
   const panelWidth = (handle: HTMLElement) => handle.parentElement!.getBoundingClientRect().width;
   const startResize = (e: React.MouseEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
+    const panel = e.currentTarget.parentElement!;
     const startX = e.clientX;
-    const startW = panelWidth(e.currentTarget);
-    const onMove = (ev: MouseEvent) => resize(startW + startX - ev.clientX);
+    const startW = panel.getBoundingClientRect().width;
+    let dragged: number | undefined;
+    // Sets the width on the element directly so a drag does not re-render
+    // the panel's contents on every mouse move; state is set once on release.
+    const onMove = (ev: MouseEvent) => {
+      dragged = clamp(startW + startX - ev.clientX);
+      panel.style.width = `${dragged}px`;
+    };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
       document.body.style.userSelect = "";
+      if (dragged !== undefined) resize(dragged);
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -119,7 +137,9 @@ const DialogPanel = React.forwardRef<
             aria-orientation="vertical"
             aria-label="Resize panel"
             tabIndex={0}
+            title="Drag to resize, double click to reset"
             onMouseDown={startResize}
+            onDoubleClick={resetWidth}
             onKeyDown={(e) => {
               if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
                 e.preventDefault();
