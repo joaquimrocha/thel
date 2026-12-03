@@ -593,6 +593,16 @@ enum Command {
     SessionCli {
         enabled: bool,
     },
+    /// `thel attach`: subscribe to a running tab at the client's size. Unlike
+    /// Open, an unknown id is an Error, never a new tab.
+    Attach {
+        id: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// Every running tab, with its session name when a window reported one.
+    /// The reply is a TerminalsReply.
+    Terminals,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -643,6 +653,27 @@ struct UsageReply {
 #[derive(Serialize, Deserialize)]
 struct CwdReply {
     cwd: Option<String>,
+}
+
+/// Reply to Command::Terminals.
+#[derive(Serialize, Deserialize)]
+struct TerminalsReply {
+    terminals: Vec<TerminalInfo>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// A running tab, as `thel attach` lists it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TerminalInfo {
+    /// The id `thel attach` and `thel session` name it by.
+    pub id: String,
+    /// The name of the session a window shows it in, if any window does.
+    pub session: Option<String>,
+    /// The title the program set (OSC 0 or 2).
+    pub title: String,
+    /// A command runs in it, not just its shell.
+    pub busy: bool,
 }
 
 /// Reply to Command::StopListener: why the process was not signalled, if not.
@@ -721,6 +752,11 @@ const CLIENT_QUEUE_CAP: usize = 512;
 // stops reading would otherwise let send-keys grow the daemon without end.
 const MAX_QUEUED_KEYS: usize = 1024 * 1024;
 
+// How long the client that answered a terminal query keeps the say over
+// replies. Two terminals answer the same query within milliseconds; a
+// terminal that stopped showing the tab is silent for longer.
+const ANSWER_WINDOW: Duration = Duration::from_secs(2);
+
 /// A connected GUI client. Output is pushed to a bounded queue drained by a
 /// dedicated writer thread, so a slow client can't stall the PTY reader
 /// (head-of-line blocking): the reader enqueues and moves on. If the client
@@ -786,6 +822,9 @@ impl Client {
 struct Subscriber {
     client: Arc<Client>,
     count: usize,
+    /// The client's terminal size as (cols, rows), once it told one. The tab
+    /// takes the smallest of its subscribers' sizes (see fit).
+    size: Option<(u16, u16)>,
 }
 
 struct TabShared {
@@ -806,6 +845,9 @@ struct TabShared {
     ended: Option<Option<i32>>,
     // When the program last printed, for `thel session wait`.
     last_output: Instant,
+    // The client whose replies to terminal queries reach the program, by its
+    // address, and when it last replied (see Daemon::may_answer).
+    answerer: Option<(usize, Instant)>,
 }
 
 /// The text on `parser`'s screen without trailing blanks, or its last `lines`
@@ -862,6 +904,52 @@ fn snapshot(sh: &TabShared, rows: u16, cols: u16) -> Vec<u8> {
         out.extend_from_slice(&screen.input_mode_formatted());
     }
     out
+}
+
+/// Whether `data` is only a terminal's replies to a program's queries: status
+/// and cursor reports (CSI ... n/R), device attributes (CSI ? or > ... c),
+/// mode reports (CSI ... $y), keyboard flags (CSI ? ... u), window reports
+/// (CSI ... t), and any OSC or DCS string. Keys never send OSC or DCS. The
+/// one clash is a modified F3, which some terminals send as CSI 1;5R. A
+/// reply split across frames, or sent with keys, doesn't count, so clients
+/// send each reply in a frame of its own.
+pub(crate) fn is_reply(data: &[u8]) -> bool {
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] != 0x1b || i + 1 >= data.len() {
+            return false;
+        }
+        match data[i + 1] {
+            b'[' => {
+                let body = i + 2;
+                let Some(n) = data[body..].iter().position(|b| (0x40..=0x7e).contains(b)) else { return false };
+                let (params, last) = (&data[body..body + n], data[body + n]);
+                let reply = match last {
+                    b'n' | b'R' | b't' => true,
+                    b'c' => matches!(params.first(), Some(b'?' | b'>')),
+                    b'y' => params.last() == Some(&b'$'),
+                    b'u' => params.first() == Some(&b'?'),
+                    _ => false,
+                };
+                if !reply {
+                    return false;
+                }
+                i = body + n + 1;
+            }
+            b']' | b'P' => {
+                let rest = &data[i + 2..];
+                let end = (0..rest.len()).find_map(|k| match rest[k] {
+                    0x07 => Some(k + 1),
+                    0x1b if rest.get(k + 1) == Some(&b'\\') => Some(k + 2),
+                    _ => None,
+                });
+                let Some(end) = end else { return false };
+                i += 2 + end;
+            }
+            _ => return false,
+        }
+    }
+    !data.is_empty()
 }
 
 /// Remove terminal *query* sequences (DSR/CPR `ESC[…n`, DA `ESC[…c`, DECRQM
@@ -1357,6 +1445,9 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
             }
             Ok((INPUT, p)) if !peer.sandboxed => {
                 if let Some((id, data)) = parse_id_payload(&p) {
+                    if is_reply(data) && !daemon.may_answer(&id, &client) {
+                        continue;
+                    }
                     // A GUI's keystrokes to a tab that just ended go nowhere,
                     // and the tab's exit tells it so. Those to a tab that reads
                     // nothing are dropped once it has MAX_QUEUED_KEYS waiting.
@@ -1368,9 +1459,13 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
         }
     }
 
-    let shareds: Vec<_> = daemon.tabs.lock().values().map(|t| t.shared.clone()).collect();
-    for sh in shareds {
-        sh.lock().subscribers.retain(|s| !Arc::ptr_eq(&s.client, &client));
+    for t in daemon.tabs.lock().values() {
+        let mut sh = t.shared.lock();
+        let before = sh.subscribers.len();
+        sh.subscribers.retain(|s| !Arc::ptr_eq(&s.client, &client));
+        if sh.subscribers.len() != before {
+            left(&*t.master, &mut sh, &client);
+        }
     }
     daemon.watchers.lock().retain(|w| !Arc::ptr_eq(w, &client));
 }
@@ -1400,6 +1495,8 @@ fn refuse(cmd: Command, client: &Arc<Client>) {
         Command::Cwd { .. } => control_json(&CwdReply { cwd: None }),
         Command::Status => control_json(&StatusReply { busy: HashMap::new() }),
         Command::Usage => control_json(&UsageReply { usage: HashMap::new() }),
+        Command::Attach { id, .. } => control_json(&Event::Error { id, message }),
+        Command::Terminals => control_json(&TerminalsReply { terminals: Vec::new(), error: Some(message) }),
         Command::Resize { .. }
         | Command::Detach { .. }
         | Command::Kill { .. }
@@ -1452,13 +1549,20 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
                     None => {
                         let ev = Event::TabExited { id, code: exited.flatten() };
                         client.enqueue(Arc::new(control_json(&ev)));
+                        return;
                     }
                 }
             } else if let Err(message) = daemon.open(&id, command, args, cwd, env, cols, rows, scrollback, Some((client, replay))) {
                 client.enqueue(Arc::new(control_json(&Event::Error { id, message })));
+                return;
             }
+            // A window's pane opens at its size. A title watcher's size is a
+            // placeholder, and it opens once no pane shows the tab, so the
+            // window's size no longer counts.
+            let size = (replay == Replay::Screen).then_some((cols.max(1), rows.max(1)));
+            daemon.note_size(&id, size, client);
         }
-        Command::Resize { id, cols, rows } => daemon.resize(&id, cols, rows),
+        Command::Resize { id, cols, rows } => daemon.resize(&id, cols, rows, client),
         Command::Detach { id } => daemon.detach(&id, client),
         Command::Kill { id } => daemon.kill(&id),
         Command::Notify { id, message } => daemon.notify_tab(&id, message),
@@ -1502,6 +1606,15 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
         Command::Directory { window, sessions } => daemon.report(window, sessions),
         Command::Answer { req, allow, remember } => daemon.answer(req, allow, remember),
         Command::SessionCli { enabled } => daemon.session_cli.store(enabled, Ordering::SeqCst),
+        Command::Attach { id, cols, rows } => {
+            if let Err(message) = daemon.attach(&id, cols, rows, client) {
+                client.enqueue(Arc::new(control_json(&Event::Error { id, message })));
+            }
+        }
+        Command::Terminals => {
+            let terminals = daemon.terminals();
+            client.enqueue(Arc::new(control_json(&TerminalsReply { terminals, error: None })));
+        }
     }
 }
 
@@ -1535,14 +1648,51 @@ fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>, replay: Replay, 
     if sh.idle {
         client.enqueue(Arc::new(control_json(&Event::TabIdle { id: id.to_string(), idle: true })));
     }
-    if let Some(sub) = sh.subscribers.iter_mut().find(|s| Arc::ptr_eq(&s.client, client)) {
-        sub.count += 1;
-    } else {
-        sh.subscribers.push(Subscriber {
-            client: client.clone(),
-            count: 1,
-        });
+    subscriber(sh, client).count += 1;
+}
+
+/// `client`'s entry in the tab's subscribers, added with no subscriptions if
+/// it has none.
+fn subscriber<'a>(sh: &'a mut TabShared, client: &Arc<Client>) -> &'a mut Subscriber {
+    match sh.subscribers.iter().position(|s| Arc::ptr_eq(&s.client, client)) {
+        Some(i) => &mut sh.subscribers[i],
+        None => {
+            sh.subscribers.push(Subscriber { client: client.clone(), count: 0, size: None });
+            sh.subscribers.last_mut().expect("just pushed")
+        }
     }
+}
+
+/// `client`'s entry in the tab's subscribers, if it is one.
+fn subscribed<'a>(sh: &'a mut TabShared, client: &Arc<Client>) -> Option<&'a mut Subscriber> {
+    sh.subscribers.iter_mut().find(|s| Arc::ptr_eq(&s.client, client))
+}
+
+/// Sizes the tab to the smallest columns and rows among its subscribers, as
+/// tmux does, so each client shows the whole screen. A client that leaves
+/// gives the others their room back.
+fn fit(master: &(dyn MasterPty + Send), sh: &mut TabShared) {
+    let Some(size) = sh.subscribers.iter().filter_map(|s| s.size).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))) else {
+        return;
+    };
+    set_size(master, sh, size);
+}
+
+fn set_size(master: &(dyn MasterPty + Send), sh: &mut TabShared, (cols, rows): (u16, u16)) {
+    if sh.parser.screen().size() == (rows, cols) {
+        return;
+    }
+    let _ = master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+    sh.parser.set_size(rows, cols);
+}
+
+/// Forgets what `client`, which no longer subscribes to the tab, left
+/// behind: the right to answer its queries, and its size.
+fn left(master: &(dyn MasterPty + Send), sh: &mut TabShared, client: &Arc<Client>) {
+    if sh.answerer.is_some_and(|(who, _)| who == Arc::as_ptr(client) as usize) {
+        sh.answerer = None;
+    }
+    fit(master, sh);
 }
 
 /// A foreground command is running when the tab's PTY foreground process group
@@ -1630,6 +1780,7 @@ impl Daemon {
             idle: false,
             ended: None,
             last_output: Instant::now(),
+            answerer: None,
         }));
         let child = Arc::new(Mutex::new(child));
 
@@ -1692,9 +1843,73 @@ impl Daemon {
                 sh.subscribers[pos].count = sh.subscribers[pos].count.saturating_sub(1);
                 if sh.subscribers[pos].count == 0 {
                     sh.subscribers.swap_remove(pos);
+                    left(&*t.master, &mut sh, client);
                 }
             }
         }
+    }
+
+    /// Sets or, with None, forgets `client`'s size for tab `id`, and fits the
+    /// tab to its clients.
+    fn note_size(&self, id: &str, size: Option<(u16, u16)>, client: &Arc<Client>) {
+        if let Some(t) = self.tabs.lock().get(id) {
+            let mut sh = t.shared.lock();
+            if let Some(s) = subscribed(&mut sh, client) {
+                s.size = size;
+            }
+            fit(&*t.master, &mut sh);
+        }
+    }
+
+    /// Subscribes `client` to running tab `id` at its size, which counts
+    /// before the snapshot so the snapshot is drawn at the size it shows.
+    fn attach(&self, id: &str, cols: u16, rows: u16, client: &Arc<Client>) -> Result<(), String> {
+        let tabs = self.tabs.lock();
+        let t = tabs.get(id).ok_or("no terminal with that id")?;
+        let mut sh = t.shared.lock();
+        if sh.ended.is_none() {
+            subscriber(&mut sh, client).size = Some((cols.max(1), rows.max(1)));
+            fit(&*t.master, &mut sh);
+        }
+        reattach(&mut sh, id, client, Replay::Screen, (rows.max(1), cols.max(1)));
+        Ok(())
+    }
+
+    /// Whether `client`'s reply to one of tab `id`'s terminal queries goes to
+    /// the program. Every attached terminal answers a query it sees, and a
+    /// program that gets two replies reads the second as typed keys. So the
+    /// client that answered last keeps answering, and another takes over only
+    /// once it has been silent for ANSWER_WINDOW. A window that doesn't show
+    /// the tab has no terminal to answer with, so the phone's replies then go.
+    fn may_answer(&self, id: &str, client: &Arc<Client>) -> bool {
+        let tabs = self.tabs.lock();
+        let Some(t) = tabs.get(id) else { return true };
+        let mut sh = t.shared.lock();
+        let me = Arc::as_ptr(client) as usize;
+        let now = Instant::now();
+        let ok = sh.answerer.is_none_or(|(who, at)| who == me || now.duration_since(at) > ANSWER_WINDOW);
+        if ok {
+            sh.answerer = Some((me, now));
+        }
+        ok
+    }
+
+    fn terminals(&self) -> Vec<TerminalInfo> {
+        let mut out: Vec<TerminalInfo> = self
+            .tabs
+            .lock()
+            .iter()
+            .map(|(id, t)| {
+                let sh = t.shared.lock();
+                TerminalInfo { id: id.clone(), session: None, title: sh.parser.screen().title().to_string(), busy: sh.busy }
+            })
+            .collect();
+        let dir = self.directory.lock();
+        for t in &mut out {
+            t.session = crate::session::session_of(&dir, &t.id).map(|(_, s)| s.name.clone());
+        }
+        out.sort_by(|a, b| (a.session.is_none(), &a.session, &a.id).cmp(&(b.session.is_none(), &b.session, &b.id)));
+        out
     }
 
     // Forward an out-of-band notification to a tab's GUI subscribers. No-op if the
@@ -1730,21 +1945,19 @@ impl Daemon {
         keys.tx.send(data.to_vec()).map_err(|_| format!("no terminal {id}"))
     }
 
-    fn resize(&self, id: &str, cols: u16, rows: u16) {
-        let (cols, rows) = (cols.max(1), rows.max(1));
-        let shared = match self.tabs.lock().get(id) {
-            Some(t) => {
-                let _ = t.master.resize(PtySize {
-                    rows,
-                    cols,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                });
-                t.shared.clone()
-            }
-            None => return,
-        };
-        shared.lock().parser.set_size(rows, cols);
+    /// Records `client`'s size for tab `id` and fits the tab to its clients.
+    /// A client that isn't subscribed sizes the tab only while no one is.
+    fn resize(&self, id: &str, cols: u16, rows: u16, client: &Arc<Client>) {
+        let size = (cols.max(1), rows.max(1));
+        let tabs = self.tabs.lock();
+        let Some(t) = tabs.get(id) else { return };
+        let mut sh = t.shared.lock();
+        if let Some(s) = subscribed(&mut sh, client) {
+            s.size = Some(size);
+            fit(&*t.master, &mut sh);
+        } else if sh.subscribers.is_empty() {
+            set_size(&*t.master, &mut sh, size);
+        }
     }
 
     fn kill(self: &Arc<Self>, id: &str) {
@@ -2862,6 +3075,118 @@ pub fn session_request(req: &Request) -> Result<Reply, String> {
     query(&Command::Session { req: req.clone() })
 }
 
+/// How long `thel attach` waits for the daemon's first answer. A daemon that
+/// predates attach ignores the command and never answers.
+const ATTACH_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+
+const OLD_DAEMON: &str = "the thel daemon did not answer; it may predate `thel attach`, so restart thel to update it";
+
+/// The daemon's first frame after a command `thel attach` sent, which an
+/// old daemon never sends.
+fn first_frame(stream: &mut UnixStream) -> Result<(u8, Vec<u8>), String> {
+    stream.set_read_timeout(Some(ATTACH_REPLY_TIMEOUT)).map_err(|e| e.to_string())?;
+    let frame = read_frame(stream).map_err(|e| match e.kind() {
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => OLD_DAEMON.to_string(),
+        _ => "the thel daemon hung up".to_string(),
+    })?;
+    stream.set_read_timeout(None).map_err(|e| e.to_string())?;
+    Ok(frame)
+}
+
+/// Every running tab, for `thel attach`. Never starts a daemon.
+pub fn terminals() -> Result<Vec<TerminalInfo>, String> {
+    let mut stream = query_send(&Command::Terminals)?;
+    match first_frame(&mut stream)? {
+        (CONTROL, p) => match parse_json::<TerminalsReply>(&p) {
+            Some(TerminalsReply { error: Some(e), .. }) => Err(e),
+            Some(r) => Ok(r.terminals),
+            None => Err("garbled reply".into()),
+        },
+        _ => Err("garbled reply".into()),
+    }
+}
+
+/// A `thel attach` connection to one tab. Dropping it detaches; the tab
+/// then fits the clients left.
+pub struct Attached {
+    stream: UnixStream,
+    id: String,
+}
+
+/// What an attached tab sends that `thel attach` acts on.
+pub enum AttachEvent {
+    /// Bytes the program printed; the first ones redraw its screen.
+    Output(Vec<u8>),
+    /// The program ended, with its exit status if it had one.
+    Exited(Option<i32>),
+    /// The daemon refused the attach, e.g. for an id it doesn't run.
+    Error(String),
+}
+
+/// Subscribes to running tab `id` at `cols` x `rows`. Never starts a daemon.
+pub fn attach(id: &str, cols: u16, rows: u16) -> Result<Attached, String> {
+    let stream = query_send(&Command::Attach { id: id.to_string(), cols, rows })?;
+    Ok(Attached { stream, id: id.to_string() })
+}
+
+impl Attached {
+    /// Types `data` into the tab.
+    pub fn input(&mut self, data: &[u8]) -> io::Result<()> {
+        write_frame(&mut self.stream, INPUT, &id_payload(&self.id, data))
+    }
+
+    /// Tells the daemon this client's new size; see fit for how it counts.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
+        let cmd = Command::Resize { id: self.id.clone(), cols, rows };
+        write_frame(&mut self.stream, CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default())
+    }
+
+    /// A handle that reads what the tab sends, for another thread.
+    pub fn reader(&self) -> io::Result<AttachReader> {
+        Ok(AttachReader { stream: self.stream.try_clone()?, id: self.id.clone(), answered: false })
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// Reads an attached tab's output and its end.
+pub struct AttachReader {
+    stream: UnixStream,
+    id: String,
+    answered: bool,
+}
+
+impl AttachReader {
+    /// The next output or end of the tab, skipping events attach doesn't
+    /// show. Err when the daemon hangs up, or doesn't answer at first.
+    pub fn next(&mut self) -> Result<AttachEvent, String> {
+        loop {
+            let frame = if self.answered {
+                read_frame(&mut self.stream).map_err(|_| "the thel daemon hung up".to_string())?
+            } else {
+                first_frame(&mut self.stream)?
+            };
+            self.answered = true;
+            match frame {
+                (OUTPUT, p) => match parse_id_payload(&p) {
+                    Some((id, data)) if id == self.id => return Ok(AttachEvent::Output(data.to_vec())),
+                    _ => {}
+                },
+                (CONTROL, p) => match parse_json::<Event>(&p) {
+                    Some(Event::TabExited { id, code }) if id == self.id => return Ok(AttachEvent::Exited(code)),
+                    Some(Event::Error { id, message }) if id == self.id => return Ok(AttachEvent::Error(message)),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Post a notification for `id` through the daemon (out-of-band, no tty needed).
 /// Returns whether it was handed off, which says the daemon accepted the frame,
 /// not that it owns the tab. Used by `thel notify` when a daemon is running.
@@ -3387,6 +3712,7 @@ mod tests {
             idle: false,
             ended: None,
             last_output: Instant::now(),
+            answerer: None,
         }
     }
 
@@ -3512,6 +3838,221 @@ mod tests {
         assert!(find(&snap, b"\x1b[?2004h").is_some());
     }
 
+    /// A client of `d` over a socket pair, past the handshake.
+    fn connect(d: &Arc<Daemon>) -> UnixStream {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let d = d.clone();
+        std::thread::spawn(move || handle_client(a, d));
+        b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let hello = Hello { protocol: PROTOCOL_VERSION, build: build_version() };
+        write_frame(&mut b, CONTROL, &serde_json::to_vec(&hello).unwrap()).unwrap();
+        let (_, p) = read_frame(&mut b).unwrap();
+        assert!(parse_json::<HelloReply>(&p).unwrap().ok);
+        b
+    }
+
+    fn send(c: &mut UnixStream, cmd: &Command) {
+        write_frame(c, CONTROL, &serde_json::to_vec(cmd).unwrap()).unwrap();
+    }
+
+    fn type_into(c: &mut UnixStream, id: &str, data: &[u8]) {
+        write_frame(c, INPUT, &id_payload(id, data)).unwrap();
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The tab's (rows, cols).
+    fn size_of(d: &Daemon, id: &str) -> (u16, u16) {
+        d.tabs.lock()[id].shared.lock().parser.screen().size()
+    }
+
+    fn printed(d: &Daemon, id: &str) -> String {
+        let bytes: Vec<u8> = d.tabs.lock()[id].shared.lock().scrollback.bytes.iter().copied().collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// A window's pane on tab `id` at `cols` x `rows`.
+    fn open_pane(c: &mut UnixStream, id: &str, cols: u16, rows: u16) {
+        send(
+            c,
+            &Command::Open {
+                id: id.into(),
+                command: "sh".into(),
+                args: Vec::new(),
+                cwd: None,
+                env: None,
+                cols,
+                rows,
+                replay: Replay::Screen,
+                scrollback: None,
+            },
+        );
+    }
+
+    #[test]
+    fn attach_names_a_running_tab_and_never_starts_one() {
+        let d = Daemon::new();
+        let mut c = connect(&d);
+        send(&mut c, &Command::Attach { id: "nope".into(), cols: 80, rows: 24 });
+        let (_, p) = read_frame(&mut c).unwrap();
+        assert!(matches!(parse_json::<Event>(&p), Some(Event::Error { id, .. }) if id == "nope"));
+        assert!(d.tabs.lock().is_empty());
+    }
+
+    #[test]
+    fn a_tab_takes_its_smallest_clients_size_until_that_client_leaves() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        d.open("t", "sh".into(), args, None, None, 120, 40, None, None).unwrap();
+        let mut pane = connect(&d);
+        open_pane(&mut pane, "t", 120, 40);
+        let mut phone = connect(&d);
+        send(&mut phone, &Command::Attach { id: "t".into(), cols: 50, rows: 20 });
+        until("the phone's size", || size_of(&d, "t") == (20, 50));
+        // The window grows meanwhile; the phone still fits.
+        send(&mut pane, &Command::Resize { id: "t".into(), cols: 100, rows: 30 });
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(size_of(&d, "t"), (20, 50));
+        phone.shutdown(Shutdown::Both).unwrap();
+        until("the window's size back", || size_of(&d, "t") == (30, 100));
+        d.kill("t");
+    }
+
+    #[test]
+    fn a_window_that_stops_showing_a_tab_stops_sizing_it() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        d.open("t", "sh".into(), args, None, None, 50, 20, None, None).unwrap();
+        let mut window = connect(&d);
+        open_pane(&mut window, "t", 50, 20);
+        let mut phone = connect(&d);
+        send(&mut phone, &Command::Attach { id: "t".into(), cols: 100, rows: 30 });
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(size_of(&d, "t"), (20, 50));
+        // The pane goes and the window's title watcher comes.
+        send(&mut window, &Command::Detach { id: "t".into() });
+        let watcher = Command::Open {
+            id: "t".into(),
+            command: "sh".into(),
+            args: Vec::new(),
+            cwd: None,
+            env: None,
+            cols: 80,
+            rows: 24,
+            replay: Replay::Title,
+            scrollback: None,
+        };
+        send(&mut window, &watcher);
+        until("the phone's size", || size_of(&d, "t") == (30, 100));
+        // With no one showing the tab, it keeps the phone's size until a
+        // pane opens it again.
+        phone.shutdown(Shutdown::Both).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(size_of(&d, "t"), (30, 100));
+        open_pane(&mut window, "t", 120, 40);
+        until("the pane's size", || size_of(&d, "t") == (40, 120));
+        d.kill("t");
+    }
+
+    #[test]
+    fn one_client_answers_the_programs_queries() {
+        let d = Daemon::new();
+        let script = "stty -echo -icanon; echo ready; exec cat -v";
+        d.open("q", "sh".into(), vec!["-c".into(), script.into()], None, None, 80, 24, None, None).unwrap();
+        until("the program", || printed(&d, "q").contains("ready"));
+        let mut pane = connect(&d);
+        open_pane(&mut pane, "q", 80, 24);
+        let mut phone = connect(&d);
+        send(&mut phone, &Command::Attach { id: "q".into(), cols: 80, rows: 24 });
+        until("the phone's subscription", || d.tabs.lock()["q"].shared.lock().subscribers.len() == 2);
+        type_into(&mut pane, "q", b"\x1b[1;1R");
+        until("the window's reply", || printed(&d, "q").contains("^[[1;1R"));
+        type_into(&mut phone, "q", b"\x1b[5;5R");
+        type_into(&mut phone, "q", b"x");
+        type_into(&mut pane, "q", b"\x1b[2;2R");
+        until("the keys and the second reply", || printed(&d, "q").contains('x') && printed(&d, "q").contains("^[[2;2R"));
+        assert!(!printed(&d, "q").contains("^[[5;5R"), "{:?}", printed(&d, "q"));
+        // Once the window has been silent long enough, the phone answers.
+        if let Some((_, at)) = d.tabs.lock()["q"].shared.lock().answerer.as_mut() {
+            *at = at.checked_sub(ANSWER_WINDOW * 2).expect("the clock is past the window");
+        }
+        type_into(&mut phone, "q", b"\x1b[6;6R");
+        until("the phone's reply", || printed(&d, "q").contains("^[[6;6R"));
+        // A client that leaves doesn't keep the say for its successor.
+        phone.shutdown(Shutdown::Both).unwrap();
+        until("the phone's answer forgotten", || d.tabs.lock()["q"].shared.lock().answerer.is_none());
+        d.kill("q");
+    }
+
+    #[test]
+    fn replies_to_queries_are_told_from_keys() {
+        for reply in [
+            &b"\x1b[12;40R"[..],
+            b"\x1b[0n",
+            b"\x1b[?62;22c",
+            b"\x1b[>1;10;0c",
+            b"\x1b[?2026;2$y",
+            b"\x1b[?1u",
+            b"\x1b[8;24;80t",
+            b"\x1b]11;rgb:0000/0000/0000\x07",
+            b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\",
+            b"\x1bP>|xterm(390)\x1b\\",
+            b"\x1b[?62;22c\x1b[12;40R",
+        ] {
+            assert!(is_reply(reply), "{reply:?}");
+        }
+        for keys in [
+            &b""[..],
+            b"a",
+            b"\x1b[A",
+            b"\x1b[3~",
+            b"\x1bOP",
+            b"\x1b",
+            b"\x1b[c",
+            b"\x1b[12;40Rls\r",
+            b"\x1b]11;rgb:0000/0000/0000",
+            b"\x1b[97;5u",
+        ] {
+            assert!(!is_reply(keys), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn a_sandboxed_program_can_neither_list_nor_attach() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let client = Client::spawn(&a).unwrap();
+        assert!(!Command::Terminals.harmless(None));
+        assert!(!Command::Attach { id: "t".into(), cols: 1, rows: 1 }.harmless(Some("t")));
+        refuse(Command::Terminals, &client);
+        let (_, p) = read_frame(&mut b).unwrap();
+        assert!(parse_json::<TerminalsReply>(&p).unwrap().error.unwrap().contains("sandboxed"));
+        refuse(Command::Attach { id: "t".into(), cols: 1, rows: 1 }, &client);
+        let (_, p) = read_frame(&mut b).unwrap();
+        assert!(matches!(parse_json::<Event>(&p), Some(Event::Error { message, .. }) if message.contains("sandboxed")));
+    }
+
+    #[test]
+    fn terminals_lists_running_tabs_with_their_sessions_first() {
+        let d = Daemon::new();
+        let sleep = || vec!["-c".to_string(), "sleep 30".to_string()];
+        d.open("b", "sh".into(), sleep(), None, None, 80, 24, None, None).unwrap();
+        d.open("a", "sh".into(), sleep(), None, None, 80, 24, None, None).unwrap();
+        let s = crate::session::DirSession { id: "s1".into(), name: "web".into(), terminals: vec!["b".into()] };
+        d.directory.lock().insert("w".into(), vec![s]);
+        let list = d.terminals();
+        let shown: Vec<_> = list.iter().map(|t| (t.id.as_str(), t.session.as_deref())).collect();
+        assert_eq!(shown, [("b", Some("web")), ("a", None)]);
+        d.kill("a");
+        d.kill("b");
+    }
+
     #[test]
     fn subscriber_ref_counting_handles_overlapping_attach_detach() {
         let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
@@ -3523,6 +4064,7 @@ mod tests {
         sh.subscribers.push(Subscriber {
             client: client.clone(),
             count: 1,
+            size: None,
         });
         assert_eq!(sh.subscribers.len(), 1);
         assert_eq!(sh.subscribers[0].count, 1);
