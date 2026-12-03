@@ -35,7 +35,9 @@ or a tab's name matches.
   terminal. **Cmds** keeps the commands you run often, in that browser
   only: **Run** types one and presses Enter, **Paste** only types it. A
   field such as `{{branch}}` in a command is asked for each time.
-  **A−** and **A+** at the top change the text size, kept by that browser.
+  The terminal's name at the top lists the session's other running tabs,
+  to switch to one. **A−** and **A+** change the text size, kept by that
+  browser.
   **New tab**, under a session's tabs, opens a tab that runs one
   of thel's launchers, and shows it.
 
