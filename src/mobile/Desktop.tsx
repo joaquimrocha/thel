@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, GitBranch, Plus, SplitSquareHorizontal, SplitSquareVertical, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { MobileTerminal } from "./MobileTerminal";
 import { ClosedProfile, ProfilePicker } from "./MobileApp";
@@ -16,6 +17,7 @@ import {
   type LayoutNode,
   type Look,
   type PageGroup,
+  type PageLauncher,
   type PageProfile,
   type PageSession,
   type PageTab,
@@ -46,6 +48,7 @@ export function DesktopApp({ page }: { page: ReturnType<typeof usePageSessions> 
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
   const look = current?.look ?? null;
+  const launchers = current?.launchers ?? [];
   useEffect(() => {
     if (look) document.documentElement.classList.toggle("dark", look.dark);
   }, [look?.dark]);
@@ -130,7 +133,7 @@ export function DesktopApp({ page }: { page: ReturnType<typeof usePageSessions> 
           <ClosedProfile profile={current} onList={setProfiles} />
         ) : session ? (
           <div className="h-full w-full">
-            <Node key={session.id} node={session.layout} session={session} look={look} onList={setProfiles} />
+            <Node key={session.id} node={session.layout} session={session} look={look} launchers={launchers} onList={setProfiles} />
           </div>
         ) : (
           <p className="p-6 text-sm text-muted-foreground">Pick a session.</p>
@@ -239,24 +242,26 @@ function SessionRow({ session, current, onList }: { session: PageSession; curren
   );
 }
 
-function Node({ node, session, look, onList }: { node: LayoutNode; session: PageSession; look: Look | null; onList: OnList }) {
+type Tree = { session: PageSession; look: Look | null; launchers: PageLauncher[]; onList: OnList };
+
+function Node({ node, session, look, launchers, onList }: Tree & { node: LayoutNode }) {
   if (node.t === "leaf") {
     const group = session.groups.find((g) => g.id === node.group);
-    return group ? <Pane group={group} session={session} look={look} onList={onList} /> : null;
+    return group ? <Pane group={group} session={session} look={look} launchers={launchers} onList={onList} /> : null;
   }
   const parts = shares(node);
   return (
     <div className={cn("flex h-full w-full divide-border", node.dir === "row" ? "flex-row divide-x" : "flex-col divide-y")}>
       {node.children.map((child, i) => (
         <div key={i} className="min-h-0 min-w-0" style={{ flex: `${parts[i]} 1 0` }}>
-          <Node node={child} session={session} look={look} onList={onList} />
+          <Node node={child} session={session} look={look} launchers={launchers} onList={onList} />
         </div>
       ))}
     </div>
   );
 }
 
-function Pane({ group, session, look, onList }: { group: PageGroup; session: PageSession; look: Look | null; onList: OnList }) {
+function Pane({ group, session, look, launchers, onList }: Tree & { group: PageGroup }) {
   const [picked, setPicked] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
@@ -291,6 +296,22 @@ function Pane({ group, session, look, onList }: { group: PageGroup; session: Pag
             <Button variant="ghost" size="icon" aria-label="New terminal in this pane" title="New terminal" onClick={() => send({ action: "new-tab", session: session.id, group: group.id })}>
               <Plus className="size-4" />
             </Button>
+            {launchers.length > 0 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button variant="ghost" size="icon" className="-ml-1 w-5" aria-label="New terminal with a launcher" title="New terminal with…">
+                    <ChevronDown className="size-3" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {launchers.map((l) => (
+                    <DropdownMenuItem key={l.id} onSelect={() => send({ action: "new-tab", session: session.id, group: group.id, launcher: l.id })}>
+                      {l.name}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
             <Button variant="ghost" size="icon" aria-label="Split right" title="Split right" onClick={() => send({ action: "split", session: session.id, group: group.id, dir: "row" })}>
               <SplitSquareHorizontal className="size-4" />
             </Button>
