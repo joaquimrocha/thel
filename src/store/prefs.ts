@@ -32,6 +32,7 @@ const NOTIFY_FINISHED_KEY = "thel.notifyCommandFinished";
 const GROUP_BY_REPO_KEY = "thel.groupSessionsByRepo";
 const MARK_IDLE_KEY = "thel.markIdle";
 const SESSION_CLI_KEY = "thel.sessionCli";
+const PHONE_ACCESS_KEY = "thel.phoneAccess";
 const DIM_PANES_KEY = "thel.dimInactivePanes";
 const GROW_PANE_KEY = "thel.growActivePane";
 const OPTION_META_KEY = "thel.optionAsMeta";
@@ -233,6 +234,9 @@ interface PrefsState {
   // lets them start and type into terminals with the user's authority.
   sessionCli: boolean;
   setSessionCli: (value: boolean) => void;
+  /** Serve the phone page to the user's tailnet (see docs/phone.md). */
+  phoneAccess: boolean;
+  setPhoneAccess: (on: boolean) => void;
 }
 
 export const usePrefs = create<PrefsState>((set) => ({
@@ -401,6 +405,11 @@ export const usePrefs = create<PrefsState>((set) => ({
     persistBool(SESSION_CLI_KEY, sessionCli);
     set({ sessionCli });
   },
+  phoneAccess: readBool(PHONE_ACCESS_KEY, false),
+  setPhoneAccess: (phoneAccess) => {
+    persistBool(PHONE_ACCESS_KEY, phoneAccess);
+    set({ phoneAccess });
+  },
 }));
 
 // Apply a change received from another window. Reuses the public setters (under
@@ -427,6 +436,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
     usePrefs.getState().setGroupSessionsByRepo(Boolean(v)),
   [MARK_IDLE_KEY]: (v) => usePrefs.getState().setMarkIdle(Boolean(v)),
   [SESSION_CLI_KEY]: (v) => usePrefs.getState().setSessionCli(Boolean(v)),
+  [PHONE_ACCESS_KEY]: (v) => usePrefs.getState().setPhoneAccess(Boolean(v)),
   [DIM_PANES_KEY]: (v) => usePrefs.getState().setDimInactivePanes(Boolean(v)),
   [GROW_PANE_KEY]: (v) => usePrefs.getState().setGrowActivePane(Boolean(v)),
   [OPTION_META_KEY]: (v) => usePrefs.getState().setOptionAsMeta(Boolean(v)),

@@ -9,6 +9,7 @@ import {
   Users,
   Info,
   Bell,
+  Globe,
   Sparkles,
   Search,
   Check,
@@ -38,6 +39,7 @@ import {
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { TriggersSettings } from "./TriggersSettings";
 import { LayoutsSettings } from "./LayoutsSettings";
+import { PhoneSettings } from "./PhoneSettings";
 import { useUI } from "@/store/ui";
 import { useTheme } from "@/store/theme";
 import { usePrefs, type SessionsOnClose } from "@/store/prefs";
@@ -202,6 +204,7 @@ const TABS = [
   { value: "terminal", label: "Terminal", icon: TerminalSquare },
   { value: "sessions", label: "Sessions", icon: FolderCog },
   { value: "notifications", label: "Notifications", icon: Bell },
+  { value: "phone", label: "Remote", icon: Globe },
   { value: "profiles", label: "Profiles", icon: Users },
   { value: "launchers", label: "Launchers", icon: Rocket },
   { value: "keyboard", label: "Keyboard", icon: Keyboard },
@@ -642,6 +645,11 @@ export function SettingsDialog() {
           </p>
         </Setting>
       </>
+    ),
+    phone: (
+      <Setting find="phone mobile remote tailscale web browser access">
+        <PhoneSettings />
+      </Setting>
     ),
     profiles: (
       <Setting find="profiles windows new profile">

@@ -35,6 +35,7 @@ import {
 } from "@/lib/persistence";
 import { startSessionBridge, withdrawSessions } from "@/lib/sessionBridge";
 import { checkDaemon, killTerminalWindow } from "@/lib/pty";
+import { listenPhoneStarts, startPhone, startWindowReports, withdrawWindow } from "@/lib/phone";
 import { hydrateLaunchers, startLauncherPersistence, flushLaunchers } from "@/store/launchers";
 import { hydrateKeybindings, startKeybindingPersistence, flushKeybindings } from "@/store/keybindings";
 import { flushNotes } from "@/store/notes";
@@ -171,8 +172,8 @@ export default function App() {
       if (order?.quit) return;
       // The window is closing for real now, so take it out of the list of
       // profiles to reopen on the next launch (a Close all order already did),
-      // and its sessions out of what `thel session` can reach.
-      if (order || (await releaseProfileWindow())) await withdrawSessions();
+      // and its sessions out of what `thel session` and the browser page reach.
+      if (order || (await releaseProfileWindow())) await Promise.all([withdrawSessions(), withdrawWindow()]);
     });
     return () => void unlisten.then((f) => f());
   }, []);
@@ -194,15 +195,19 @@ export default function App() {
         useUI.getState().setDaemonSkew(true);
         return;
       }
+      // Errors show on the Phone settings tab.
+      if (usePrefs.getState().phoneAccess) void startPhone().catch(() => {});
       const stopMoves = await startSessionMoves();
       await hydrateSessions();
       const stopPersistence = startPersistence();
       const stopBridge = startSessionBridge();
+      const stopReports = startWindowReports();
       void showInitialScreenOnFirstRun();
       unsubscribe = () => {
         stopPersistence();
         stopMoves();
         stopBridge();
+        stopReports();
       };
       // Cleaned up meanwhile, as StrictMode's second mount in dev does: the
       // mount that follows starts its own.
@@ -231,6 +236,17 @@ export default function App() {
       unsubscribe = startKeybindingPersistence();
     });
     return () => unsubscribe();
+  }, []);
+
+  // The phone page asks to start restored terminals no window started yet.
+  useEffect(() => {
+    let unlisten = () => {};
+    let stopped = false;
+    void listenPhoneStarts().then((u) => (stopped ? u() : (unlisten = u)));
+    return () => {
+      stopped = true;
+      unlisten();
+    };
   }, []);
 
   // Keep the icon library in sync across profile windows.
