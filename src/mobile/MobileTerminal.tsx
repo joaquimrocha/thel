@@ -138,6 +138,7 @@ export function MobileTerminal({
       if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ cols: t.cols, rows: t.rows }));
     };
     const observer = new ResizeObserver(refit);
+    const stopFling = fling(el, () => t.modes.mouseTrackingMode === "none");
     observer.observe(el);
 
     // A hidden page lets go of the terminal, so its size stops holding the
@@ -157,6 +158,7 @@ export function MobileTerminal({
       done = true;
       document.removeEventListener("visibilitychange", onVisible);
       observer.disconnect();
+      stopFling();
       onData.dispose();
       onBinary.dispose();
       ws?.close();
@@ -284,6 +286,56 @@ export function MobileTerminal({
       )}
     </div>
   );
+}
+
+/**
+ * Keeps the terminal scrolling after a swipe, slowing to a stop, as a page
+ * does. xterm.js follows the finger but stops dead when it lifts. Listens
+ * in the capture phase, beside xterm's own touch handling. `scrolls` says
+ * whether touch scrolls at all: it doesn't while the program reads the mouse.
+ * Returns a function that removes the listeners.
+ */
+function fling(el: HTMLElement, scrolls: () => boolean): () => void {
+  let samples: { y: number; t: number }[] = [];
+  let frame = 0;
+  const stop = () => cancelAnimationFrame(frame);
+  const onStart = (e: TouchEvent) => {
+    stop();
+    samples = [{ y: e.touches[0].pageY, t: e.timeStamp }];
+  };
+  const onMove = (e: TouchEvent) => {
+    samples.push({ y: e.touches[0].pageY, t: e.timeStamp });
+    // Only the last 100 ms of the swipe sets its speed.
+    while (samples.length > 2 && e.timeStamp - samples[0].t > 100) samples.shift();
+  };
+  const onEnd = (e: TouchEvent) => {
+    const viewport = el.querySelector<HTMLElement>(".xterm-viewport");
+    // A finger that stopped before lifting doesn't fling.
+    const first = samples[0];
+    const last = samples[samples.length - 1];
+    if (!viewport || !first || e.timeStamp - last.t > 100 || last.t === first.t || !scrolls()) return;
+    let v = (first.y - last.y) / (last.t - first.t); // px per ms, + scrolls down
+    if (Math.abs(v) < 0.3) return;
+    let then = performance.now();
+    const step = (now: number) => {
+      const dt = Math.min(now - then, 50);
+      then = now;
+      viewport.scrollTop += v * dt;
+      v *= Math.pow(0.995, dt); // about half the speed every 140 ms
+      if (Math.abs(v) > 0.02) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+  };
+  const opts = { capture: true, passive: true };
+  el.addEventListener("touchstart", onStart, opts);
+  el.addEventListener("touchmove", onMove, opts);
+  el.addEventListener("touchend", onEnd, opts);
+  return () => {
+    stop();
+    el.removeEventListener("touchstart", onStart, opts);
+    el.removeEventListener("touchmove", onMove, opts);
+    el.removeEventListener("touchend", onEnd, opts);
+  };
 }
 
 function KeyButton({ className = "", ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
