@@ -51,31 +51,92 @@ const DialogContent = React.forwardRef<
 ));
 DialogContent.displayName = "DialogContent";
 
-// A full-height panel docked to the right edge (for longer, list-style content).
+const PANEL_MIN = 280;
+
+function readPanelWidth(key: string | undefined): number | undefined {
+  if (!key) return undefined;
+  try {
+    const n = Number(localStorage.getItem(key));
+    return n >= PANEL_MIN ? n : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A full-height panel docked to the right edge (for longer, list-style
+ * content). With `widthKey`, its left edge drags (or takes the arrow keys) to
+ * resize it, and the width is kept in localStorage under that key.
+ */
 const DialogPanel = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
->(({ className, children, ...props }, ref) => (
-  <DialogPrimitive.Portal>
-    {/* No overlay: this panel is meant to stay open while you work. */}
-    <DialogPrimitive.Content
-      ref={ref}
-      className={cn(
-        "fixed right-0 top-0 z-50 flex h-full w-[360px] max-w-[90vw] flex-col border-l border-border bg-background shadow-xl duration-200",
-        "data-[state=open]:animate-in data-[state=open]:slide-in-from-right",
-        "data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right",
-        className,
-      )}
-      {...props}
-    >
-      {children}
-      <DialogPrimitive.Close className="absolute right-3 top-3 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-1 focus:ring-ring">
-        <X className="size-4" />
-        <span className="sr-only">Close</span>
-      </DialogPrimitive.Close>
-    </DialogPrimitive.Content>
-  </DialogPrimitive.Portal>
-));
+  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & { widthKey?: string }
+>(({ className, children, widthKey, style, ...props }, ref) => {
+  const [width, setWidth] = React.useState(() => readPanelWidth(widthKey));
+  const resize = (w: number) => {
+    const next = Math.round(Math.min(window.innerWidth * 0.9, Math.max(PANEL_MIN, w)));
+    setWidth(next);
+    try {
+      localStorage.setItem(widthKey!, String(next));
+    } catch {
+      // Not kept past this window; the panel still resizes.
+    }
+  };
+  const panelWidth = (handle: HTMLElement) => handle.parentElement!.getBoundingClientRect().width;
+  const startResize = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const startX = e.clientX;
+    const startW = panelWidth(e.currentTarget);
+    const onMove = (ev: MouseEvent) => resize(startW + startX - ev.clientX);
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      document.body.style.userSelect = "";
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+    document.body.style.userSelect = "none";
+  };
+  return (
+    <DialogPrimitive.Portal>
+      {/* No overlay: this panel is meant to stay open while you work. */}
+      <DialogPrimitive.Content
+        ref={ref}
+        className={cn(
+          "fixed right-0 top-0 z-50 flex h-full w-[360px] max-w-[90vw] flex-col border-l border-border bg-background shadow-xl duration-200",
+          "data-[state=open]:animate-in data-[state=open]:slide-in-from-right",
+          "data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right",
+          className,
+        )}
+        style={width ? { ...style, width } : style}
+        {...props}
+      >
+        {children}
+        {widthKey && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize panel"
+            tabIndex={0}
+            onMouseDown={startResize}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
+                e.preventDefault();
+                resize(panelWidth(e.currentTarget) + (e.key === "ArrowLeft" ? 16 : -16));
+              }
+            }}
+            className="absolute -left-1 top-0 z-10 h-full w-2 cursor-col-resize outline-none hover:bg-border focus-visible:bg-ring"
+          />
+        )}
+        <DialogPrimitive.Close className="absolute right-3 top-3 rounded-sm opacity-70 ring-offset-background transition-opacity hover:opacity-100 focus:outline-none focus:ring-1 focus:ring-ring">
+          <X className="size-4" />
+          <span className="sr-only">Close</span>
+        </DialogPrimitive.Close>
+      </DialogPrimitive.Content>
+    </DialogPrimitive.Portal>
+  );
+});
 DialogPanel.displayName = "DialogPanel";
 
 function DialogHeader({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {

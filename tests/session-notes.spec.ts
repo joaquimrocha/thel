@@ -182,3 +182,31 @@ test("selecting text in the rendered notes does not open the editor", async ({
   await page.keyboard.press("Control+Enter");
   await expect(editor).toBeVisible();
 });
+
+test("the notes panel resizes from its left edge and keeps its width", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+  const width = async () => Math.round((await panel.boundingBox())!.width);
+  await openNotes(page, rows(page).first());
+  await expect(panel).toBeVisible();
+  const start = await width();
+
+  const handle = panel.getByRole("separator", { name: "Resize panel" });
+  // Waits for the panel to finish sliding in.
+  await handle.hover();
+  const box = (await handle.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + 200);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 - 120, box.y + 200, { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(width).toBe(start + 120);
+
+  await handle.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(width).toBe(start + 104);
+
+  await page.reload();
+  await openNotes(page, rows(page).first());
+  await expect.poll(width).toBe(start + 104);
+});
