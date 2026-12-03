@@ -62,6 +62,26 @@ test("layout reports keep coming while a terminal keeps renaming itself", async 
   await expect.poll(sessionsReported, { timeout: 4000 }).toBe(2);
 });
 
+test("Use HTTPS gets a certificate and switches the address to HTTPS", async ({ page }) => {
+  await gotoApp(page, { phone: { url: "http://box.tail.ts.net:7339/" } });
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await expect(page.getByText(/^Plain HTTP/)).toBeVisible();
+  await page.getByRole("button", { name: "Use HTTPS…" }).click();
+  await expect(page.getByText("https://box.tail.ts.net:7339/")).toBeVisible();
+  await expect(page.getByText(/^HTTPS until/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Renew" })).toBeVisible();
+});
+
+test("a certificate that can't be had says why and keeps HTTP", async ({ page }) => {
+  await gotoApp(page, { phone: { url: "http://box.tail.ts.net:7339/" }, certError: "No certificate: the password was not given." });
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  await page.getByRole("button", { name: "Use HTTPS…" }).click();
+  await expect(page.getByText("No certificate: the password was not given.")).toBeVisible();
+  await expect(page.getByText("http://box.tail.ts.net:7339/")).toBeVisible();
+});
+
 test("a failed start shows why", async ({ page }) => {
   await gotoApp(page, { phone: { error: "Tailscale is not connected (Stopped)" } });
   await openPhoneTab(page);

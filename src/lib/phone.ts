@@ -15,13 +15,24 @@ export interface PhoneStatus {
   secret: string | null;
   /** Why the last start failed, or why other devices can't reach it. */
   error: string | null;
+  /** When the HTTPS certificate expires (seconds since the epoch), while
+   * other devices get HTTPS. */
+  https_until: number | null;
 }
 
-export const NO_PHONE: PhoneStatus = { url: null, local_url: null, secret: null, error: null };
+export const NO_PHONE: PhoneStatus = { url: null, local_url: null, secret: null, error: null, https_until: null };
 
 export const phoneStatus = () => invoke<PhoneStatus>("web_status");
 export const startPhone = () => invoke<PhoneStatus>("web_start");
 export const stopPhone = () => invoke<void>("web_stop");
+
+/** Gets an HTTPS certificate for this machine's Tailscale name (the system
+ * asks for the user's password), then restarts browser access to use it. */
+export async function getPhoneCert(): Promise<PhoneStatus> {
+  await invoke<void>("web_get_cert");
+  await stopPhone();
+  return startPhone();
+}
 
 /** Starts the terminals the phone page asks for, among this window's
  * restored ones that wait to be shown (Terminal.dormant). Resolves to the
