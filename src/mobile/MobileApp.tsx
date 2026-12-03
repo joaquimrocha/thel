@@ -96,7 +96,16 @@ export function MobileApp() {
   if (where.t === "terminal") {
     const session = page.profiles?.flatMap((p) => p.sessions).find((s) => sessionTabs(s).some((t) => t.id === where.id));
     const tab = session && sessionTabs(session).find((t) => t.id === where.id);
-    return <MobileTerminal id={where.id} name={tab?.name} session={session?.name} onBack={() => history.back()} />;
+    return (
+      <MobileTerminal
+        key={where.id}
+        id={where.id}
+        name={tab?.name}
+        session={session?.name}
+        tabs={session ? sessionTabs(session).filter((t) => t.running) : []}
+        onBack={() => history.back()}
+      />
+    );
   }
   return <PhoneList page={page} where={where} />;
 }
