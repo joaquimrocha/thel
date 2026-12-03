@@ -226,6 +226,12 @@ in a thel terminal can use it. See [docs/session-cli.md](docs/session-cli.md).
 such as an SSH session from your phone, and types into it. The terminal stays
 in thel's window too. See [docs/attach.md](docs/attach.md).
 
+**Settings > Remote** serves a page that shows thel's sessions, with their
+tabs and splits, in a web browser: on your phone or other devices over
+Tailscale, and on this computer with a secret. See
+[docs/phone.md](docs/phone.md). In development, run `pnpm build` once so
+`dist/mobile.html` exists, since `tauri dev` serves the page from `dist/`.
+
 ## Prerequisites
 
 - Node 18+ and pnpm

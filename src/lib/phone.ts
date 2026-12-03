@@ -1,0 +1,109 @@
+import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { terminalDisplayTitle, useSessions } from "@/store/sessions";
+import { useProfiles } from "@/store/profiles";
+import { itemSessions, sidebarItems } from "@/lib/sessionGroups";
+
+/** Browser access as the app sees it (web::WebStatus). */
+export interface PhoneStatus {
+  /** The address for the owner's other devices on the tailnet. */
+  url: string | null;
+  /** The address for a browser on this computer. */
+  local_url: string | null;
+  /** What a browser on this computer must enter; new at each start. */
+  secret: string | null;
+  /** Why the last start failed, or why other devices can't reach it. */
+  error: string | null;
+}
+
+export const NO_PHONE: PhoneStatus = { url: null, local_url: null, secret: null, error: null };
+
+export const phoneStatus = () => invoke<PhoneStatus>("web_status");
+export const startPhone = () => invoke<PhoneStatus>("web_start");
+export const stopPhone = () => invoke<void>("web_stop");
+
+/** Starts the terminals the phone page asks for, among this window's
+ * restored ones that wait to be shown (Terminal.dormant). Resolves to the
+ * function that stops listening. */
+export function listenPhoneStarts(): Promise<() => void> {
+  return listen<string[]>("phone-start-terminals", (e) => {
+    const asked = new Set(e.payload);
+    const { sessions, wake } = useSessions.getState();
+    for (const s of sessions)
+      for (const g of s.groups) for (const t of g.terminals) if (t.dormant && asked.has(t.id)) wake(t.id);
+  });
+}
+
+/** A tab as the browser page shows it. */
+export type TabState = "live" | "dormant" | "exited";
+
+/** What this window shows, for the browser page: its profile, and its
+ * sessions in sidebar order with their repo group, tabs and splits. The
+ * page reads it as WindowReport (src/mobile/sessions.ts). */
+export function windowReport() {
+  const { profiles, currentId } = useProfiles.getState();
+  const profile = profiles.find((p) => p.id === currentId) ?? { id: currentId, name: currentId };
+  const sessions = sidebarItems(useSessions.getState().sessions).flatMap((item) =>
+    itemSessions(item).map((s) => ({
+      id: s.id,
+      name: s.name,
+      group: item.t === "group" ? { key: item.group.key, name: item.group.name } : null,
+      layout: s.layout,
+      groups: s.groups.map((g) => ({
+        id: g.id,
+        active: g.activeTerminalId ?? null,
+        tabs: g.terminals.map((t) => ({
+          id: t.id,
+          name: terminalDisplayTitle(t),
+          state: (t.exited ? "exited" : t.dormant ? "dormant" : "live") as TabState,
+        })),
+      })),
+    })),
+  );
+  return { profile, profiles, sessions };
+}
+
+// Coalesces a burst of store changes (a drag, typing that renames a tab).
+const REPORT_DEBOUNCE_MS = 500;
+
+// Set once this window left the page for good.
+let windowWithdrawn = false;
+
+/** Takes this window out of the browser page, for a window that is closing
+ * and won't come back. */
+export async function withdrawWindow() {
+  windowWithdrawn = true;
+  await invoke("report_window", { report: null }).catch(() => {});
+}
+
+/** Keeps the browser page's copy of this window current, and opens a
+ * profile's window when the page asks. Returns the function that stops. */
+export function startWindowReports(): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let last = "";
+  const report = () => {
+    timer = undefined;
+    if (windowWithdrawn) return;
+    const r = windowReport();
+    const key = JSON.stringify(r);
+    if (key === last) return;
+    last = key;
+    void invoke("report_window", { report: r }).catch(() => {});
+  };
+  report();
+  // A pending report is left to fire, not pushed back: titles and busy
+  // states change the store often enough to hold it back for good.
+  const later = () => {
+    timer ??= setTimeout(report, REPORT_DEBOUNCE_MS);
+  };
+  const unsubscribe = [useSessions.subscribe(later), useProfiles.subscribe(later)];
+  const opening = getCurrentWindow().listen<string>("phone-open-profile", (e) => {
+    void useProfiles.getState().switchProfile(e.payload);
+  });
+  return () => {
+    clearTimeout(timer);
+    for (const u of unsubscribe) u();
+    void opening.then((u) => u());
+  };
+}

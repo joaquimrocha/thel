@@ -34,6 +34,10 @@ vt100 = "0.15"
 # Daemon detach (setsid, SIGHUP ignore) and, later, the SO_PEERCRED check.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+# Phone access (web.rs): the page and its WebSocket, on the tokio runtime
+# Tauri already runs.
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
 
 # Present the window with the XDG activation token from a clicked notification,
 # so Wayland lets it raise (gtk_window().set_startup_id + present). Matches the

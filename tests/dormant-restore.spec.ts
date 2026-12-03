@@ -68,3 +68,31 @@ test("a launcher set to start on restore starts its terminals at once", async ({
   await again.waitForTimeout(500);
   expect(await spawned(again)).not.toContain(waiting);
 });
+
+test("the phone page starts a terminal that waits to be shown, without showing it", async ({ page, context }) => {
+  await gotoApp(page);
+  const first = await createSession(page);
+  const second = await createSession(page);
+  await page.waitForTimeout(500);
+  await page.goto("about:blank");
+
+  const again = await context.newPage();
+  await gotoApp(again, { freshDaemon: true });
+  await again.waitForTimeout(1000);
+  expect(await spawned(again)).toEqual([second]);
+
+  const emit = (ids: string[]) =>
+    again.evaluate(
+      (p) =>
+        (
+          window as never as { __TAURI_INTERNALS__: { __emitEvent(e: string, p: unknown): number } }
+        ).__TAURI_INTERNALS__.__emitEvent("phone-start-terminals", p),
+      ids,
+    );
+  await emit(["not-a-terminal-here"]);
+  await emit([first]);
+  await expect.poll(() => spawned(again)).toEqual([second, first]);
+  await expect(again.getByRole("img", { name: "Not started" })).toHaveCount(0);
+  await expect(again.locator(`[data-terminal-pane="${first}"]`)).toHaveCount(0);
+  await expect(again.locator(`[data-terminal-pane="${second}"]`)).toBeVisible();
+});

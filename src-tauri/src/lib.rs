@@ -10,6 +10,8 @@ mod notify_cmd;
 mod opener;
 mod pty;
 mod session;
+#[cfg(unix)]
+mod web;
 
 use pty::{CreateOpts, TermMsg, TermStatus};
 use tauri::ipc::Channel;
@@ -170,6 +172,16 @@ fn report_sessions(window: tauri::Window, sessions: Vec<session::DirSession>) ->
     }
 }
 
+/// Tells the browser page what the calling window shows: its profile, and its
+/// sessions with their groups, tabs and splits. None forgets the window.
+#[tauri::command]
+fn report_window(window: tauri::Window, report: Option<serde_json::Value>) {
+    #[cfg(unix)]
+    web::report_window(window.label().to_string(), report);
+    #[cfg(not(unix))]
+    let _ = (window, report);
+}
+
 /// Permanently destroy a terminal (the user closed the tab, or its window).
 #[tauri::command]
 async fn kill_terminal_window(id: String) {
@@ -193,6 +205,47 @@ fn update_app_menu(app: tauri::AppHandle, profiles: Vec<menu::ProfileItem>, curr
     }
     #[cfg(not(target_os = "macos"))]
     let _ = (app, profiles, current);
+}
+
+/// Turns on browser access: serves the page on loopback and this machine's
+/// Tailscale addresses, and returns its status (web::WebStatus).
+#[tauri::command]
+async fn web_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(unix)]
+    {
+        let assets = app.asset_resolver();
+        let notify = Box::new(move |window: Option<String>, event: &'static str, payload: serde_json::Value| {
+            let _ = match window {
+                Some(label) => tauri::Emitter::emit_to(&app, label.as_str(), event, payload),
+                None => tauri::Emitter::emit(&app, event, payload),
+            };
+        });
+        let status = web::start(Box::new(move |path: &str| assets.get(path.to_string()).map(|a| (a.bytes, a.mime_type))), notify).await?;
+        serde_json::to_value(status).map_err(|e| e.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = app;
+        Err("phone access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+#[tauri::command]
+fn web_stop() {
+    #[cfg(unix)]
+    web::stop();
+}
+
+#[cfg(unix)]
+#[tauri::command]
+fn web_status() -> web::WebStatus {
+    web::status()
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+fn web_status() -> serde_json::Value {
+    serde_json::json!({ "url": null, "local_url": null, "secret": null, "error": null })
 }
 
 /// Probe the running session daemon at startup: "ok", "skew" (an incompatible
@@ -859,6 +912,10 @@ pub fn run() {
             terminal_cwd,
             update_app_menu,
             check_daemon,
+            web_start,
+            report_window,
+            web_stop,
+            web_status,
             restart_daemon,
             default_shell,
             home_dir,
@@ -881,6 +938,14 @@ pub fn run() {
             git::remove_worktree,
             git::create_folder,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            #[cfg(unix)]
+            if let tauri::RunEvent::Exit = event {
+                web::stop();
+            }
+            #[cfg(not(unix))]
+            let _ = event;
+        });
 }

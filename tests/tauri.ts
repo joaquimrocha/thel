@@ -42,6 +42,8 @@ export interface MockConfig {
   completeDir?: string[];
   // check_daemon response (default "none": nothing running to talk to).
   daemonHealth?: "ok" | "skew" | "none";
+  // web_start result: the phone page's address, or the error it fails with.
+  phone?: { url: string } | { error: string };
   // worktree_info response (whether the session dir is a linked worktree).
   // Unset: derived from `git` (root = main checkout, "<root>.x" = linked).
   worktreeInfo?: { is_linked: boolean; path: string; main: string } | null;
@@ -397,6 +399,31 @@ function install(config: MockConfig) {
       }
       case "check_daemon":
         return m.daemonHealth ?? "none";
+      case "web_start": {
+        const NO_PHONE = { url: null, local_url: null, secret: null, error: null };
+        const store = w.__MOCK__ as Record<string, unknown>;
+        store.phoneStarts = ((store.phoneStarts as number) || 0) + 1;
+        const phone = m.phone ?? { url: "http://box.tail.ts.net:7339/" };
+        if ("error" in phone) {
+          store.phoneStatus = { ...NO_PHONE, error: phone.error };
+          throw phone.error;
+        }
+        store.phoneStatus = {
+          ...NO_PHONE,
+          url: phone.url,
+          local_url: "http://127.0.0.1:7339/",
+          secret: "0123456789abcdef0123456789abcdef",
+        };
+        return store.phoneStatus;
+      }
+      case "web_stop":
+        (w.__MOCK__ as Record<string, unknown>).phoneStatus = { url: null, local_url: null, secret: null, error: null };
+        return null;
+      case "web_status":
+        return (w.__MOCK__ as Record<string, unknown>).phoneStatus ?? { url: null, local_url: null, secret: null, error: null };
+      case "report_window":
+        (w.__MOCK__ as Record<string, unknown>).windowReport = args.report;
+        return null;
       case "restart_daemon":
         (w.__MOCK__ as Record<string, unknown>).restartedDaemon = true;
         return null;
