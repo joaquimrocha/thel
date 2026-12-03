@@ -79,10 +79,12 @@ pub struct WebStatus {
 #[derive(Serialize, Clone)]
 pub struct LinkedDevice {
     pub id: String,
-    /// Its Tailscale name when it linked.
+    /// Its Tailscale name when it linked, or its browser's on this computer.
     pub name: String,
     /// When it linked, in seconds since the epoch.
     pub linked: u64,
+    /// Whether it uses the page now (connected).
+    pub connected: bool,
 }
 
 /// A device that scanned the link QR: the owner checks that it shows the
@@ -148,6 +150,37 @@ struct Device {
 }
 
 const DEVICES_FILE: &str = "web-devices.json";
+
+// A device is connected while it has a terminal open on the page, or made a
+// request this recently. The page lists the sessions every few seconds.
+const CONNECTED_WITHIN: Duration = Duration::from_secs(10);
+/// Each device's last API request.
+static SEEN: Mutex<Option<std::collections::HashMap<String, Instant>>> = Mutex::new(None);
+/// Each device's terminals open on the page.
+static OPEN: Mutex<Option<std::collections::HashMap<String, usize>>> = Mutex::new(None);
+
+fn connected(id: &str) -> bool {
+    let open = OPEN.lock().as_ref().and_then(|o| o.get(id).copied()).unwrap_or(0) > 0;
+    open || SEEN.lock().as_ref().and_then(|s| s.get(id)).is_some_and(|t| t.elapsed() < CONNECTED_WITHIN)
+}
+
+/// Counts one of a device's terminals as open while it lives.
+struct Open(String);
+
+impl Open {
+    fn new(id: &str) -> Open {
+        *OPEN.lock().get_or_insert_with(Default::default).entry(id.to_string()).or_default() += 1;
+        Open(id.to_string())
+    }
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        if let Some(n) = OPEN.lock().as_mut().and_then(|o| o.get_mut(&self.0)) {
+            *n -= 1;
+        }
+    }
+}
 // The node of browsers on this computer. Tailscale's StableIDs never take it.
 const HERE_NODE: &str = "here";
 static DEVICES: Mutex<Vec<Device>> = Mutex::new(Vec::new());
@@ -209,7 +242,11 @@ pub fn status() -> WebStatus {
         error: LAST_ERROR.lock().clone(),
         https_until: running.as_ref().and_then(|r| r.https_until),
         devices: if on {
-            DEVICES.lock().iter().map(|d| LinkedDevice { id: d.id.clone(), name: d.name.clone(), linked: d.linked }).collect()
+            DEVICES
+                .lock()
+                .iter()
+                .map(|d| LinkedDevice { id: d.id.clone(), name: d.name.clone(), linked: d.linked, connected: connected(&d.id) })
+                .collect()
         } else {
             Vec::new()
         },
@@ -934,6 +971,7 @@ async fn needs_key(
     let Some(id) = credential(req.headers(), req.uri()).and_then(|g| linked_device(g, node)) else {
         return (StatusCode::UNAUTHORIZED, if peer.local { "here" } else { "link" }).into_response();
     };
+    SEEN.lock().get_or_insert_with(Default::default).insert(id.clone(), Instant::now());
     req.extensions_mut().insert(Caller(id));
     next.run(req).await
 }
@@ -1262,6 +1300,7 @@ async fn bridge(mut socket: WebSocket, id: String, size: Size, mut stop: watch::
     if let Some(why) = cut_off(&stop, &caller) {
         return end(socket, End::Error(why.into())).await;
     }
+    let _open = Open::new(&caller.0);
     let attached = match blocking(move || daemon::attach(&id, size.cols, size.rows)).await {
         Ok(a) => a,
         Err(e) => return end(socket, End::Error(e)).await,
@@ -1609,7 +1648,16 @@ mod tests {
         rt().block_on(async {
             let (name, firefox) = link("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0").await;
             assert_eq!(name, "Firefox on this computer");
+            let is_connected = || status().devices.iter().any(|d| d.name == "Firefox on this computer" && d.connected);
+            assert!(!is_connected(), "linked but not using the page yet");
             assert_ne!(call(&app, "GET", "/api/not-a-route", &Peer::HERE, Some(&firefox), "").await.0, StatusCode::UNAUTHORIZED);
+            assert!(is_connected(), "an API call counts");
+            let id = status().devices.into_iter().find(|d| d.name == "Firefox on this computer").unwrap().id;
+            SEEN.lock().as_mut().unwrap().remove(&id);
+            let open = Open::new(&id);
+            assert!(is_connected(), "an open terminal counts");
+            drop(open);
+            assert!(!is_connected());
             assert_eq!(call(&app, "GET", "/api/not-a-route", &device("nHERE"), Some(&firefox), "").await.0, StatusCode::UNAUTHORIZED);
             let (_, _edge) = link("Mozilla/5.0 Chrome/140.0 Safari/537.36 Edg/140.0").await;
             assert_eq!(names(), ["Edge on this computer", "Firefox on this computer"]);

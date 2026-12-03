@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { terminalDisplayTitle, useSessions } from "@/store/sessions";
@@ -38,6 +39,9 @@ export interface LinkedDevice {
   name: string;
   /** When it linked, in seconds since the epoch. */
   linked: number;
+  /** Whether it uses the page now: it has a terminal open, or asked for
+   * anything in the last few seconds. */
+  connected: boolean;
 }
 
 export const NO_PHONE: PhoneStatus = {
@@ -48,6 +52,12 @@ export const NO_PHONE: PhoneStatus = {
   devices: [],
   link_request: null,
 };
+
+/** This window's latest PhoneStatus (polled by usePhoneStatusPoll). */
+export const usePhoneStatus = create<{ status: PhoneStatus; set: (s: PhoneStatus) => void }>((set) => ({
+  status: NO_PHONE,
+  set: (status) => set({ status }),
+}));
 
 export const phoneStatus = () => invoke<PhoneStatus>("web_status");
 export const startPhone = () => invoke<PhoneStatus>("web_start");
