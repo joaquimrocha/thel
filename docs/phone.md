@@ -18,7 +18,8 @@ or a tab's name matches.
 - **On a wide screen with a mouse** (768 px and up), the page looks like
   thel's window, in its theme, terminal font and colours: the sessions in a
   sidebar, and the picked one with its panes and tabs, every pane live.
-  **+** adds a tab to a pane, the split buttons split it, a tab's **X**
+  **+** adds a tab to a pane, the arrow next to it adds one that runs a
+  launcher you pick, the split buttons split it, a tab's **X**
   closes it (asking first while a command runs), and a double click renames
   a tab or a session. thel's window makes each change, so it shows there
   too. The session and tab you pick stay in the page, and the window keeps
@@ -157,8 +158,7 @@ program's terminal queries.
 ## What does not work from the page
 
 - **Moving or resizing panes and tabs**, a new session, and the menus of
-  thel's window. On a wide screen, a new tab or split runs the session's
-  default launcher. Launchers that start a program outside thel, with
+  thel's window. A split runs the session's default launcher. Launchers that start a program outside thel, with
   "Run in a login shell" off, can't be started from the page.
 - **Questions thel asks in its window.** A sandboxed program's request to use
   `thel session`, and a request to close a terminal or a session, wait for an
