@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, ChevronDown, ChevronRight } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, Plus } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import {
   DropdownMenu,
@@ -13,6 +13,7 @@ import {
   initialLinkCode,
   deviceKey,
   linkDevice,
+  newTab,
   openProfile,
   startTerminal,
   takeLinkCode,
@@ -24,9 +25,11 @@ import { DesktopApp } from "./Desktop";
 import { InstallHint } from "./Install";
 import {
   isActive,
+  LOOSE,
   profileItems,
   searchSessions,
   sessionTabs,
+  type PageGroup,
   type PageProfile,
   type PageSession,
   type PageTab,
@@ -348,7 +351,7 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
         <ClosedProfile profile={current} onList={setProfiles} />
       ) : where.t === "session" ? (
         session ? (
-          <SessionTabs session={session} onList={setProfiles} />
+          <SessionTabs session={session} profile={current} onList={setProfiles} />
         ) : (
           <p className="px-4 py-3 text-sm text-muted-foreground">This session is gone.</p>
         )
@@ -443,22 +446,40 @@ function Dot({ running, busy }: { running: boolean; busy: boolean }) {
   );
 }
 
-/** A session's tabs, pane by pane when it is split. */
-function SessionTabs({ session, onList }: { session: PageSession; onList: (l: PageProfile[]) => void }) {
+/** A session's tabs, pane by pane when it is split, each pane with a New
+ * tab row that runs one of the window's launchers. */
+function SessionTabs({
+  session,
+  profile,
+  onList,
+}: {
+  session: PageSession;
+  profile: PageProfile | null;
+  onList: (l: PageProfile[]) => void;
+}) {
   const [starting, setStarting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const start = async (id: string) => {
-    setStarting(id);
+  const [picking, setPicking] = useState<PageGroup | null>(null);
+  const run = async (key: string, job: () => Promise<string>) => {
+    setStarting(key);
     setError(null);
     try {
-      await startTerminal(id, onList);
-      go("t", id);
+      go("t", await job());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setStarting(null);
     }
   };
+  const start = (id: string) => run(id, () => startTerminal(id, onList).then(() => id));
+  const add = (g: PageGroup, launcher?: string) => {
+    setPicking(null);
+    void run(`new:${g.id}`, () => newTab(session.id, g.id, launcher, g.tabs.map((t) => t.id), onList));
+  };
+  const launchers = [...(profile?.launchers ?? [])].sort(
+    (a, b) => Number(b.id === profile?.defaultLauncher) - Number(a.id === profile?.defaultLauncher),
+  );
+  const canAdd = session.id !== LOOSE;
   const split = session.groups.length > 1;
   return (
     <>
@@ -474,9 +495,47 @@ function SessionTabs({ session, onList }: { session: PageSession; onList: (l: Pa
                 <TabRow tab={t} starting={starting === t.id} disabled={starting !== null} onStart={() => void start(t.id)} />
               </li>
             ))}
+            {canAdd && (
+              <li>
+                <button
+                  disabled={starting !== null}
+                  onClick={() => (launchers.length > 0 ? setPicking(g) : add(g))}
+                  className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm text-muted-foreground active:bg-muted"
+                >
+                  <Plus className="h-4 w-4 shrink-0" />
+                  <span className="flex-1">{starting === `new:${g.id}` ? "Starting…" : "New tab"}</span>
+                </button>
+              </li>
+            )}
           </ul>
         </section>
       ))}
+      <Dialog open={picking !== null} onOpenChange={(o) => !o && setPicking(null)}>
+        <DialogContent className="max-w-sm gap-3 rounded-lg">
+          <DialogTitle>New tab</DialogTitle>
+          <div className="-mx-2 flex flex-col">
+            {!profile?.defaultLauncher && (
+              <button
+                className="flex items-center gap-3 rounded px-2 py-3 text-left text-base active:bg-muted"
+                onClick={() => picking && add(picking)}
+              >
+                <span className="min-w-0 flex-1 truncate">Terminal</span>
+                <span className="text-xs text-muted-foreground">default</span>
+              </button>
+            )}
+            {launchers.map((l) => (
+              <button
+                key={l.id}
+                className="flex items-center gap-3 rounded px-2 py-3 text-left text-base active:bg-muted"
+                onClick={() => picking && add(picking, l.id)}
+              >
+                <span className="min-w-0 flex-1 truncate">{l.name}</span>
+                {l.id === profile?.defaultLauncher && <span className="text-xs text-muted-foreground">default</span>}
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
