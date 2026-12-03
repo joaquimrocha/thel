@@ -6,7 +6,7 @@ import { Switch } from "@/components/ui/switch";
 import { usePrefs } from "@/store/prefs";
 import { copyTextOrFail } from "@/lib/clipboard";
 import { openUrl } from "@/lib/pty";
-import { NO_PHONE, phoneStatus, startPhone, stopPhone, type PhoneStatus } from "@/lib/phone";
+import { getPhoneCert, NO_PHONE, phoneStatus, startPhone, stopPhone, type PhoneStatus } from "@/lib/phone";
 
 const STATUS_POLL_MS = 2000;
 
@@ -70,6 +70,7 @@ export function PhoneSettings() {
             </Button>
           </div>
           <QrCode text={status.url} />
+          <Https status={status} onStatus={setStatus} />
         </div>
       )}
       {on && status.local_url && status.secret && (
@@ -97,6 +98,51 @@ export function PhoneSettings() {
         </div>
       )}
       {status.error && <p className="pl-9 text-xs text-destructive">{status.error}</p>}
+    </div>
+  );
+}
+
+// A certificate this close to expiring gets a warning.
+const RENEW_WITHIN_S = 14 * 24 * 3600;
+
+/** Whether other devices get HTTPS, and the button that gets or renews its
+ * certificate. */
+function Https({ status, onStatus }: { status: PhoneStatus; onStatus: (s: PhoneStatus) => void }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const until = status.https_until;
+  const soon = until !== null && until - Date.now() / 1000 < RENEW_WITHIN_S;
+  const get = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      onStatus(await getPhoneCert());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-center gap-2">
+        {until !== null ? (
+          <span className={soon ? "text-destructive" : ""}>
+            HTTPS until {new Date(until * 1000).toLocaleDateString()}
+          </span>
+        ) : (
+          <span>Plain HTTP: phones can add the page to the home screen, but not install it.</span>
+        )}
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => void get()}>
+          {busy ? "Waiting for your password…" : until !== null ? "Renew" : "Use HTTPS…"}
+        </Button>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Gets a certificate with <code>tailscale cert</code>, which asks for your password. It needs
+        HTTPS Certificates on in your Tailscale admin console, which publishes this machine's name
+        in public certificate logs. It lasts 90 days.
+      </p>
+      {error && <p className="text-xs text-destructive">{error}</p>}
     </div>
   );
 }
