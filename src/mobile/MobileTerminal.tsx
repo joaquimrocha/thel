@@ -30,11 +30,16 @@ function endMessage(end: End): string {
  * window's `look`. */
 export function MobileTerminal({
   id,
+  name,
+  session,
   onBack,
   pane = false,
   look,
 }: {
   id: string;
+  /** The tab's and its session's names, for the header, when known. */
+  name?: string;
+  session?: string;
   onBack: () => void;
   pane?: boolean;
   look?: Look | null;
@@ -238,7 +243,10 @@ export function MobileTerminal({
         <button aria-label="Back to the list" className="rounded p-2 active:bg-muted" onClick={onBack}>
           <ArrowLeft className="h-5 w-5" />
         </button>
-        <span className="truncate font-mono text-xs text-muted-foreground">{id.slice(0, 8)}</span>
+        <span className="min-w-0 flex-1 truncate text-sm">
+          {name || "Terminal"}
+          {session && <span className="text-muted-foreground"> · {session}</span>}
+        </span>
       </header>
       <div className="relative min-h-0 flex-1">
         <div ref={box} className="absolute inset-0 p-1" />
