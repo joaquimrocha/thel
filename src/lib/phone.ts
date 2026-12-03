@@ -2,8 +2,15 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { terminalDisplayTitle, useSessions } from "@/store/sessions";
+import { usePrefs } from "@/store/prefs";
+import { useTheme } from "@/store/theme";
+import { sessionDotState, terminalDotState, type DotState } from "@/components/StatusDot";
+import { terminalFontFamily, zoomedFontSize } from "@/lib/theme";
+import { addTerminal, splitPane } from "@/lib/launch";
+import { closeTerminal } from "@/lib/actions";
 import { useProfiles } from "@/store/profiles";
 import { itemSessions, sidebarItems } from "@/lib/sessionGroups";
+import type { TabState, WindowReport } from "@/mobile/sessions";
 
 /** Browser access as the app sees it (web::WebStatus). */
 export interface PhoneStatus {
@@ -46,19 +53,21 @@ export function listenPhoneStarts(): Promise<() => void> {
   });
 }
 
-/** A tab as the browser page shows it. */
-export type TabState = "live" | "dormant" | "exited";
+// Idle shows as running unless the user wants idle marked, as StatusDot does.
+const shownDot = (d: DotState): DotState => (d === "idle" && !usePrefs.getState().markIdle ? "running" : d);
 
 /** What this window shows, for the browser page: its profile, and its
- * sessions in sidebar order with their repo group, tabs and splits. The
- * page reads it as WindowReport (src/mobile/sessions.ts). */
-export function windowReport() {
+ * sessions in sidebar order with their repo group, tabs and splits. */
+export function windowReport(): WindowReport {
   const { profiles, currentId } = useProfiles.getState();
   const profile = profiles.find((p) => p.id === currentId) ?? { id: currentId, name: currentId };
   const sessions = sidebarItems(useSessions.getState().sessions).flatMap((item) =>
     itemSessions(item).map((s) => ({
       id: s.id,
       name: s.name,
+      dot: shownDot(sessionDotState(s)),
+      branch: s.branch ?? null,
+      dirty: !!s.dirty,
       group: item.t === "group" ? { key: item.group.key, name: item.group.name } : null,
       layout: s.layout,
       groups: s.groups.map((g) => ({
@@ -68,11 +77,55 @@ export function windowReport() {
           id: t.id,
           name: terminalDisplayTitle(t),
           state: (t.exited ? "exited" : t.dormant ? "dormant" : "live") as TabState,
+          dot: shownDot(terminalDotState(t)),
         })),
       })),
     })),
   );
-  return { profile, profiles, sessions };
+  const prefs = usePrefs.getState();
+  const look = {
+    dark: useTheme.getState().theme === "dark",
+    fontFamily: terminalFontFamily(prefs.fontFamily),
+    fontSize: zoomedFontSize(prefs.terminalZoom),
+    scheme: prefs.terminalScheme,
+  };
+  return { profile, profiles, sessions, look };
+}
+
+/** A change to the window's sessions, asked by the browser page (web.rs
+ * PageAction). Names only ids, a split direction and a name, never what to
+ * run: a new terminal runs the session's default. */
+export type PageAction =
+  | { action: "new-tab"; session: string; group: string }
+  | { action: "split"; session: string; group: string; dir: "row" | "col" }
+  | { action: "close-tab"; session: string; terminal: string }
+  | { action: "rename-tab"; session: string; terminal: string; name: string }
+  | { action: "rename-session"; session: string; name: string };
+
+/** Does what the page asks, if this window has the session. */
+export function doPageAction(a: PageAction) {
+  const store = useSessions.getState();
+  const session = store.sessions.find((s) => s.id === a.session);
+  if (!session) return;
+  const owns = (terminal: string) => session.groups.some((g) => g.terminals.some((t) => t.id === terminal));
+  const hasGroup = (group: string) => session.groups.some((g) => g.id === group);
+  switch (a.action) {
+    case "new-tab":
+      if (hasGroup(a.group)) void addTerminal(undefined, a.group, session.id);
+      break;
+    case "split":
+      if (hasGroup(a.group)) void splitPane(a.group, a.dir === "col" ? "col" : "row", undefined, session.id);
+      break;
+    case "close-tab":
+      if (owns(a.terminal)) void closeTerminal(a.terminal);
+      break;
+    case "rename-tab":
+      if (owns(a.terminal)) store.renameTerminal(a.terminal, a.name);
+      break;
+    case "rename-session":
+      store.renameSession(session.id, a.name);
+      break;
+  }
 }
 
 // Coalesces a burst of store changes (a drag, typing that renames a tab).
@@ -108,13 +161,15 @@ export function startWindowReports(): () => void {
   const later = () => {
     timer ??= setTimeout(report, REPORT_DEBOUNCE_MS);
   };
-  const unsubscribe = [useSessions.subscribe(later), useProfiles.subscribe(later)];
+  const unsubscribe = [useSessions.subscribe(later), useProfiles.subscribe(later), usePrefs.subscribe(later), useTheme.subscribe(later)];
   const opening = getCurrentWindow().listen<string>("phone-open-profile", (e) => {
     void useProfiles.getState().switchProfile(e.payload);
   });
+  const acting = listen<PageAction>("phone-action", (e) => doPageAction(e.payload));
   return () => {
     clearTimeout(timer);
     for (const u of unsubscribe) u();
     void opening.then((u) => u());
+    void acting.then((u) => u());
   };
 }

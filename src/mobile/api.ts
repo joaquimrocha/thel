@@ -85,6 +85,27 @@ export async function openProfile(id: string, onList?: (l: PageProfile[]) => voi
   await until((l) => l.some((p) => p.id === id && p.open), "thel did not open that profile's window.", onList);
 }
 
+/** A change for the window that has the session to make (PageAction in
+ * src/lib/phone.ts). */
+export type PageAction =
+  | { action: "new-tab"; session: string; group: string }
+  | { action: "split"; session: string; group: string; dir: "row" | "col" }
+  | { action: "close-tab"; session: string; terminal: string }
+  | { action: "rename-tab"; session: string; terminal: string; name: string }
+  | { action: "rename-session"; session: string; name: string };
+
+// The window reports a change within REPORT_DEBOUNCE_MS (src/lib/phone.ts)
+// of making it; a fresh listing after this shows it.
+const ACTION_SHOWS_MS = 800;
+
+/** Asks thel's window to make a change, then lists again once it shows. */
+export async function act(a: PageAction, onList?: (l: PageProfile[]) => void): Promise<void> {
+  await post("/api/action", a);
+  if (!onList) return;
+  await new Promise((r) => setTimeout(r, ACTION_SHOWS_MS));
+  onList(await fetchProfiles());
+}
+
 const LIST_POLL_MS = 3000;
 
 /** The profiles and their sessions, polled. `needSecret` is set when the

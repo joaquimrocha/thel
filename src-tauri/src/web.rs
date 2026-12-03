@@ -591,6 +591,7 @@ fn router(state: Arc<Shared>) -> Router {
         .route("/api/overview", get(overview))
         .route("/api/start", axum::routing::post(start_terminals))
         .route("/api/open-profile", axum::routing::post(open_profile))
+        .route("/api/action", axum::routing::post(page_action))
         .route("/api/attach/{id}", get(attach))
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), needs_secret))
         .fallback(get(asset))
@@ -692,6 +693,44 @@ async fn start_terminals(
     }
     (s.notify)(None, "phone-start-terminals", serde_json::json!(req.terminals));
     StatusCode::NO_CONTENT.into_response()
+}
+
+/// A change the page asks of the window that has the session
+/// (src/lib/phone.ts PageAction). Only ids, a split direction and a name: a
+/// new terminal runs the session's default, so the page can't name a program.
+#[derive(Deserialize, Serialize)]
+#[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
+enum PageAction {
+    NewTab { session: String, group: String },
+    Split { session: String, group: String, dir: SplitDir },
+    CloseTab { session: String, terminal: String },
+    RenameTab { session: String, terminal: String, name: String },
+    RenameSession { session: String, name: String },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SplitDir {
+    Row,
+    Col,
+}
+
+async fn page_action(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Json(action): Json<PageAction>,
+) -> Response {
+    if !from_this_page(&headers, s.tailnet.as_ref(), peer.local) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match serde_json::to_value(&action) {
+        Ok(v) => {
+            (s.notify)(None, "phone-action", v);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1018,6 +1057,20 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
             Ok(Some((_, until))) => assert!(now() < until),
             Err(e) => assert!(now() >= 1803982272 && e.contains("expired"), "{e}"),
             Ok(None) => panic!("the certificate was not found"),
+        }
+    }
+
+    #[test]
+    fn a_page_action_names_ids_only() {
+        let ok = r#"{"action":"split","session":"s","group":"g","dir":"col"}"#;
+        let a: PageAction = serde_json::from_str(ok).unwrap();
+        assert_eq!(serde_json::to_string(&a).unwrap(), ok);
+        for bad in [
+            r#"{"action":"new-tab","session":"s","group":"g","command":"rm"}"#,
+            r#"{"action":"split","session":"s","group":"g","dir":"up"}"#,
+            r#"{"action":"run","session":"s"}"#,
+        ] {
+            assert!(serde_json::from_str::<PageAction>(bad).is_err(), "{bad}");
         }
     }
 }

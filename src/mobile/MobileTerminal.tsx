@@ -2,9 +2,15 @@ import { useEffect, useRef, useState } from "react";
 import { ArrowLeft } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
-import { TERMINAL_SCHEMES, DEFAULT_SCHEME } from "@/lib/schemes";
+import { TERMINAL_SCHEMES, DEFAULT_SCHEME, type TerminalSchemeId } from "@/lib/schemes";
 import { arrow, reconnectBudget, withCtrl } from "./keys";
 import { attachUrl } from "./api";
+import type { Look } from "./sessions";
+
+function schemeOf(look?: Look | null) {
+  const id = look?.scheme as TerminalSchemeId | undefined;
+  return (id && Object.prototype.hasOwnProperty.call(TERMINAL_SCHEMES, id) ? TERMINAL_SCHEMES[id] : TERMINAL_SCHEMES[DEFAULT_SCHEME]).theme;
+}
 
 /** How the server ends a socket (see End in web.rs). */
 type End = { exited: number | null } | { error: string } | { lost: string };
@@ -19,8 +25,19 @@ function endMessage(end: End): string {
 }
 
 /** One terminal: full screen with the keys a phone keyboard lacks, or, as
- * a `pane` of a desktop browser's layout, just the terminal. */
-export function MobileTerminal({ id, onBack, pane = false }: { id: string; onBack: () => void; pane?: boolean }) {
+ * a `pane` of a desktop browser's layout, just the terminal, drawn with the
+ * window's `look`. */
+export function MobileTerminal({
+  id,
+  onBack,
+  pane = false,
+  look,
+}: {
+  id: string;
+  onBack: () => void;
+  pane?: boolean;
+  look?: Look | null;
+}) {
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const send = useRef<(data: string) => void>(() => {});
@@ -38,9 +55,9 @@ export function MobileTerminal({ id, onBack, pane = false }: { id: string; onBac
     const el = box.current;
     if (!el) return;
     const t = new Terminal({
-      fontSize: pane ? PANE_FONT_SIZE : FONT_SIZE,
-      fontFamily: 'ui-monospace, Menlo, monospace, "thel Symbols"',
-      theme: TERMINAL_SCHEMES[DEFAULT_SCHEME].theme,
+      fontSize: pane ? (look?.fontSize ?? PANE_FONT_SIZE) : FONT_SIZE,
+      fontFamily: `${pane && look?.fontFamily ? `${look.fontFamily}, ` : ""}ui-monospace, Menlo, monospace, "thel Symbols"`,
+      theme: schemeOf(look),
       scrollback: 2000,
     });
     const fit = new FitAddon();
@@ -146,6 +163,12 @@ export function MobileTerminal({ id, onBack, pane = false }: { id: string; onBac
     };
   }, [id, attempt, pane]);
 
+  const scheme = look?.scheme;
+  useEffect(() => {
+    if (term.current) term.current.options.theme = schemeOf(look);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the scheme id is what matters
+  }, [scheme]);
+
   const key = (data: string | (() => string)) => ({
     // Keep the focus, and so the keyboard, on the terminal.
     onPointerDown: (e: React.PointerEvent) => e.preventDefault(),
@@ -176,7 +199,11 @@ export function MobileTerminal({ id, onBack, pane = false }: { id: string; onBac
   );
   if (pane)
     return (
-      <div className="relative h-full min-h-0 w-full" onClick={() => term.current?.focus()}>
+      <div
+        className="relative h-full min-h-0 w-full"
+        style={{ background: schemeOf(look).background }}
+        onClick={() => term.current?.focus()}
+      >
         <div ref={box} className="absolute inset-0 p-1" />
         {endedBox}
       </div>

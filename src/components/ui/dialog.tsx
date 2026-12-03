@@ -5,6 +5,7 @@ import { cn } from "@/lib/utils";
 
 const Dialog = DialogPrimitive.Root;
 const DialogClose = DialogPrimitive.Close;
+const DialogTrigger = DialogPrimitive.Trigger;
 
 const DialogOverlay = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Overlay>,
@@ -205,4 +206,5 @@ export {
   DialogFooter,
   DialogTitle,
   DialogDescription,
+  DialogTrigger,
 };

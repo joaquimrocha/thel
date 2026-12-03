@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, ChevronRight } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight } from "lucide-react";
+import { Logo } from "@/components/Logo";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import { Dialog, DialogContent, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { MobileTerminal } from "./MobileTerminal";
 import {
   openProfile,
@@ -101,31 +109,96 @@ function SecretForm({ onDone }: { onDone: () => void }) {
   );
 }
 
-/** The profile picker, shown when there is more than one. */
+/** The page's title: thel's mark in the profile's color, and the profile's
+ * name when there are several to pick from. Picking opens a dialog on a
+ * phone and a menu on a wide screen. */
 export function ProfilePicker({
   profiles,
   current,
   onPick,
+  wide = false,
 }: {
   profiles: PageProfile[];
   current: PageProfile | null;
   onPick: (id: string) => void;
+  wide?: boolean;
 }) {
-  if (profiles.length < 2) return null;
-  return (
-    <select
+  const [open, setOpen] = useState(false);
+  const title = (
+    <>
+      <ProfileMark profile={current} />
+      <span className="min-w-0 truncate">{profiles.length < 2 ? "thel" : (current?.name ?? "Pick a profile")}</span>
+    </>
+  );
+  const heading = wide ? "text-sm font-semibold" : "text-lg font-semibold";
+  if (profiles.length < 2) return <h1 className={`flex min-w-0 flex-1 items-center gap-2 ${heading}`}>{title}</h1>;
+  const trigger = (
+    <button
       aria-label="Profile"
-      value={current?.id ?? ""}
-      onChange={(e) => onPick(e.target.value)}
-      className="min-w-0 flex-1 rounded border border-border bg-muted px-2 py-1 text-sm"
+      className={`-ml-1 flex min-w-0 items-center gap-2 rounded px-1 py-0.5 hover:bg-secondary active:bg-muted ${heading}`}
     >
-      {profiles.map((p) => (
-        <option key={p.id} value={p.id}>
-          {p.name}
-          {p.open ? "" : " (closed)"}
-        </option>
-      ))}
-    </select>
+      {title}
+      <ChevronDown className="size-4 shrink-0 text-muted-foreground" />
+    </button>
+  );
+  const row = (p: PageProfile) => (
+    <>
+      <Check className={p.id === current?.id ? "size-3.5 shrink-0" : "size-3.5 shrink-0 opacity-0"} />
+      <ProfileMark profile={p} />
+      <span className="min-w-0 flex-1 truncate">{p.name}</span>
+      {!p.open && <span className="text-xs text-muted-foreground">closed</span>}
+    </>
+  );
+  if (wide) {
+    return (
+      <div className="flex min-w-0 flex-1">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>{trigger}</DropdownMenuTrigger>
+          <DropdownMenuContent align="start" className="min-w-56">
+            {profiles.map((p) => (
+              <DropdownMenuItem key={p.id} onSelect={() => onPick(p.id)} className="justify-start gap-2">
+                {row(p)}
+              </DropdownMenuItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </div>
+    );
+  }
+  return (
+    <div className="flex min-w-0 flex-1">
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogTrigger asChild>{trigger}</DialogTrigger>
+        <DialogContent className="max-w-sm gap-3 rounded-lg">
+          <DialogTitle>Profile</DialogTitle>
+          <div className="-mx-2 flex flex-col">
+            {profiles.map((p) => (
+              <button
+                key={p.id}
+                aria-current={p.id === current?.id}
+                className="flex items-center gap-3 rounded px-2 py-3 text-left text-base active:bg-muted"
+                onClick={() => {
+                  onPick(p.id);
+                  setOpen(false);
+                }}
+              >
+                {row(p)}
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+/** thel's mark in the profile's color, as thel's window shows it. */
+function ProfileMark({ profile }: { profile: PageProfile | null }) {
+  return (
+    <Logo
+      className="size-4 shrink-0 text-zinc-300"
+      style={profile?.color ? { color: profile.color } : undefined}
+    />
   );
 }
 
@@ -163,7 +236,7 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
   const sessions = current?.sessions ?? [];
   const group = where.t === "group" ? sessions.filter((s) => s.group?.key === where.id) : [];
   const session = where.t === "session" ? sessions.find((s) => s.id === where.id) : undefined;
-  const title = session?.name ?? (where.t === "group" ? (group[0]?.group?.name ?? "") : "thel");
+  const title = session?.name ?? group[0]?.group?.name ?? "";
 
   return (
     <div className="min-h-dvh bg-background pb-[env(safe-area-inset-bottom)] text-foreground">
@@ -174,7 +247,11 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
               <ArrowLeft className="h-5 w-5" />
             </button>
           )}
-          <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">{title}</h1>
+          {where.t === "top" ? (
+            <ProfilePicker profiles={profiles ?? []} current={current} onPick={pick} />
+          ) : (
+            <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">{title}</h1>
+          )}
           {where.t !== "session" && (
             <button
               role="switch"
@@ -189,9 +266,6 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
         {where.t === "top" && (
           <>
             <InstallHint />
-            <div className="flex">
-              <ProfilePicker profiles={profiles ?? []} current={current} onPick={pick} />
-            </div>
             <input
               type="search"
               value={query}
