@@ -20,8 +20,8 @@ terminal on this machine, such as an SSH session from a phone.
 TERMINAL is a number from --list, a terminal id or the start of one, or a
 session name. With one terminal running, it can be left out.
 
-Ctrl+] detaches, also inside a paste. While you are attached, the terminal
-takes the smallest size among the windows that show it.
+Ctrl+] detaches, also inside a paste. The terminal takes the size of where
+you typed last: here, or a thel window that shows it.
 ";
 
 /// Ctrl+], as a plain control byte, as the kitty keyboard protocol sends it,
