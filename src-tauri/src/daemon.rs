@@ -823,7 +823,7 @@ struct Subscriber {
     client: Arc<Client>,
     count: usize,
     /// The client's terminal size as (cols, rows), once it told one. The tab
-    /// takes the smallest of its subscribers' sizes (see fit).
+    /// takes the size of the subscriber used last (see fit).
     size: Option<(u16, u16)>,
 }
 
@@ -848,6 +848,9 @@ struct TabShared {
     // The client whose replies to terminal queries reach the program, by its
     // address, and when it last replied (see Daemon::may_answer).
     answerer: Option<(usize, Instant)>,
+    // The client that last showed or typed into the tab, by its address. The
+    // tab takes its size (see fit).
+    latest: Option<usize>,
 }
 
 /// The text on `parser`'s screen without trailing blanks, or its last `lines`
@@ -904,6 +907,12 @@ fn snapshot(sh: &TabShared, rows: u16, cols: u16) -> Vec<u8> {
         out.extend_from_slice(&screen.input_mode_formatted());
     }
     out
+}
+
+/// Whether `data` is a terminal telling the program it gained or lost focus
+/// (ESC [ I, ESC [ O), which a window sends when the user leaves it too.
+fn is_focus_report(data: &[u8]) -> bool {
+    matches!(data, b"\x1b[I" | b"\x1b[O")
 }
 
 /// Whether `data` is only a terminal's replies to a program's queries: status
@@ -1445,8 +1454,12 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
             }
             Ok((INPUT, p)) if !peer.sandboxed => {
                 if let Some((id, data)) = parse_id_payload(&p) {
-                    if is_reply(data) && !daemon.may_answer(&id, &client) {
-                        continue;
+                    if is_reply(data) {
+                        if !daemon.may_answer(&id, &client) {
+                            continue;
+                        }
+                    } else if !is_focus_report(data) {
+                        daemon.typed(&id, &client);
                     }
                     // A GUI's keystrokes to a tab that just ended go nowhere,
                     // and the tab's exit tells it so. Those to a tab that reads
@@ -1668,14 +1681,25 @@ fn subscribed<'a>(sh: &'a mut TabShared, client: &Arc<Client>) -> Option<&'a mut
     sh.subscribers.iter_mut().find(|s| Arc::ptr_eq(&s.client, client))
 }
 
-/// Sizes the tab to the smallest columns and rows among its subscribers, as
-/// tmux does, so each client shows the whole screen. A client that leaves
-/// gives the others their room back.
+/// Sizes the tab to the subscriber used last, as tmux's `window-size latest`
+/// does: a program has one size, and the client the user is at gets it. A
+/// client is used when it shows the tab or types into it; resizing doesn't
+/// count, so a layout change in one window can't take the tab from another.
+/// Once that client leaves, the smallest of the others, so each shows it whole.
 fn fit(master: &(dyn MasterPty + Send), sh: &mut TabShared) {
-    let Some(size) = sh.subscribers.iter().filter_map(|s| s.size).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1))) else {
+    let latest = sh.subscribers.iter().find(|s| sh.latest == Some(Arc::as_ptr(&s.client) as usize)).and_then(|s| s.size);
+    let smallest = || sh.subscribers.iter().filter_map(|s| s.size).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)));
+    let Some(size) = latest.or_else(smallest) else {
         return;
     };
     set_size(master, sh, size);
+}
+
+/// Makes `client` the tab's latest, if it subscribes to it.
+fn used(sh: &mut TabShared, client: &Arc<Client>) {
+    if subscribed(sh, client).is_some() {
+        sh.latest = Some(Arc::as_ptr(client) as usize);
+    }
 }
 
 fn set_size(master: &(dyn MasterPty + Send), sh: &mut TabShared, (cols, rows): (u16, u16)) {
@@ -1691,6 +1715,9 @@ fn set_size(master: &(dyn MasterPty + Send), sh: &mut TabShared, (cols, rows): (
 fn left(master: &(dyn MasterPty + Send), sh: &mut TabShared, client: &Arc<Client>) {
     if sh.answerer.is_some_and(|(who, _)| who == Arc::as_ptr(client) as usize) {
         sh.answerer = None;
+    }
+    if sh.latest == Some(Arc::as_ptr(client) as usize) {
+        sh.latest = None;
     }
     fit(master, sh);
 }
@@ -1781,6 +1808,7 @@ impl Daemon {
             ended: None,
             last_output: Instant::now(),
             answerer: None,
+            latest: None,
         }));
         let child = Arc::new(Mutex::new(child));
 
@@ -1857,7 +1885,21 @@ impl Daemon {
             if let Some(s) = subscribed(&mut sh, client) {
                 s.size = size;
             }
+            if size.is_some() {
+                used(&mut sh, client);
+            }
             fit(&*t.master, &mut sh);
+        }
+    }
+
+    /// Gives tab `id` the size of `client`, which typed into it.
+    fn typed(&self, id: &str, client: &Arc<Client>) {
+        if let Some(t) = self.tabs.lock().get(id) {
+            let mut sh = t.shared.lock();
+            if sh.latest != Some(Arc::as_ptr(client) as usize) {
+                used(&mut sh, client);
+                fit(&*t.master, &mut sh);
+            }
         }
     }
 
@@ -1869,6 +1911,7 @@ impl Daemon {
         let mut sh = t.shared.lock();
         if sh.ended.is_none() {
             subscriber(&mut sh, client).size = Some((cols.max(1), rows.max(1)));
+            used(&mut sh, client);
             fit(&*t.master, &mut sh);
         }
         reattach(&mut sh, id, client, Replay::Screen, (rows.max(1), cols.max(1)));
@@ -3713,6 +3756,7 @@ mod tests {
             ended: None,
             last_output: Instant::now(),
             answerer: None,
+            latest: None,
         }
     }
 
@@ -3906,17 +3950,39 @@ mod tests {
     }
 
     #[test]
-    fn a_tab_takes_its_smallest_clients_size_until_that_client_leaves() {
+    fn a_tab_takes_the_size_of_the_client_used_last() {
         let d = Daemon::new();
         let args = vec!["-c".to_string(), "sleep 30".to_string()];
-        d.open("t", "sh".into(), args, None, None, 120, 40, None, None).unwrap();
+        d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
         let mut pane = connect(&d);
         open_pane(&mut pane, "t", 120, 40);
+        until("the window's first size", || size_of(&d, "t") == (40, 120));
         let mut phone = connect(&d);
         send(&mut phone, &Command::Attach { id: "t".into(), cols: 50, rows: 20 });
         until("the phone's size", || size_of(&d, "t") == (20, 50));
-        // The window grows meanwhile; the phone still fits.
+        // Typing in the window gives it its size back; typing on the phone
+        // takes it again. A query reply is no typing.
+        type_into(&mut pane, "t", b"x");
+        until("the window's size", || size_of(&d, "t") == (40, 120));
+        // The replies xterm.js makes on its own: cursor position, device
+        // attributes 1 and 2, a mode report, a colour, and a DCS.
+        for reply in [
+            &b"\x1b[1;1R"[..],
+            b"\x1b[?1;2c",
+            b"\x1b[>0;276;0c",
+            b"\x1b[?2004;1$y",
+            b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\",
+            b"\x1bP1$r0m\x1b\\",
+        ] {
+            type_into(&mut phone, "t", reply);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(size_of(&d, "t"), (40, 120));
+        type_into(&mut phone, "t", b"y");
+        until("the phone's size again", || size_of(&d, "t") == (20, 50));
+        // Resizing the window, or it losing focus, is no use of it.
         send(&mut pane, &Command::Resize { id: "t".into(), cols: 100, rows: 30 });
+        type_into(&mut pane, "t", b"\x1b[O");
         std::thread::sleep(Duration::from_millis(100));
         assert_eq!(size_of(&d, "t"), (20, 50));
         phone.shutdown(Shutdown::Both).unwrap();
@@ -3928,13 +3994,15 @@ mod tests {
     fn a_window_that_stops_showing_a_tab_stops_sizing_it() {
         let d = Daemon::new();
         let args = vec!["-c".to_string(), "sleep 30".to_string()];
-        d.open("t", "sh".into(), args, None, None, 50, 20, None, None).unwrap();
+        d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
         let mut window = connect(&d);
         open_pane(&mut window, "t", 50, 20);
+        until("the window's first size", || size_of(&d, "t") == (20, 50));
         let mut phone = connect(&d);
         send(&mut phone, &Command::Attach { id: "t".into(), cols: 100, rows: 30 });
-        std::thread::sleep(Duration::from_millis(100));
-        assert_eq!(size_of(&d, "t"), (20, 50));
+        until("the phone's size", || size_of(&d, "t") == (30, 100));
+        type_into(&mut window, "t", b"x");
+        until("the window's size", || size_of(&d, "t") == (20, 50));
         // The pane goes and the window's title watcher comes.
         send(&mut window, &Command::Detach { id: "t".into() });
         let watcher = Command::Open {

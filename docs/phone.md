@@ -74,8 +74,8 @@ only reads Tailscale's state and changes none of its settings.
   open in the browser can't.
 
 In the page, a terminal follows the same rules as
-[`thel attach`](attach.md): while you watch it, it takes the smallest size
-among the window and the page, and one client at a time answers the
+[`thel attach`](attach.md): it takes the size of where you opened it or
+typed last, the page or the window, and one client at a time answers the
 program's terminal queries.
 
 ## What does not work from the page
