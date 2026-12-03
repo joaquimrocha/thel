@@ -33,7 +33,8 @@ or a tab's name matches.
   terminal's text, scrollback included, as plain text: press and hold to
   select it and copy it with the phone's own menu. **Done** goes back to the
   terminal. **Cmds** keeps the commands you run often, in that browser
-  only: **Run** types one and presses Enter, **Paste** only types it.
+  only: **Run** types one and presses Enter, **Paste** only types it. A
+  field such as `{{branch}}` in a command is asked for each time.
   **A−** and **A+** at the top change the text size, kept by that browser.
   **New tab**, under a session's tabs, opens a tab that runs one
   of thel's launchers, and shows it.
@@ -158,8 +159,9 @@ program's terminal queries.
 ## What does not work from the page
 
 - **Moving or resizing panes and tabs**, a new session, and the menus of
-  thel's window. A split runs the session's default launcher. Launchers that start a program outside thel, with
-  "Run in a login shell" off, can't be started from the page.
+  thel's window. A split runs the session's default launcher. Launchers
+  that start a program outside thel, with "Run in a login shell" off,
+  can't be started from the page.
 - **Questions thel asks in its window.** A sandboxed program's request to use
   `thel session`, and a request to close a terminal or a session, wait for an
   answer in a thel window and are refused after two minutes.
