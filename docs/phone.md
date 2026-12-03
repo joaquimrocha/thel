@@ -31,7 +31,8 @@ or a tab's name matches.
   terminal back to the bottom, as typing does. **Select** shows the
   terminal's text, scrollback included, as plain text: press and hold to
   select it and copy it with the phone's own menu. **Done** goes back to the
-  terminal.
+  terminal. **New tab**, under a session's tabs, opens a tab that runs one
+  of thel's launchers, and shows it.
 
 ## On the home screen
 
@@ -153,8 +154,9 @@ program's terminal queries.
 ## What does not work from the page
 
 - **Moving or resizing panes and tabs**, a new session, and the menus of
-  thel's window. A new tab or split runs the session's default launcher,
-  and the page can't pick another.
+  thel's window. On a wide screen, a new tab or split runs the session's
+  default launcher. Launchers that start a program outside thel, with
+  "Run in a login shell" off, can't be started from the page.
 - **Questions thel asks in its window.** A sandboxed program's request to use
   `thel session`, and a request to close a terminal or a session, wait for an
   answer in a thel window and are refused after two minutes.
