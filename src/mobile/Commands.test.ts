@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadCommands } from "./Commands";
+import { commandFields, fillCommand, loadCommands } from "./Commands";
 
 const stored = (v: string | null) => vi.stubGlobal("localStorage", { getItem: () => v });
 
@@ -20,5 +20,17 @@ describe("loadCommands", () => {
     expect(loadCommands()).toEqual([]);
     vi.stubGlobal("localStorage", undefined);
     expect(loadCommands()).toEqual([]);
+  });
+});
+
+describe("command fields", () => {
+  it("lists each {{name}} once, in order, and leaves ${shell} variables alone", () => {
+    expect(commandFields("git checkout {{branch}} && echo ${HOME} {{ n }} {{branch}}")).toEqual(["branch", "n"]);
+    expect(commandFields("ls -la")).toEqual([]);
+  });
+
+  it("fills the given fields and keeps the others", () => {
+    expect(fillCommand("git log -{{n}} {{branch}}", { n: "5" })).toBe("git log -5 {{branch}}");
+    expect(fillCommand("echo {{x}}", { x: "$1 $&" })).toBe("echo $1 $&");
   });
 });
