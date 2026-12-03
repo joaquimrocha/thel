@@ -220,6 +220,12 @@ inside a thel terminal. On Linux, a sandboxed program's requests wait for you
 to allow them in the thel window. On macOS thel is not a sandbox: any program
 in a thel terminal can use it. See [docs/session-cli.md](docs/session-cli.md).
 
+### From another terminal or a phone
+
+`thel attach` shows a running thel terminal in the terminal you run it in,
+such as an SSH session from your phone, and types into it. The terminal stays
+in thel's window too. See [docs/attach.md](docs/attach.md).
+
 ## Prerequisites
 
 - Node 18+ and pnpm

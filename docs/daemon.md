@@ -39,7 +39,7 @@ Communication over the Unix Domain Socket uses length-prefixed frames:
 
 1. **`CONTROL` (0)**: Holds serialized JSON structures.
    - **`Hello` / `HelloReply`**: Handshake verifying protocol compatibility.
-   - **`Command`**: Client actions (`Open`, `Resize`, `Detach`, `Kill`, `Status`).
+   - **`Command`**: Client actions (`Open`, `Resize`, `Detach`, `Kill`, `Status`, and for `thel attach`, `Attach` and `Terminals`).
    - **`Event`**: Daemon notifications sent to clients (`TabExited`, `TabBusy`, `Error`).
 2. **`OUTPUT` (1)**: Streamed output from a terminal to connected clients.
    - Payload layout: `[u16 LE ID Length][Tab ID String][Raw Terminal Bytes]`
@@ -59,3 +59,18 @@ When a client attaches or reattaches to a running tab, the daemon produces a sna
 - **Normal Screen**: The daemon replays the raw scrollback buffer, then repaints the screen and input modes from the VTE parser. A trimmed buffer can start inside a program's redraw, which only rewrites the cells that changed, so the raw bytes alone can leave most of the screen blank. The repaint clears the screen in place, so the scrollback stays. Before writing this buffer to the new client, it processes the bytes to **strip query sequences** (such as Device Status Reports `DSR`, Device Attributes `DA`, and Color Queries `OSC`). This prevents the attaching client's terminal from responding to old queries, which would otherwise litter the active shell prompt with garbage characters.
 - **Alternate Screen (e.g., inside vim/less)**: The scrollback replay above comes first, followed by an explicit `ESC[?1049h` and the same repaint from the VTE parser (replaying the raw alt-screen history instead would corrupt the screen). The mode switch has to be sent because the formatted grid carries no mode change: without it the client paints the alternate screen into its normal buffer and keeps it there once the program exits and restores that buffer.
 - **Title only**: A client that never draws the tab (the GUI's listener for a tab that is not on screen) opens it with `replay: "title"` and gets just the tab's current title instead of the scrollback and screen.
+
+### Several clients on one tab
+
+A tab can have several clients at once: the GUI and `thel attach` (see
+[attach.md](attach.md)).
+- **Size**: each client's size counts, from its `Open` with `replay: "screen"`,
+  its `Attach`, and its `Resize`. The tab takes the smallest width and height
+  among them, and grows back when a client leaves. An `Open` with
+  `replay: "title"` comes once no pane shows the tab, so it drops that
+  client's size.
+- **Query replies**: the client that answered the program's last terminal
+  query keeps answering. Another client's replies go through only after that
+  one has been silent for 2 seconds, or once it leaves the tab, so the program
+  never reads a second reply as typed keys. A reply counts only when it comes
+  in an `INPUT` frame of its own.
