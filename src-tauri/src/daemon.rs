@@ -92,9 +92,9 @@ const APPROVAL_SUMMARY_MAX: usize = 4096;
 /// line count. 50,000 lines of colorful output fit in it.
 const MAX_SCROLLBACK_BYTES: usize = 16 * 1024 * 1024;
 /// Bytes a tab may keep per line of scrollback it is asked for, between a
-/// floor and MAX_SCROLLBACK_BYTES. Output with few newlines, like a progress
-/// bar redrawn in place, fills the bytes and not the lines, so the line count
-/// alone would let every such tab hold the full cap.
+/// floor and MAX_SCROLLBACK_BYTES. The bytes are not trimmed by newline: a
+/// program that redraws in place, like an agent's spinner, sends dozens of
+/// newlines a second that never become scrollback lines.
 const SCROLLBACK_BYTES_PER_LINE: usize = 512;
 const MIN_SCROLLBACK_BYTES: usize = 512 * 1024;
 /// Lines of scrollback a tab keeps for a client that does not say, as the
@@ -104,8 +104,8 @@ const DEFAULT_SCROLLBACK_LINES: usize = 2000;
 /// limit. It keeps a client's count from overflowing once the rows are added.
 const MAX_SCROLLBACK_LINES: usize = 50_000;
 
-/// Lines a tab's scrollback keeps: the client's count, or the default, plus
-/// the rows on screen.
+/// Lines a tab's scrollback is sized for: the client's count, or the
+/// default, plus the rows on screen.
 fn kept_lines(scrollback: Option<usize>, rows: u16) -> usize {
     scrollback
         .unwrap_or(DEFAULT_SCROLLBACK_LINES)
@@ -831,20 +831,35 @@ fn screen_text(parser: &mut vt100::Parser, lines: Option<usize>) -> String {
     out[start..end].iter().map(|l| format!("{}\n", l.trim_end())).collect()
 }
 
-/// What to send a (re)attaching client: the raw scrollback, which is the normal
-/// screen, plus the authoritative VTE snapshot when the tab is on the alternate
-/// screen (where raw replay would be the thing that breaks).
-fn snapshot(sh: &TabShared) -> Vec<u8> {
+/// What to send a (re)attaching client of `rows` x `cols`: the raw
+/// scrollback, which is the normal screen, plus the authoritative VTE snapshot
+/// when the tab is on the alternate screen (where raw replay would be the thing
+/// that breaks).
+///
+/// A cut scrollback can start inside a program's redraw, which only rewrites
+/// the cells that changed, so its raw bytes can leave most of the screen blank.
+/// The VTE screen then follows too. It drops attributes vt100 does not keep,
+/// like dim and links, so an uncut scrollback is left as it is, and a client
+/// of another size gets none: the program redraws on the resize that follows.
+/// The repaint clears the screen in place, which keeps the scrollback.
+fn snapshot(sh: &TabShared, rows: u16, cols: u16) -> Vec<u8> {
     let (older, newer) = sh.scrollback.bytes.as_slices();
     let mut out = strip_queries(&[older, newer].concat());
-    if sh.parser.screen().alternate_screen() {
+    let screen = sh.parser.screen();
+    let cut = sh.scrollback.cut;
+    if screen.alternate_screen() {
         // The scrollback still has to go first, and the switch has to be
         // explicit: contents_formatted() is only grid contents, no mode change.
         // Without the 1049h the client paints the alt screen into its normal
         // buffer and keeps it there when the program exits and restores that
         // buffer, leaving a dead pager's text under the shell prompt.
         out.extend_from_slice(b"\x1b[?1049h");
-        out.extend_from_slice(&sh.parser.screen().contents_formatted());
+        out.extend_from_slice(&screen.contents_formatted());
+    } else if cut && screen.size() == (rows, cols) {
+        out.extend_from_slice(&screen.contents_formatted());
+    }
+    if cut || screen.alternate_screen() {
+        out.extend_from_slice(&screen.input_mode_formatted());
     }
     out
 }
@@ -1432,7 +1447,7 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
                         if scrollback.is_some() {
                             sh.scrollback.set_lines(kept_lines(scrollback, rows));
                         }
-                        reattach(&mut sh, &id, client, replay)
+                        reattach(&mut sh, &id, client, replay, (rows, cols))
                     }
                     None => {
                         let ev = Event::TabExited { id, code: exited.flatten() };
@@ -1494,14 +1509,14 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
 /// its idle state are queued before the subscriber is added, all under the
 /// caller's lock on `sh`, so they precede any live output (tab_reader clones
 /// the subscriber list under the same lock).
-fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>, replay: Replay) {
+fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>, replay: Replay, size: (u16, u16)) {
     if let Some(code) = sh.ended {
         let ev = Event::TabExited { id: id.to_string(), code };
         client.enqueue(Arc::new(control_json(&ev)));
         return;
     }
     let snap = match replay {
-        Replay::Screen => snapshot(sh),
+        Replay::Screen => snapshot(sh, size.0, size.1),
         Replay::Title => sh.parser.screen().title_formatted(),
     };
     if snap.is_empty() {
@@ -1583,7 +1598,7 @@ impl Daemon {
                 sh.scrollback.set_lines(kept_lines(scrollback, rows));
             }
             if let Some((client, replay)) = client {
-                reattach(&mut sh, id, client, replay);
+                reattach(&mut sh, id, client, replay, (rows, cols));
             }
             drop(sh);
             return Ok(shared);
@@ -1626,7 +1641,7 @@ impl Daemon {
             let shared = existing_tab.shared.clone();
             drop(tabs);
             if let Some((client, replay)) = client {
-                reattach(&mut shared.lock(), id, client, replay);
+                reattach(&mut shared.lock(), id, client, replay, (rows, cols));
             }
             return Ok(shared);
         }
@@ -1653,7 +1668,7 @@ impl Daemon {
         });
 
         if let Some((client, replay)) = client {
-            reattach(&mut shared.lock(), id, client, replay);
+            reattach(&mut shared.lock(), id, client, replay, (rows, cols));
         }
         tabs.insert(
             id.to_string(),
@@ -2510,22 +2525,24 @@ fn tab_reader(
     finish_tab(&daemon, &id, code);
 }
 
-/// A tab's raw normal-screen output for a reattach: its newest `lines` lines,
-/// counted by newline, in no more bytes than `cap()`.
+/// A tab's raw normal-screen output for a reattach: its newest bytes, no
+/// more than `cap()` for `lines` lines of scrollback.
 struct Scrollback {
     bytes: VecDeque<u8>,
-    newlines: usize,
     lines: usize,
+    // Output was dropped from the front, so the bytes may start inside a
+    // program's redraw or after it set its input modes.
+    cut: bool,
 }
 
 impl Scrollback {
     fn new(lines: usize) -> Self {
-        Self { bytes: VecDeque::new(), newlines: 0, lines }
+        Self { bytes: VecDeque::new(), lines, cut: false }
     }
 
-    /// Appends `data`, then drops the oldest bytes past the cap and the oldest
-    /// lines past the count. Room is made first and growth stops at the cap,
-    /// so a full tab holds the cap, not up to twice it.
+    /// Appends `data`, then drops the oldest bytes past the cap. Room is made
+    /// first and growth stops at the cap, so a full tab holds the cap, not up
+    /// to twice it.
     fn push(&mut self, data: &[u8]) {
         let max = self.cap();
         let data = &data[data.len().saturating_sub(max)..];
@@ -2535,15 +2552,12 @@ impl Scrollback {
             let cap = (self.bytes.capacity() * 2).clamp(need, max);
             self.bytes.reserve_exact(cap - self.bytes.len());
         }
-        self.newlines += data.iter().filter(|&&b| b == b'\n').count();
         self.bytes.extend(data);
-        self.trim_lines();
     }
 
     fn set_lines(&mut self, lines: usize) {
         self.lines = lines;
         self.drop_front(self.bytes.len().saturating_sub(self.cap()));
-        self.trim_lines();
     }
 
     /// The most bytes this tab keeps, for its line count.
@@ -2553,20 +2567,8 @@ impl Scrollback {
             .clamp(MIN_SCROLLBACK_BYTES, MAX_SCROLLBACK_BYTES)
     }
 
-    /// Keeps `lines` whole lines and the one still being written.
-    fn trim_lines(&mut self) {
-        let Some(mut extra) = self.newlines.checked_sub(self.lines).filter(|&n| n > 0) else {
-            return;
-        };
-        let cut = self.bytes.iter().position(|&b| {
-            extra -= usize::from(b == b'\n');
-            extra == 0
-        });
-        self.drop_front(cut.map_or(0, |i| i + 1));
-    }
-
     fn drop_front(&mut self, n: usize) {
-        self.newlines -= self.bytes.range(..n).filter(|&&b| b == b'\n').count();
+        self.cut |= n > 0;
         self.bytes.drain(..n);
     }
 }
@@ -3409,7 +3411,7 @@ mod tests {
         let sh = tab_with(normal, b"\x1b[?1049h\x1b[HPAGERTEXT");
         assert!(sh.parser.screen().alternate_screen());
 
-        let snap = snapshot(&sh);
+        let snap = snapshot(&sh, 24, 80);
         let scrollback = find(&snap, normal).expect("scrollback replayed");
         let enter = find(&snap, b"\x1b[?1049h").expect("alt screen entered");
         let alt = find(&snap, b"PAGERTEXT").expect("alt screen contents");
@@ -3431,14 +3433,11 @@ mod tests {
         assert_eq!(sb.bytes.len(), MAX_SCROLLBACK_BYTES);
         assert!(sb.bytes.capacity() <= MAX_SCROLLBACK_BYTES, "capacity {}", sb.bytes.capacity());
         assert!(sb.bytes.iter().eq(written[written.len() - MAX_SCROLLBACK_BYTES..].iter()));
-        let kept = &written[written.len() - MAX_SCROLLBACK_BYTES..];
-        assert_eq!(sb.newlines, kept.iter().filter(|&&b| b == b'\n').count());
 
         let big = vec![7u8; MAX_SCROLLBACK_BYTES + 10];
         sb.push(&big);
         assert_eq!(sb.bytes.len(), MAX_SCROLLBACK_BYTES);
         assert!(sb.bytes.iter().all(|&b| b == 7));
-        assert_eq!(sb.newlines, 0);
     }
 
     #[test]
@@ -3457,18 +3456,15 @@ mod tests {
     }
 
     #[test]
-    fn scrollback_keeps_the_newest_lines() {
-        let mut sb = Scrollback::new(3);
-        sb.push(b"\x1b[31mone\x1b[0m\r\ntwo\r\nthree\r\nfour\r\nfi");
-        assert!(sb.bytes.iter().eq(b"two\r\nthree\r\nfour\r\nfi".iter()));
-        sb.push(b"ve\r\n");
-        assert!(sb.bytes.iter().eq(b"three\r\nfour\r\nfive\r\n".iter()));
-        sb.set_lines(1);
-        assert!(sb.bytes.iter().eq(b"five\r\n".iter()));
-        assert_eq!(sb.newlines, 1);
-        sb.set_lines(10);
-        sb.push(b"six");
-        assert!(sb.bytes.iter().eq(b"five\r\nsix".iter()));
+    fn redrawn_lines_do_not_push_history_out() {
+        let history: Vec<u8> = (0..500).flat_map(|i| format!("history {i}\r\n").into_bytes()).collect();
+        // A spinner redrawn in place: newlines, but no new scrollback lines.
+        let spinner = b"\x1b[2A\r* Thinking\r\n\r\n".repeat(5000);
+        let mut sb = Scrollback::new(DEFAULT_SCROLLBACK_LINES);
+        sb.push(&history);
+        sb.push(&spinner);
+        assert!(history.len() + spinner.len() < sb.cap());
+        assert_eq!(sb.bytes.len(), history.len() + spinner.len());
     }
 
     #[test]
@@ -3477,8 +3473,43 @@ mod tests {
         let sh = tab_with(normal, b"\x1b[?1049h\x1b[HPAGERTEXT\x1b[?1049l");
         assert!(!sh.parser.screen().alternate_screen());
 
-        let snap = snapshot(&sh);
-        assert_eq!(snap, normal.to_vec());
+        assert_eq!(snapshot(&sh, 24, 80), normal.to_vec());
+    }
+
+    /// A tab whose scrollback was cut inside a program's redraws: a banner,
+    /// then frames that each rewrite only a counter, as a diffing renderer
+    /// does, all from a program that turned on bracketed paste first.
+    fn cut_mid_redraw() -> TabShared {
+        let mut sh = blank_tab();
+        let feed = |sh: &mut TabShared, b: &[u8]| {
+            sh.parser.process(b);
+            sh.scrollback.push(b);
+        };
+        feed(&mut sh, b"\x1b[?2004hClaude Code\r\nproject: thel\r\n\r\n");
+        for i in 0..20u32 {
+            feed(&mut sh, format!("\x1b[3;1H* Thinking {i}s").as_bytes());
+        }
+        let cut = sh.scrollback.bytes.len() - 40;
+        sh.scrollback.drop_front(cut);
+        sh
+    }
+
+    #[test]
+    fn a_replay_cut_inside_a_redraw_still_shows_the_whole_screen() {
+        let sh = cut_mid_redraw();
+        let mut client = vt100::Parser::new(24, 80, 100);
+        client.process(&snapshot(&sh, 24, 80));
+        assert_eq!(client.screen().contents(), sh.parser.screen().contents());
+        assert!(client.screen().contents().contains("project: thel"));
+        assert!(client.screen().bracketed_paste(), "bracketed paste lost with the cut");
+    }
+
+    #[test]
+    fn a_client_of_another_size_gets_no_repaint() {
+        let sh = cut_mid_redraw();
+        let snap = snapshot(&sh, 30, 100);
+        assert!(find(&snap, b"project: thel").is_none());
+        assert!(find(&snap, b"\x1b[?2004h").is_some());
     }
 
     #[test]
@@ -3622,7 +3653,7 @@ mod tests {
         let port = crate::pty::ListenPort { port: 5173, pid: 42, name: "node".into() };
         let mut sh = TabShared { busy: true, ports: vec![port.clone()], ..blank_tab() };
 
-        reattach(&mut sh, "t1", &client, Replay::Screen);
+        reattach(&mut sh, "t1", &client, Replay::Screen, (24, 80));
 
         let (ty, p) = read_frame(&mut b).unwrap();
         assert_eq!((ty, parse_id_payload(&p).map(|(id, _)| id)), (OUTPUT, Some("t1".into())));
@@ -3652,7 +3683,7 @@ mod tests {
         let mut sh = blank_tab();
         sh.scrollback.bytes.extend(std::iter::repeat(b'x').take(MAX_SCROLLBACK_BYTES));
 
-        reattach(&mut sh, "t1", &client, Replay::Screen);
+        reattach(&mut sh, "t1", &client, Replay::Screen, (24, 80));
 
         let mut got = 0;
         while got < MAX_SCROLLBACK_BYTES {
@@ -4297,7 +4328,7 @@ mod tests {
         b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let client = Client::spawn(&a).unwrap();
         let mut sh = TabShared { ended: Some(Some(3)), ..blank_tab() };
-        reattach(&mut sh, "t1", &client, Replay::Screen);
+        reattach(&mut sh, "t1", &client, Replay::Screen, (24, 80));
         let (ty, p) = read_frame(&mut b).unwrap();
         assert_eq!(ty, CONTROL);
         assert!(matches!(
@@ -4573,7 +4604,7 @@ mod tests {
         let client = Client::spawn(&a).unwrap();
         let mut sh = tab_with(b"$ make\r\nlots of output\r\n\x1b]2;make\x07", b"");
 
-        reattach(&mut sh, "t1", &client, Replay::Title);
+        reattach(&mut sh, "t1", &client, Replay::Title, (24, 80));
 
         let (ty, p) = read_frame(&mut b).unwrap();
         let (_, data) = parse_id_payload(&p).unwrap();
