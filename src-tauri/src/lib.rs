@@ -214,19 +214,43 @@ async fn web_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     #[cfg(unix)]
     {
         let assets = app.asset_resolver();
+        let certs = cert_dir(&app)?;
         let notify = Box::new(move |window: Option<String>, event: &'static str, payload: serde_json::Value| {
             let _ = match window {
                 Some(label) => tauri::Emitter::emit_to(&app, label.as_str(), event, payload),
                 None => tauri::Emitter::emit(&app, event, payload),
             };
         });
-        let status = web::start(Box::new(move |path: &str| assets.get(path.to_string()).map(|a| (a.bytes, a.mime_type))), notify).await?;
+        let status = web::start(Box::new(move |path: &str| assets.get(path.to_string()).map(|a| (a.bytes, a.mime_type))), notify, certs).await?;
         serde_json::to_value(status).map_err(|e| e.to_string())
     }
     #[cfg(not(unix))]
     {
         let _ = app;
         Err("phone access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Where browser access keeps its HTTPS certificate. A dev run shares it with
+/// the installed app: both serve the same machine name.
+#[cfg(unix)]
+fn cert_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().app_config_dir().map_err(|e| e.to_string())?.join("web-certs"))
+}
+
+/// Gets an HTTPS certificate for this machine's Tailscale name, asking for
+/// the user's password (web::get_cert). Browser access uses it once it
+/// restarts.
+#[tauri::command]
+async fn web_get_cert(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        web::get_cert(cert_dir(&app)?).await
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = app;
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
     }
 }
 
@@ -245,7 +269,7 @@ fn web_status() -> web::WebStatus {
 #[cfg(not(unix))]
 #[tauri::command]
 fn web_status() -> serde_json::Value {
-    serde_json::json!({ "url": null, "local_url": null, "secret": null, "error": null })
+    serde_json::json!({ "url": null, "local_url": null, "secret": null, "error": null, "https_until": null })
 }
 
 /// Probe the running session daemon at startup: "ok", "skew" (an incompatible
@@ -913,6 +937,7 @@ pub fn run() {
             update_app_menu,
             check_daemon,
             web_start,
+            web_get_cert,
             report_window,
             web_stop,
             web_status,

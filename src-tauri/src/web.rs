@@ -9,10 +9,16 @@
 //! connection closed. A connection from this computer, by loopback or by
 //! this machine's own Tailscale address, could be any local program,
 //! including a sandboxed one, so its API calls need the secret thel makes at
-//! each start and shows only in its window. thel only reads Tailscale's
-//! state.
+//! each start and shows only in its window. thel changes none of
+//! Tailscale's settings.
+//!
+//! With a certificate for this machine's Tailscale name, which the user gets
+//! from Settings (get_cert), the Tailscale addresses serve HTTPS, so phone
+//! browsers can install the page as an app. Loopback stays HTTP: browsers
+//! count 127.0.0.1 as secure already.
 
 use std::net::{IpAddr, SocketAddr};
+use std::path::{Path as FsPath, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -52,6 +58,9 @@ pub struct WebStatus {
     pub secret: Option<String>,
     /// Why the last start failed, or why other devices can't reach it.
     pub error: Option<String>,
+    /// When the HTTPS certificate expires, in seconds since the epoch, while
+    /// other devices get HTTPS.
+    pub https_until: Option<u64>,
 }
 
 const PAGE: &str = "mobile.html";
@@ -83,6 +92,7 @@ struct Tailnet {
 
 struct Running {
     url: Option<String>,
+    https_until: Option<u64>,
     local_url: String,
     secret: String,
     stop_server: oneshot::Sender<()>,
@@ -113,18 +123,19 @@ pub fn status() -> WebStatus {
         local_url: running.as_ref().map(|r| r.local_url.clone()),
         secret: running.as_ref().map(|r| r.secret.clone()),
         error: LAST_ERROR.lock().clone(),
+        https_until: running.as_ref().and_then(|r| r.https_until),
     }
 }
 
 /// Starts the server and returns its status. Already running, returns that.
 /// Without a connected Tailscale, it serves this computer only, and the
 /// status says why. Must run inside the tokio runtime.
-pub async fn start(assets: Assets, notify: Notify) -> Result<WebStatus, String> {
+pub async fn start(assets: Assets, notify: Notify, cert_dir: PathBuf) -> Result<WebStatus, String> {
     static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one_at_a_time = STARTING.lock().await;
     if RUNNING.lock().is_none() {
         *LAST_ERROR.lock() = None;
-        if let Err(e) = launch(assets, notify).await {
+        if let Err(e) = launch(assets, notify, &cert_dir).await {
             *LAST_ERROR.lock() = Some(e.clone());
             return Err(e);
         }
@@ -132,7 +143,7 @@ pub async fn start(assets: Assets, notify: Notify) -> Result<WebStatus, String> 
     Ok(status())
 }
 
-async fn launch(assets: Assets, notify: Notify) -> Result<(), String> {
+async fn launch(assets: Assets, notify: Notify, cert_dir: &FsPath) -> Result<(), String> {
     let port = std::env::var("THEL_PHONE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
     let tailnet = match blocking(|| parse_status(&tailscale(&["status", "--json"])?)).await {
         Ok(t) => Some(t),
@@ -153,7 +164,16 @@ async fn launch(assets: Assets, notify: Notify) -> Result<(), String> {
     for ip in tailnet.iter().flat_map(|t| t.own_ips.clone()) {
         listeners.push((bind(ip).await?, false));
     }
-    let url = tailnet.as_ref().map(|t| format!("http://{}:{port}/", t.host));
+    let tls = match &tailnet {
+        Some(t) => load_tls(cert_dir, &t.host).unwrap_or_else(|e| {
+            *LAST_ERROR.lock() = Some(e);
+            None
+        }),
+        None => None,
+    };
+    let https_until = tls.as_ref().map(|(_, until)| *until);
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let url = tailnet.as_ref().map(|t| format!("{scheme}://{}:{port}/", t.host));
     let secret = new_secret()?;
     let state = Arc::new(Shared {
         tailnet,
@@ -168,19 +188,24 @@ async fn launch(assets: Assets, notify: Notify) -> Result<(), String> {
         let app = router(state.clone()).into_make_service_with_connect_info::<Peer>();
         let mut stop = stop_each.subscribe();
         let gated = Gate { listener, local, state: state.clone() };
-        tokio::spawn(async move {
-            let _ = axum::serve(gated, app)
-                .with_graceful_shutdown(async move {
-                    let _ = stop.recv().await;
-                })
-                .await;
-        });
+        let stopped = async move {
+            let _ = stop.recv().await;
+        };
+        match &tls {
+            Some((acceptor, _)) if !local => {
+                let gated = tls_gate(gated, acceptor.clone());
+                tokio::spawn(async move { axum::serve(gated, app).with_graceful_shutdown(stopped).await });
+            }
+            _ => {
+                tokio::spawn(async move { axum::serve(gated, app).with_graceful_shutdown(stopped).await });
+            }
+        }
     }
     tokio::spawn(async move {
         let _ = stopped.await;
         let _ = stop_each.send(());
     });
-    *RUNNING.lock() = Some(Running { url, local_url: format!("http://127.0.0.1:{port}/"), secret, stop_server });
+    *RUNNING.lock() = Some(Running { url, https_until, local_url: format!("http://127.0.0.1:{port}/"), secret, stop_server });
     Ok(())
 }
 
@@ -200,6 +225,147 @@ pub fn stop() {
         let _ = r.stop_server.send(());
     }
     *LAST_ERROR.lock() = None;
+}
+
+/// The file with the certificate chain and key for `host`, as `tailscale
+/// cert` prints them.
+fn cert_file(dir: &FsPath, host: &str) -> PathBuf {
+    dir.join(format!("{host}.pem"))
+}
+
+/// The TLS setup for `host` from its certificate in `dir`, and when the
+/// certificate expires. None without one; an error for one that expired or
+/// that doesn't load.
+fn load_tls(dir: &FsPath, host: &str) -> Result<Option<(tokio_rustls::TlsAcceptor, u64)>, String> {
+    let pem = match std::fs::read(cert_file(dir, host)) {
+        Ok(p) => p,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("can't read the HTTPS certificate: {e}")),
+    };
+    let (config, until) = tls_config(&pem)?;
+    if until <= now() {
+        return Err("The HTTPS certificate expired; renew it to use HTTPS again.".into());
+    }
+    Ok(Some((tokio_rustls::TlsAcceptor::from(Arc::new(config)), until)))
+}
+
+/// A server config from `tailscale cert`'s output, and when its certificate
+/// expires.
+fn tls_config(pem: &[u8]) -> Result<(tokio_rustls::rustls::ServerConfig, u64), String> {
+    use tokio_rustls::rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+    use tokio_rustls::rustls::{crypto::ring, ServerConfig};
+    let certs = CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>().map_err(|e| format!("bad certificate: {e}"))?;
+    let key = PrivateKeyDer::from_pem_slice(pem).map_err(|e| format!("bad certificate key: {e}"))?;
+    let until = certs.first().and_then(|c| not_after(c)).ok_or("bad certificate: no expiry date")?;
+    let mut config = ServerConfig::builder_with_provider(Arc::new(ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| format!("bad certificate: {e}"))?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok((config, until))
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// Gets a certificate for this machine's Tailscale name with `tailscale
+/// cert`, run as root through pkexec, so the system asks for the user's
+/// password, and keeps it in `dir`, readable by the user only. Browser
+/// access must restart to use it.
+pub async fn get_cert(dir: PathBuf) -> Result<(), String> {
+    blocking(move || {
+        let host = parse_status(&tailscale(&["status", "--json"])?)?.host;
+        let out = Command::new("pkexec")
+            .args(["tailscale", "cert", "--cert-file", "-", "--key-file", "-", &host])
+            .output()
+            .map_err(|e| format!("can't run pkexec: {e}"))?;
+        let err = String::from_utf8_lossy(&out.stderr);
+        // pkexec exits 126 when the password prompt is dismissed or refused.
+        match out.status.code() {
+            Some(0) => {}
+            Some(126) => return Err("No certificate: the password was not given.".into()),
+            _ if err.contains("not enabled") => {
+                return Err("Turn on HTTPS Certificates in the Tailscale admin console (DNS page), then try again.".into())
+            }
+            _ => return Err(format!("tailscale cert failed: {}", err.trim())),
+        }
+        tls_config(&out.stdout)?;
+        write_private(&dir, &cert_file(&dir, &host), &out.stdout)
+    })
+    .await
+}
+
+/// Writes `data` to `path` in `dir`, both readable by the user only.
+fn write_private(dir: &FsPath, path: &FsPath, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let tmp = path.with_extension("tmp");
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
+    f.write_all(data).and_then(|_| f.sync_all()).map_err(|e| format!("can't write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("can't write {}: {e}", path.display()))
+}
+
+/// One DER element at the start of `d`: its tag, its contents, and the rest.
+fn der(d: &[u8]) -> Option<(u8, &[u8], &[u8])> {
+    let (&tag, d) = d.split_first()?;
+    let (&first, d) = d.split_first()?;
+    let (len, d) = if first < 0x80 {
+        (first as usize, d)
+    } else {
+        let n = (first & 0x7f) as usize;
+        if n == 0 || n > 4 || d.len() < n {
+            return None;
+        }
+        (d[..n].iter().fold(0, |a, &b| a << 8 | b as usize), &d[n..])
+    };
+    (d.len() >= len).then(|| (tag, &d[..len], &d[len..]))
+}
+
+/// When an X.509 certificate (DER) expires, in seconds since the epoch: the
+/// end of its validity, after the optional version, serial number,
+/// signature algorithm and issuer of its TBSCertificate (RFC 5280 4.1).
+fn not_after(cert: &[u8]) -> Option<u64> {
+    let (_, cert, _) = der(cert)?;
+    let (_, mut tbs, _) = der(cert)?;
+    if tbs.first() == Some(&0xa0) {
+        tbs = der(tbs)?.2;
+    }
+    for _ in 0..3 {
+        tbs = der(tbs)?.2;
+    }
+    let (_, validity, _) = der(tbs)?;
+    let (tag, time, _) = der(der(validity)?.2)?;
+    let time = std::str::from_utf8(time).ok()?;
+    // UTCTime is YYMMDDHHMMSSZ, GeneralizedTime YYYYMMDDHHMMSSZ.
+    let (year, rest) = match tag {
+        0x17 => {
+            let yy: u64 = time.get(..2)?.parse().ok()?;
+            (if yy < 50 { 2000 + yy } else { 1900 + yy }, time.get(2..)?)
+        }
+        0x18 => (time.get(..4)?.parse().ok()?, time.get(4..)?),
+        _ => return None,
+    };
+    let n = |i: usize| rest.get(i..i + 2)?.parse::<u64>().ok();
+    Some(days_since_epoch(year, n(0)?, n(2)?) * 86400 + n(4)? * 3600 + n(6)? * 60 + n(8)?)
+}
+
+/// Days from 1970-01-01 to a date on or after it, by Howard Hinnant's
+/// days_from_civil.
+fn days_since_epoch(year: u64, month: u64, day: u64) -> u64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let (era, yoe) = (y / 400, y % 400);
+    let doy = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
@@ -334,6 +500,12 @@ impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, Gate
     }
 }
 
+impl axum::extract::connect_info::Connected<axum::serve::IncomingStream<'_, TlsGate>> for Peer {
+    fn connect_info(stream: axum::serve::IncomingStream<'_, TlsGate>) -> Self {
+        stream.remote_addr().clone()
+    }
+}
+
 /// One listener. On loopback every connection is local. On a Tailscale
 /// address, one from this machine's own address is local too, and any other
 /// must be one of the owner's devices or is closed.
@@ -366,6 +538,51 @@ impl axum::serve::Listener for Gate {
 
     fn local_addr(&self) -> std::io::Result<Self::Addr> {
         Ok(Peer { local: self.local })
+    }
+}
+
+/// A Gate that serves TLS. Each connection the Gate lets in does its
+/// handshake on its own task, so a client that stalls holds up no one.
+struct TlsGate {
+    incoming: mpsc::Receiver<(tokio_rustls::server::TlsStream<TcpStream>, Peer)>,
+}
+
+// How long a client gets to finish the TLS handshake.
+const HANDSHAKE_WITHIN: Duration = Duration::from_secs(10);
+
+fn tls_gate(mut gate: Gate, acceptor: tokio_rustls::TlsAcceptor) -> TlsGate {
+    let (tx, incoming) = mpsc::channel(16);
+    tokio::spawn(async move {
+        loop {
+            // The server dropping its TlsGate ends this loop, which frees the port.
+            let (io, peer) = tokio::select! {
+                c = axum::serve::Listener::accept(&mut gate) => c,
+                _ = tx.closed() => return,
+            };
+            let (tx, acceptor) = (tx.clone(), acceptor.clone());
+            tokio::spawn(async move {
+                if let Ok(Ok(tls)) = tokio::time::timeout(HANDSHAKE_WITHIN, acceptor.accept(io)).await {
+                    let _ = tx.send((tls, peer)).await;
+                }
+            });
+        }
+    });
+    TlsGate { incoming }
+}
+
+impl axum::serve::Listener for TlsGate {
+    type Io = tokio_rustls::server::TlsStream<TcpStream>;
+    type Addr = Peer;
+
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        match self.incoming.recv().await {
+            Some(c) => c,
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        Ok(Peer { local: false })
     }
 }
 
@@ -435,7 +652,8 @@ fn from_this_page(headers: &HeaderMap, tailnet: Option<&Tailnet>, local: bool) -
     let (Some(origin), Some(authority)) = (get(header::ORIGIN), get(header::HOST)) else {
         return false;
     };
-    host_is_ours(headers, tailnet, local) && origin == format!("http://{authority}")
+    host_is_ours(headers, tailnet, local)
+        && (origin == format!("http://{authority}") || origin == format!("https://{authority}"))
 }
 
 
@@ -735,5 +953,71 @@ mod tests {
         assert!(local("http://box.tail1234.ts.net:7339", "box.tail1234.ts.net:7339", Some(&t)));
         assert!(!local("http://evil.example:7339", "evil.example:7339", None));
         assert!(!local("http://evil.example", "127.0.0.1:7339", None));
+    }
+
+    // Shaped like `tailscale cert` output: a throwaway certificate for
+    // box.ts.net valid until 2027-03-02 10:11:12 UTC, the test CA that signed
+    // it, and its EC key.
+    const TEST_PEM: &str = "-----BEGIN CERTIFICATE-----
+MIIBrDCCAVKgAwIBAgIUMEEUzXlsKArPPaSne6sXrxBQHvUwCgYIKoZIzj0EAwIw
+FzEVMBMGA1UEAwwMdGhlbC10ZXN0LWNhMB4XDTI2MTIwMjE2MTg0MVoXDTI3MDMw
+MjEwMTExMlowFTETMBEGA1UEAwwKYm94LnRzLm5ldDBZMBMGByqGSM49AgEGCCqG
+SM49AwEHA0IABFmQpvU5r9MOHYj306otXN+vIP2HtnaqK6iVOrYpYBhix0wHfQgo
+1nKReRhpPwlk4QabF9zG/pStzu/9F2ztoSGjfjB8MBUGA1UdEQQOMAyCCmJveC50
+cy5uZXQwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMB8GA1Ud
+IwQYMBaAFJ3xJDBP0X7KfaYbHt4YxWZaiPeHMB0GA1UdDgQWBBSTA/W8ssQdc0dO
+cC3Gjn5JHri1jzAKBggqhkjOPQQDAgNIADBFAiAx0Auqy8mGD3Zew/jpWj2Tr1uX
+f8p9JMlMSdYflKDi8AIhAJ9tSTXIoxJr2OTaXlulKsJs3oJQvfHAYnEjO0FQRB47
+-----END CERTIFICATE-----
+-----BEGIN CERTIFICATE-----
+MIIBlDCCATmgAwIBAgIUAVL0S/MPWImUxA+hePL3STo+CIUwCgYIKoZIzj0EAwIw
+FzEVMBMGA1UEAwwMdGhlbC10ZXN0LWNhMB4XDTI2MTIwMjE2MTg0MVoXDTM2MTEy
+OTE2MTg0MVowFzEVMBMGA1UEAwwMdGhlbC10ZXN0LWNhMFkwEwYHKoZIzj0CAQYI
+KoZIzj0DAQcDQgAEI08ELXqMSyhLpiMbndcNT70t6KM2CDhXCx91ZYJPldsnukDW
+fmftehVfDE3wHAzlBNp7lCxCbD4K12sI98EytqNjMGEwHQYDVR0OBBYEFJ3xJDBP
+0X7KfaYbHt4YxWZaiPeHMB8GA1UdIwQYMBaAFJ3xJDBP0X7KfaYbHt4YxWZaiPeH
+MA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49BAMCA0kA
+MEYCIQD6j3oVjFHgsqejeIyPLC9MEkEQXV6FselOlUzzhA6IJgIhAM79a3zbImUN
+gkO99y/lGfXfhWGLDyEL1lOv9RtFDXWx
+-----END CERTIFICATE-----
+-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIMe0HfhWcmhhPIkNPoGlsGhP7399xrxSsc0/NPZPv3FFoAoGCCqGSM49
+AwEHoUQDQgAEWZCm9Tmv0w4diPfTqi1c368g/Ye2dqorqJU6tilgGGLHTAd9CCjW
+cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
+-----END EC PRIVATE KEY-----
+";
+
+    #[test]
+    fn reads_when_a_certificate_expires() {
+        assert_eq!(days_since_epoch(1970, 1, 1), 0);
+        assert_eq!(days_since_epoch(2000, 3, 1), 11017);
+        let (_, until) = tls_config(TEST_PEM.as_bytes()).unwrap();
+        assert_eq!(until, 1803982272);
+    }
+
+    #[test]
+    fn refuses_a_certificate_without_its_key_or_an_expired_one() {
+        let cert_only = &TEST_PEM[..TEST_PEM.find("-----BEGIN EC PRIVATE KEY").unwrap()];
+        assert!(tls_config(cert_only.as_bytes()).is_err());
+        assert!(tls_config(b"junk").is_err());
+        let mut template = std::env::temp_dir().join("thel-web-cert.XXXXXX").into_os_string().into_encoded_bytes();
+        template.push(0);
+        // SAFETY: template is a writable, NUL-terminated path ending in XXXXXX,
+        // which mkdtemp replaces in place.
+        assert!(!unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null());
+        template.pop();
+        let dir = PathBuf::from(String::from_utf8(template).unwrap()).join("certs");
+        assert!(load_tls(&dir, "box.ts.net").unwrap().is_none());
+        write_private(&dir, &cert_file(&dir, "box.ts.net"), TEST_PEM.as_bytes()).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(cert_file(&dir, "box.ts.net")).unwrap().permissions().mode() & 0o777, 0o600);
+        let loaded = load_tls(&dir, "box.ts.net");
+        std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+        // Until 2027-03-02 it loads; after, it is refused.
+        match loaded {
+            Ok(Some((_, until))) => assert!(now() < until),
+            Err(e) => assert!(now() >= 1803982272 && e.contains("expired"), "{e}"),
+            Ok(None) => panic!("the certificate was not found"),
+        }
     }
 }

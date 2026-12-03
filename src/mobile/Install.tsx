@@ -60,6 +60,8 @@ export function InstallHint({ wide = false }: { wide?: boolean }) {
           </button>
         ) : ios() ? (
           "To keep thel on your home screen, tap Share, then Add to Home Screen."
+        ) : isSecureContext ? (
+          "To install thel as an app, open the browser menu and pick Install app or Add to Home screen."
         ) : (
           "To keep thel on your home screen, open the browser menu and pick Add to Home screen."
         )}
