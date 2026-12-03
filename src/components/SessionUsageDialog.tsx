@@ -211,6 +211,7 @@ export function SessionUsageDialog() {
       {/* Non-modal and overlay-free so "Show" can reveal a terminal with the
           panel still up, and clicking into that terminal doesn't dismiss it. */}
       <DialogPanel
+        widthKey="thel.usagePanelWidth"
         onInteractOutside={(e) => e.preventDefault()}
         onOpenAutoFocus={(e) => e.preventDefault()}
       >
