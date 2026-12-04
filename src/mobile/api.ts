@@ -129,7 +129,7 @@ export async function act(a: PageAction, onList?: (l: PageProfile[]) => void): P
 const LIST_POLL_MS = 3000;
 
 /** Asks thel's window for a new tab in pane `group` of `session`, running
- * `launcher` (the session's default when undefined), and resolves with the
+ * `launcher` (thel's default when undefined), and resolves with the
  * tab's id once it runs. `before` lists the pane's tabs before. */
 export async function newTab(
   session: string,

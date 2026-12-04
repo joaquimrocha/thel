@@ -8,7 +8,7 @@ import { useTheme } from "@/store/theme";
 import { sessionDotState, terminalDotState, type DotState } from "@/components/StatusDot";
 import { terminalFontFamily, zoomedFontSize } from "@/lib/theme";
 import { addTerminal, isAppLauncher, splitPane } from "@/lib/launch";
-import { useLaunchers } from "@/store/launchers";
+import { getDefaultLauncher, SHELL_LAUNCHER, useLaunchers, type Launcher } from "@/store/launchers";
 import { useProfiles } from "@/store/profiles";
 import { itemSessions, sidebarItems } from "@/lib/sessionGroups";
 import type { TabState, WindowReport } from "@/mobile/sessions";
@@ -136,7 +136,7 @@ export function windowReport(): WindowReport {
 
 /** A change to the window's sessions, asked by the browser page (web.rs
  * PageAction). Names only ids, a split direction and a name, never what to
- * run: a new terminal runs one of this window's launchers, the session's
+ * run: a new terminal runs one of this window's terminal launchers, thel's
  * default unless the page names another. */
 export type PageAction =
   | { action: "new-tab"; session: string; group: string; launcher?: string }
@@ -152,10 +152,16 @@ export function doPageAction(a: PageAction) {
   if (!session) return;
   const owns = (terminal: string) => session.groups.some((g) => g.terminals.some((t) => t.id === terminal));
   const hasGroup = (group: string) => session.groups.some((g) => g.id === group);
-  // A launcher the page names must be one this window reports. Undefined
-  // runs the default; null is an unknown one, and starts nothing.
-  const launcher = (id?: string) =>
-    id === undefined ? undefined : (useLaunchers.getState().launchers.find((l) => l.id === id && !isAppLauncher(l)) ?? null);
+  // A launcher the page names must be one this window reports. None named
+  // runs the default, or a plain shell when the default starts a program
+  // outside thel. null is an unknown one, and starts nothing.
+  const launcher = (id?: string): Launcher | null => {
+    if (id === undefined) {
+      const l = getDefaultLauncher();
+      return isAppLauncher(l) ? SHELL_LAUNCHER : l;
+    }
+    return useLaunchers.getState().launchers.find((l) => l.id === id && !isAppLauncher(l)) ?? null;
+  };
   switch (a.action) {
     case "new-tab": {
       const l = launcher(a.launcher);
