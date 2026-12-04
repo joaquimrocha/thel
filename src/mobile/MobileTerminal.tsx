@@ -80,6 +80,7 @@ export function MobileTerminal({
   const [switching, setSwitching] = useState(false);
   const [fn, setFn] = useState(false);
   const [down, setDown] = useState(false);
+  const [copied, setCopied] = useState<boolean | null>(null);
   const [fontSize, setFontSize] = useState(storedFontSize);
   const refitRef = useRef<() => void>(() => {});
 
@@ -356,7 +357,19 @@ export function MobileTerminal({
       </div>
       {selecting ? (
         <div className="flex items-center gap-2 border-t border-border p-1 text-sm">
-          <span className="flex-1 px-2 text-muted-foreground">Press and hold to select, then Copy.</span>
+          <span className="flex-1 px-2 text-muted-foreground">
+            {copied === null ? "Press and hold to select, then Copy." : copied ? "Copied." : "This browser can't copy it here."}
+          </span>
+          <KeyButton
+            onClick={() => {
+              void copyAll(selecting.text, selectBox.current).then((ok) => {
+                setCopied(ok);
+                setTimeout(() => setCopied(null), 2000);
+              });
+            }}
+          >
+            Copy all
+          </KeyButton>
           <KeyButton onClick={() => setSelecting(null)}>Done</KeyButton>
         </div>
       ) : (
@@ -443,6 +456,25 @@ export function MobileTerminal({
       />
     </div>
   );
+}
+
+/** Copies `text` with the clipboard API, which only a secure page (HTTPS
+ * or this computer) has, or else by selecting `shown` and the older copy
+ * command. Resolves whether it worked. */
+async function copyAll(text: string, shown: HTMLElement | null): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    if (!shown) return false;
+    const range = document.createRange();
+    range.selectNodeContents(shown);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+    // Deprecated, but the only copy a plain-HTTP page has.
+    return document.execCommand("copy");
+  }
 }
 
 /**
