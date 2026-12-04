@@ -238,6 +238,8 @@ export function MobileTerminal({
     }
   };
 
+  const fitted = useVisibleArea();
+
   const scheme = look?.scheme;
   useEffect(() => {
     if (term.current) term.current.options.theme = schemeOf(look);
@@ -330,7 +332,10 @@ export function MobileTerminal({
     );
 
   return (
-    <div className="flex h-dvh flex-col bg-background pb-[env(safe-area-inset-bottom)] text-foreground">
+    <div
+      className={`flex flex-col bg-background text-foreground ${fitted ? "" : "h-dvh pb-[env(safe-area-inset-bottom)]"}`}
+      style={fitted}
+    >
       <header className="flex items-center gap-2 border-b border-border px-2 pb-1 pt-[max(0.25rem,env(safe-area-inset-top))]">
         <button aria-label="Back to the list" className="rounded p-2 active:bg-muted" onClick={onBack}>
           <ArrowLeft className="h-5 w-5" />
@@ -491,6 +496,37 @@ export function MobileTerminal({
       />
     </div>
   );
+}
+
+// Less than this between the window and the visible area is browser
+// chrome, not a keyboard.
+const KEYBOARD_MIN_PX = 80;
+
+/** Keeps the terminal and its keys above the on-screen keyboard where the
+ * browser lays the page out under it, as Safari does: Chrome resizes the
+ * page itself (interactive-widget in mobile.html). Returns the style that
+ * fits the visible area, or undefined while no keyboard covers the page. */
+function useVisibleArea(): React.CSSProperties | undefined {
+  const [area, setArea] = useState<{ top: number; height: number } | null>(null);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const fit = () =>
+      // A pinch zoom shrinks the visible area too, but is no keyboard.
+      setArea(
+        Math.abs(vv.scale - 1) < 0.01 && window.innerHeight - vv.height > KEYBOARD_MIN_PX
+          ? { top: vv.offsetTop, height: vv.height }
+          : null,
+      );
+    fit();
+    vv.addEventListener("resize", fit);
+    vv.addEventListener("scroll", fit);
+    return () => {
+      vv.removeEventListener("resize", fit);
+      vv.removeEventListener("scroll", fit);
+    };
+  }, []);
+  return area ? { position: "fixed", left: 0, right: 0, top: area.top, height: area.height } : undefined;
 }
 
 /** Copies `text` with the clipboard API, which only a secure page (HTTPS
