@@ -133,8 +133,38 @@ test("the window reports its terminal launchers and runs the one the page names"
   await emit({ action: "new-tab", session: s.id, group: s.groups[0].id, launcher: "app" });
   await emit({ action: "split", session: s.id, group: s.groups[0].id, dir: "row", launcher: "nope" });
   await page.waitForTimeout(700);
-  expect(await tabs()).toHaveLength(2);
+  // Then one named that it runs: it is the only tab added since.
+  await emit({ action: "new-tab", session: s.id, group: s.groups[0].id, launcher: "l1" });
+  await expect.poll(async () => (await tabs()).length).toBe(3);
+  await page.waitForTimeout(300);
+  expect(await tabs()).toHaveLength(3);
   expect((await full())!.sessions[0].groups).toHaveLength(1);
+});
+
+test("with an app launcher as the default, the page's new tab gets a plain shell", async ({ page }) => {
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "__store__thel-launchers.json",
+      JSON.stringify({ launchers: [{ id: "app", name: "Editor", command: "gedit", shell: false }], defaultLauncherId: null }),
+    ),
+  );
+  await gotoApp(page);
+  await createSession(page);
+  await page.keyboard.press("Control+Shift+P");
+  await page.getByText("Launchers…").click();
+  await page.getByRole("button", { name: "Set as default" }).click();
+  await page.keyboard.press("Escape");
+  type Full = { defaultLauncher: string | null; sessions: { id: string; groups: { id: string; tabs: { id: string }[] }[] }[] };
+  const full = async () => (await report(page)) as unknown as Full | null;
+  await expect.poll(async () => (await full())?.sessions.length).toBe(1);
+  expect((await full())!.defaultLauncher).toBeNull();
+  const s = (await full())!.sessions[0];
+  await page.evaluate(
+    (p) => (window as never as { __TAURI_INTERNALS__: { __emitEvent(e: string, p: unknown): number } }).__TAURI_INTERNALS__.__emitEvent("phone-action", p),
+    { action: "new-tab", session: s.id, group: s.groups[0].id },
+  );
+  await expect.poll(async () => (await full())!.sessions[0].groups[0].tabs.length).toBe(2);
+  expect(await page.evaluate(() => (window as unknown as { __MOCK__: { lastDetached?: unknown } }).__MOCK__.lastDetached ?? null)).toBeNull();
 });
 
 test("the window makes the page's changes, in a session it isn't showing", async ({ page }) => {
