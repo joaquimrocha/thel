@@ -554,9 +554,12 @@ fn now() -> u64 {
 /// cert`, run as root through pkexec, so the system asks for the user's
 /// password, and keeps it in `dir` (as for start), readable by the user
 /// only. Browser access must restart to use it.
-pub async fn get_cert(dir: PathBuf) -> Result<(), String> {
+///
+/// `on_authorized` runs once the password is accepted, while tailscale gets
+/// the certificate.
+pub async fn get_cert(dir: PathBuf, on_authorized: impl Fn() + Send + 'static) -> Result<(), String> {
     let tailscale = root_owned(TAILSCALE_AT).ok_or("Can't find a tailscale owned by root in /usr/bin, /usr/sbin or /usr/local/bin.")?;
-    get_cert_with(dir.join(CERT_DIR), PathBuf::from(PKEXEC), tailscale).await
+    get_cert_with(dir.join(CERT_DIR), PathBuf::from(PKEXEC), tailscale, on_authorized).await
 }
 
 // pkexec runs tailscale as root, so both come from where only root can
@@ -575,14 +578,12 @@ fn root_owned(paths: &[&str]) -> Option<PathBuf> {
         .find(|p| p.is_file() && only_root(p) && p.parent().is_some_and(only_root))
 }
 
-async fn get_cert_with(dir: PathBuf, pkexec: PathBuf, tailscale_bin: PathBuf) -> Result<(), String> {
+async fn get_cert_with(dir: PathBuf, pkexec: PathBuf, tailscale_bin: PathBuf, on_authorized: impl Fn() + Send + 'static) -> Result<(), String> {
     blocking(move || {
         let host = parse_status(&tailscale(&["status", "--json"])?)?.host;
-        let out = Command::new(&pkexec)
-            .arg(&tailscale_bin)
-            .args(["cert", "--cert-file", "-", "--key-file", "-", &host])
-            .output()
-            .map_err(|e| format!("can't run pkexec: {e}"))?;
+        let mut cmd = Command::new(&pkexec);
+        cmd.arg(&tailscale_bin).args(["cert", "--cert-file", "-", "--key-file", "-", &host]);
+        let out = run_authorized(cmd, on_authorized)?;
         let err = String::from_utf8_lossy(&out.stderr);
         // pkexec exits 126 when the password prompt is dismissed or refused.
         match out.status.code() {
@@ -597,6 +598,41 @@ async fn get_cert_with(dir: PathBuf, pkexec: PathBuf, tailscale_bin: PathBuf) ->
         write_private(&dir, &cert_file(&dir, &host), &out.stdout)
     })
     .await
+}
+
+// How often to look whether pkexec has started its program.
+const AUTH_POLL: Duration = Duration::from_millis(100);
+
+/// Runs `cmd`, a pkexec, to the end, and calls `on_authorized` when it
+/// starts its program. pkexec execs the program only after the password is
+/// accepted, so the process's name changes then. Its /proc/<pid>/exe is root's
+/// to read, but its name is public.
+fn run_authorized(mut cmd: Command, on_authorized: impl Fn() + Send + 'static) -> Result<std::process::Output, String> {
+    let child = cmd
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("can't run pkexec: {e}"))?;
+    let comm = format!("/proc/{}/comm", child.id());
+    // The kernel keeps the first 15 bytes of the file's name.
+    let name: String = FsPath::new(cmd.get_program()).file_name().unwrap_or_default().to_string_lossy().chars().take(15).collect();
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watch = {
+        let done = done.clone();
+        std::thread::spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                match std::fs::read_to_string(&comm) {
+                    Ok(now) if now.trim_end() != name => return on_authorized(),
+                    Ok(_) => std::thread::sleep(AUTH_POLL),
+                    Err(_) => return,
+                }
+            }
+        })
+    };
+    let out = child.wait_with_output();
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    let _ = watch.join();
+    out.map_err(|e| format!("can't run pkexec: {e}"))
 }
 
 /// Writes `data` to `path` in `dir`, both readable by the user only.
@@ -1713,6 +1749,38 @@ mod tests {
             }
             assert_eq!(call(&app, "POST", "/link", &device("nGUESS"), None, r#"{"code":"12345678"}"#).await.0, StatusCode::GONE);
         });
+    }
+
+    #[test]
+    fn the_password_counts_as_given_once_pkexec_starts_its_program() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = temp_dir("thel-web-auth");
+        let script = |name: &str, body: &str| {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.join(name);
+            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let pkexec = script("pkexec", "sleep 0.3; exec \"$@\"");
+        let refused = script("refusing", "sleep 0.3; exit 126");
+        let program = script("tailscale", "sleep 0.3; echo cert");
+        let run = |bin: &PathBuf| {
+            let seen = Arc::new(AtomicUsize::new(0));
+            let s = seen.clone();
+            let mut cmd = Command::new(bin);
+            cmd.arg(&program);
+            let out = run_authorized(cmd, move || {
+                s.fetch_add(1, Ordering::Relaxed);
+            })
+            .unwrap();
+            (out, seen.load(Ordering::Relaxed))
+        };
+        let (out, seen) = run(&pkexec);
+        assert_eq!((out.stdout.as_slice(), seen), (&b"cert\n"[..], 1));
+        let (out, seen) = run(&refused);
+        assert_eq!((out.status.code(), seen), (Some(126), 0));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

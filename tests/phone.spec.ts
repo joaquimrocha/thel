@@ -244,11 +244,13 @@ test("layout reports keep coming while a terminal keeps renaming itself", async 
 });
 
 test("Use HTTPS gets a certificate and switches the address to HTTPS", async ({ page }) => {
-  await gotoApp(page, { phone: { url: "http://box.tail.ts.net:7339/" } });
+  await gotoApp(page, { phone: { url: "http://box.tail.ts.net:7339/" }, certDelayMs: 500 });
   await openPhoneTab(page);
   await phoneSwitch(page).click();
   await expect(page.getByText(/^Plain HTTP/)).toBeVisible();
   await page.getByRole("button", { name: "Use HTTPS…" }).click();
+  await expect(page.getByRole("button", { name: "Waiting for your password…" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Getting the certificate…" })).toBeVisible();
   await expect(page.getByText(/^HTTPS until/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Renew" })).toBeVisible();
   await page.getByRole("button", { name: "Link a device" }).click();
