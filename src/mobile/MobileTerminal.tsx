@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { TERMINAL_SCHEMES, DEFAULT_SCHEME, type TerminalSchemeId } from "@/lib/schemes";
-import { arrow, bufferText, homeEnd, PAGE_DOWN, PAGE_UP, reconnectBudget, withCtrl } from "./keys";
+import { arrow, bufferText, ctrlSequence, homeEnd, PAGE_DOWN, PAGE_UP, reconnectBudget, withCtrl } from "./keys";
 import { attachUrl } from "./api";
 import { CommandsSheet } from "./Commands";
 import { Dot } from "./Dot";
@@ -248,8 +248,14 @@ export function MobileTerminal({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the scheme id is what matters
   }, [scheme]);
 
+  // Ctrl applies to the key bar's keys too, as to typed ones.
   const press = (data: string | (() => string)) => {
-    send.current(typeof data === "string" ? data : data());
+    let seq = typeof data === "string" ? data : data();
+    if (ctrlRef.current !== "off") {
+      seq = ctrlSequence(seq);
+      if (ctrlRef.current === "once") toggleCtrl("off");
+    }
+    send.current(seq);
     term.current?.scrollToBottom();
   };
   const key = (data: string | (() => string)) => ({
@@ -257,22 +263,27 @@ export function MobileTerminal({
     onPointerDown: (e: React.PointerEvent) => e.preventDefault(),
     onClick: () => press(data),
   });
-  // An arrow held down repeats, as on a hardware keyboard.
-  const repeat = useRef<{ wait?: ReturnType<typeof setTimeout>; every?: ReturnType<typeof setInterval> }>({});
+  const repeat = useRef<{ wait?: ReturnType<typeof setTimeout>; every?: ReturnType<typeof setInterval>; byPointer?: boolean }>({});
   const stopRepeat = () => {
     clearTimeout(repeat.current.wait);
     clearInterval(repeat.current.every);
-    repeat.current = {};
   };
   useEffect(() => stopRepeat, []);
+  // Sends on press, then repeats while held; the click that ends a press
+  // sends nothing more. A click with no press, from a keyboard, sends once.
   const repeatingKey = (data: () => string) => ({
-    ...key(data),
     onPointerDown: (e: React.PointerEvent) => {
       e.preventDefault();
       stopRepeat();
+      press(data);
+      repeat.current.byPointer = true;
       repeat.current.wait = setTimeout(() => {
         repeat.current.every = setInterval(() => press(data), REPEAT_EVERY_MS);
       }, REPEAT_AFTER_MS);
+    },
+    onClick: () => {
+      if (repeat.current.byPointer) repeat.current.byPointer = false;
+      else press(data);
     },
     onPointerUp: stopRepeat,
     onPointerLeave: stopRepeat,

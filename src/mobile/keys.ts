@@ -19,6 +19,17 @@ export function homeEnd(key: "home" | "end", appCursor: boolean): string {
   return (appCursor ? "\x1bO" : "\x1b[") + (key === "home" ? "H" : "F");
 }
 
+/** A key bar key's sequence with Ctrl held, as xterm sends it: arrows,
+ * Home, End and the page keys get the Ctrl modifier; other keys are sent as
+ * they are. */
+export function ctrlSequence(seq: string): string {
+  const cursor = seq.match(/^\x1b[[O]([A-DHF])$/);
+  if (cursor) return `\x1b[1;5${cursor[1]}`;
+  const tilde = seq.match(/^\x1b\[(\d+)~$/);
+  if (tilde) return `\x1b[${tilde[1]};5~`;
+  return seq;
+}
+
 /** What Page Up and Page Down send. */
 export const PAGE_UP = "\x1b[5~";
 export const PAGE_DOWN = "\x1b[6~";

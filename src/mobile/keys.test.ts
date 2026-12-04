@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrow, bufferText, homeEnd, reconnectBudget, withCtrl } from "./keys";
+import { arrow, bufferText, ctrlSequence, homeEnd, reconnectBudget, withCtrl } from "./keys";
 
 describe("withCtrl", () => {
   it("maps letters and the @[\\]^_ range to control codes", () => {
@@ -45,5 +45,16 @@ describe("homeEnd", () => {
   it("follows the cursor key mode", () => {
     expect(homeEnd("home", false)).toBe("\x1b[H");
     expect(homeEnd("end", true)).toBe("\x1bOF");
+  });
+});
+
+describe("ctrlSequence", () => {
+  it("adds the Ctrl modifier to cursor and page keys only", () => {
+    expect(ctrlSequence("\x1b[D")).toBe("\x1b[1;5D");
+    expect(ctrlSequence("\x1bOC")).toBe("\x1b[1;5C");
+    expect(ctrlSequence("\x1b[H")).toBe("\x1b[1;5H");
+    expect(ctrlSequence("\x1b[5~")).toBe("\x1b[5;5~");
+    expect(ctrlSequence("\r")).toBe("\r");
+    expect(ctrlSequence("\x1b")).toBe("\x1b");
   });
 });
