@@ -70,6 +70,35 @@ test("a path that wraps over several rows opens in full", async ({ page }) => {
   await expect.poll(() => mock(page, "lastOpenedUrl")).toBe(`file://${path}`);
 });
 
+// Claude Code breaks a long path in backticks itself: a newline, then an
+// indent, in the same color. A plain line after it must not join.
+test("a colored path a TUI broke over rows opens in full", async ({ page }) => {
+  await gotoApp(page);
+  const id = await createSession(page);
+  const color = "\x1b[38;2;177;185;249m";
+  const head = "/tmp/shots/a-long-fold";
+  // To the right edge, so the row ends where the TUI broke it.
+  await emit(page, id, `\x1b[H\x1b[2J\x1b[999C\x1b[${head.length - 1}D${color}${head}\x1b[39m\r\n`);
+  await emit(page, id, `  ${color}er/units-1280.png\x1b[39m and more\r\n`);
+  await emit(page, id, `  ${color}src/other.ts\x1b[39m\r\n`);
+
+  const box = (await page.locator(".xterm-screen").first().boundingBox())!;
+  // The textarea xterm keeps under the cursor is one cell tall.
+  const rowH = (await page.locator(".xterm-helper-textarea").first().boundingBox())!.height;
+  await page.mouse.move(box.x + 40, box.y + rowH * 1.5);
+  await expect(page.getByText("/tmp/shots/a-long-folder/units-1280.png").last()).toBeVisible();
+  await page.keyboard.down("Control");
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.keyboard.up("Control");
+  await expect
+    .poll(() => mock(page, "lastOpenedUrl"))
+    .toBe("file:///tmp/shots/a-long-folder/units-1280.png");
+
+  await page.mouse.move(box.x + 40, box.y + rowH * 2.5);
+  await expect(page.getByText("src/other.ts").last()).toBeVisible();
+});
+
 test("a file the backend says would run is not opened, and the toast says why", async ({
   page,
 }) => {
