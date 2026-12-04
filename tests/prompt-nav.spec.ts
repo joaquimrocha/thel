@@ -24,6 +24,19 @@ async function terminalWithPrompts(page: Page, output: string) {
     (t) => (window as never as MockWindow).__TAURI_INTERNALS__.__emitTerminal(0, t),
     output,
   );
+  // xterm parses a long write over several frames, so a shortcut pressed
+  // at once could act on half of it. A full-screen program's screen has no
+  // such last line to wait for.
+  if (output.includes("\x1b[?1049h")) return;
+  const last = output.replace(/\x1b\][^\x07]*\x07/g, "").trimEnd().split("\r\n").pop()!;
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (l) => (Object.values((window as never as MockWindow).__AUTOMATION__.terminals())[0] ?? "").trimEnd().endsWith(l),
+        last,
+      ),
+    )
+    .toBe(true);
 }
 
 const topLine = (page: Page) =>
