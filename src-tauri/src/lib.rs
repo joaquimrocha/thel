@@ -242,14 +242,17 @@ fn web_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
 /// the user's password (web::get_cert). Browser access uses it once it
 /// restarts.
 #[tauri::command]
-async fn web_get_cert(app: tauri::AppHandle) -> Result<(), String> {
+async fn web_get_cert(app: tauri::AppHandle, on_authorized: Channel<()>) -> Result<(), String> {
     #[cfg(unix)]
     {
-        web::get_cert(web_dir(&app)?).await
+        web::get_cert(web_dir(&app)?, move || {
+            let _ = on_authorized.send(());
+        })
+        .await
     }
     #[cfg(not(unix))]
     {
-        let _ = app;
+        let _ = (app, on_authorized);
         Err("browser access needs the thel daemon (Linux, macOS)".into())
     }
 }

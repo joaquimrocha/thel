@@ -46,6 +46,8 @@ export interface MockConfig {
   phone?: { url: string | null } | { error: string };
   // web_get_cert: the error it fails with; unset, it gets a certificate.
   certError?: string;
+  // web_get_cert: how long the password, then tailscale, take.
+  certDelayMs?: number;
   // worktree_info response (whether the session dir is a linked worktree).
   // Unset: derived from `git` (root = main checkout, "<root>.x" = linked).
   worktreeInfo?: { is_linked: boolean; path: string; main: string } | null;
@@ -429,11 +431,18 @@ function install(config: MockConfig) {
         };
         return store.phoneStatus;
       }
-      case "web_get_cert":
+      case "web_get_cert": {
         if (m.certError) throw m.certError;
-        // 2027-03-02, as a certificate's expiry.
-        (w.__MOCK__ as Record<string, unknown>).certUntil = 1803982272;
-        return null;
+        const wait = () => new Promise((r) => setTimeout(r, m.certDelayMs ?? 0));
+        return wait().then(() => {
+          (args.onAuthorized as { onmessage?: (m: unknown) => void } | undefined)?.onmessage?.(null);
+          return wait();
+        }).then(() => {
+          // 2027-03-02, as a certificate's expiry.
+          (w.__MOCK__ as Record<string, unknown>).certUntil = 1803982272;
+          return null;
+        });
+      }
       case "web_stop":
         (w.__MOCK__ as Record<string, unknown>).phoneStatus = NO_PHONE;
         return null;

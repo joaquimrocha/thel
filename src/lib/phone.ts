@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
@@ -73,9 +73,12 @@ export const cancelLink = () => invoke<void>("web_link_cancel");
 export const unlinkDevice = (id: string) => invoke<void>("web_unlink", { id });
 
 /** Gets an HTTPS certificate for this machine's Tailscale name (the system
- * asks for the user's password), then restarts browser access to use it. */
-export async function getPhoneCert(): Promise<PhoneStatus> {
-  await invoke<void>("web_get_cert");
+ * asks for the user's password), then restarts browser access to use it.
+ * `onAuthorized` runs once the password is accepted. */
+export async function getPhoneCert(onAuthorized: () => void): Promise<PhoneStatus> {
+  const channel = new Channel<null>();
+  channel.onmessage = onAuthorized;
+  await invoke<void>("web_get_cert", { onAuthorized: channel });
   await stopPhone();
   return startPhone();
 }
