@@ -6,6 +6,7 @@ import {
   dividerShare,
   swapLeaves,
   growPane,
+  spawnArgs,
   useSessions,
   type LayoutNode,
   type Session,
@@ -362,5 +363,36 @@ describe("growPane", () => {
     const wide: LayoutNode = { ...tree, sizes: [9, 1] };
     expect(shares(growPane(wide, "a"))).toEqual([0.9, 0.1]);
     expect(growPane(tree, "gone")).toBe(tree);
+  });
+});
+
+describe("agent sessions", () => {
+  const A = "0b5a3a52-6a8e-4c43-9a43-35b1f6f4a0de";
+  const B = "1c6b4b63-7b9f-4d54-8b54-46c2a7a5b1ef";
+  const t1 = () => useSessions.getState().sessions[0].groups[0].terminals[0];
+  const report = (session: string, source: string) =>
+    useSessions.getState().reportAgentSession("t1", session, source);
+
+  test("a report sets the id, a switch replaces it, and only its own end clears it", () => {
+    report("x; rm -rf ~", "startup");
+    expect(t1().agentSession).toBeUndefined();
+    report(A, "startup");
+    report(B, "clear");
+    expect(t1().agentSession).toBe(B);
+    report(A, "end");
+    expect(t1().agentSession).toBe(B);
+    report(B, "end");
+    expect(t1().agentSession).toBeUndefined();
+  });
+
+  test("only a launcher's terminal resumes, with its resume command if it has one", () => {
+    const base = term("t", { command: "/bin/bash", args: [], agentSession: A });
+    expect(spawnArgs(base)).toEqual([]);
+    const shell = { ...base, launcher: "shell" };
+    expect(spawnArgs(shell)).toEqual(["-l", "-c", `claude --resume ${A}; exec '/bin/bash'`]);
+    expect(spawnArgs({ ...shell, agentSession: undefined })).toEqual([]);
+    expect(
+      spawnArgs({ ...shell, resumeArgs: ["-l", "-c", "c -r __AGENT_SESSION_ID__; exec bash"] }),
+    ).toEqual(["-l", "-c", `c -r ${A}; exec bash`]);
   });
 });

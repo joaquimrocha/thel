@@ -12,6 +12,8 @@ import {
   type PaneGroup,
   type LayoutNode,
   type Terminal,
+  findTerminal,
+  spawnArgs,
 } from "@/store/sessions";
 import { shortcutLabel } from "@/store/keybindings";
 import { createSession, closeSession, liveTerminals } from "@/lib/pty";
@@ -533,7 +535,7 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
       {
         id: terminal.id,
         command: terminal.command,
-        args: terminal.args,
+        args: spawnArgs(findTerminal(terminal.id) ?? terminal),
         cwd: terminal.cwd,
         env: terminalEnv(terminal.id),
         cols: 80,
@@ -583,6 +585,8 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
           setPorts(terminal.id, msg.ports);
         } else if (msg.kind === "idle") {
           setIdle(terminal.id, msg.idle);
+        } else if (msg.kind === "agentsession") {
+          useSessions.getState().reportAgentSession(terminal.id, msg.session, msg.source);
         } else {
           closeTerminal(terminal.id);
         }

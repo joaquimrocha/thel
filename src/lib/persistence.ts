@@ -60,6 +60,8 @@ interface PersistedTerminal {
   zoom?: number;
   muted?: boolean;
   launcher?: string;
+  resumeArgs?: string[];
+  agentSession?: string;
 }
 
 // Project a live terminal down to just its persisted fields, dropping runtime
@@ -77,6 +79,8 @@ export function toPersistedTerminal(t: Terminal): PersistedTerminal {
     zoom: t.zoom,
     muted: t.muted,
     launcher: t.launcher,
+    resumeArgs: t.resumeArgs,
+    agentSession: t.agentSession,
   };
 }
 
@@ -119,6 +123,8 @@ function restoreTerminal(t: PersistedTerminal): Terminal {
     zoom: t.zoom,
     muted: t.muted,
     launcher: t.launcher,
+    resumeArgs: t.resumeArgs,
+    agentSession: t.agentSession,
   };
 }
 
@@ -285,8 +291,9 @@ function clonePersisted(sessions: Session[]): PersistedLayout {
       const terminals = g.terminals.map((t) => {
         const tid = crypto.randomUUID();
         termIds.set(t.id, tid);
-        // Fresh id so the copy is independent; the rest is the persisted shape.
-        return { ...toPersistedTerminal(t), id: tid };
+        // Fresh id so the copy is independent, and it starts its own program
+        // rather than resuming the original's.
+        return { ...toPersistedTerminal(t), id: tid, agentSession: undefined };
       });
       return {
         id: gid,

@@ -19,6 +19,13 @@ export interface Terminal {
   // Resolved spawn parameters; set once when the terminal is created.
   command: string;
   args: string[];
+  // The launcher's resume command, with __AGENT_SESSION_ID__ left for
+  // spawnArgs.
+  resumeArgs?: string[];
+  // The Claude Code conversation running in the terminal, as its hooks
+  // report it (`thel hook claude`). A restart resumes it. A reopened
+  // terminal keeps the closed one's.
+  agentSession?: string;
   cwd?: string;
   exited?: boolean;
   exitCode?: number | null;
@@ -256,6 +263,31 @@ function newSession(init: SessionInit & { name: string }, terminals: Terminal[] 
   };
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** The args terminal `t` starts with when the daemon does not run it: with a
+ * conversation to resume, its launcher's resume command, or else
+ * `claude --resume` in its shell. Only a terminal thel made from a launcher
+ * runs a shell that can take that. */
+export function spawnArgs(
+  t: Pick<Terminal, "command" | "args" | "launcher" | "resumeArgs" | "agentSession">,
+): string[] {
+  const id = t.agentSession;
+  if (!id || !UUID.test(id) || !t.launcher) return t.args;
+  if (t.resumeArgs) return t.resumeArgs.map((a) => a.split("__AGENT_SESSION_ID__").join(id));
+  return ["-l", "-c", `claude --resume ${id}; exec '${t.command.replace(/'/g, `'\\''`)}'`];
+}
+
+/** Terminal `id`, from whichever session holds it. */
+export function findTerminal(id: string): Terminal | undefined {
+  for (const s of useSessions.getState().sessions)
+    for (const g of s.groups) {
+      const t = g.terminals.find((x) => x.id === id);
+      if (t) return t;
+    }
+  return undefined;
+}
+
 /** All terminals in a session, flattened across its split groups. */
 export function sessionTerminals(s: Session): Terminal[] {
   return s.groups.flatMap((g) => g.terminals);
@@ -438,6 +470,9 @@ export interface SessionState {
   // Waking a terminal lets it start, and keeps a later markDormant off it.
   markDormant: (terminalIds: string[]) => void;
   wake: (terminalId: string) => void;
+  // What the terminal's Claude Code hooks say of its conversation: `source`
+  // is the SessionStart source, or "end" once the user quit Claude.
+  reportAgentSession: (terminalId: string, session: string, source: string) => void;
   markInteracted: (terminalId: string) => void;
   // zoom = undefined resets the terminal to the default zoom.
   setZoom: (terminalId: string, zoom: number | undefined) => void;
@@ -978,6 +1013,14 @@ export const useSessions = create<SessionState>((set, get) => ({
     }),
   wake: (terminalId) =>
     set((s) => patched(s, terminalId, { dormant: false })),
+  reportAgentSession: (terminalId, session, source) =>
+    set((s) => {
+      const t = s.sessions.flatMap(sessionTerminals).find((x) => x.id === terminalId);
+      if (!t || !UUID.test(session)) return s;
+      // The daemon already dropped a Claude started inside another one.
+      if (source !== "end") return patched(s, terminalId, { agentSession: session });
+      return t.agentSession === session ? patched(s, terminalId, { agentSession: undefined }) : s;
+    }),
 
   markInteracted: (terminalId) =>
     set((s) => patched(s, terminalId, { interacted: true })),

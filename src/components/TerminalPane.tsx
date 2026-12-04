@@ -21,6 +21,8 @@ import {
   useSessions,
   sessionTerminals,
   terminalEnv,
+  findTerminal,
+  spawnArgs,
   type FindFlags,
   type Terminal as TerminalTab,
 } from "@/store/sessions";
@@ -899,7 +901,7 @@ export const TerminalPane = memo(function TerminalPane({
       {
         id: tab.id,
         command: tab.command,
-        args: tab.args,
+        args: spawnArgs(findTerminal(tab.id) ?? tab),
         cwd: tab.cwd,
         env: terminalEnv(tab.id),
         cols: term.cols,
@@ -938,6 +940,8 @@ export const TerminalPane = memo(function TerminalPane({
           useSessions.getState().setPorts(tab.id, msg.ports);
         } else if (msg.kind === "idle") {
           useSessions.getState().setIdle(tab.id, msg.idle);
+        } else if (msg.kind === "agentsession") {
+          useSessions.getState().reportAgentSession(tab.id, msg.session, msg.source);
         } else {
           handleExit();
         }

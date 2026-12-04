@@ -547,6 +547,15 @@ enum Command {
         id: String,
         message: String,
     },
+    /// An agent in a tab started, switched or ended a conversation, from
+    /// `thel hook claude`. `source` is the hook's SessionStart source, or
+    /// "end" when the user quit the agent. Forwarded to the tab's GUI, which
+    /// keeps the id to resume the conversation after a restart.
+    AgentSession {
+        id: String,
+        session: String,
+        source: String,
+    },
     /// Busy state of every tab the daemon owns (foreground pgrp != shell). The
     /// reply is a StatusReply; used for the GUI's working-dot poll.
     Status,
@@ -615,6 +624,9 @@ enum Event {
     // An out-of-band notification for a tab (from `thel notify`), delivered to the
     // GUI regardless of the caller's tty.
     TabNotify { id: String, message: String },
+    // An agent conversation a tab started, switched to or ended (see
+    // Command::AgentSession). Also sent on attach, if the tab has one.
+    TabAgentSession { id: String, session: String, source: String },
     // The TCP listeners in a tab's process tree changed. Also sent on attach
     // when the tab has any.
     TabPorts { id: String, ports: Vec<crate::pty::ListenPort> },
@@ -840,6 +852,9 @@ struct TabShared {
     ports: Vec<crate::pty::ListenPort>,
     // Idle state as last pushed by idle_monitor, for a client that attaches.
     idle: bool,
+    // The agent conversation last reported for the tab and its source, for a
+    // client that attaches.
+    agent_session: Option<(String, String)>,
     // Set with the exit code once the tab has ended, so a client that attaches
     // after that gets the exit rather than waiting for one.
     ended: Option<Option<i32>>,
@@ -1189,6 +1204,11 @@ fn busy_monitor(daemon: Arc<Daemon>) {
                     // reattach or is among those sent the next change.
                     let mut sh = t.shared.lock();
                     let was = std::mem::replace(&mut sh.busy, busy);
+                    // Back at its shell, so no agent runs there to be nested
+                    // in (see agent_session). The GUI keeps its own copy.
+                    if was && !busy {
+                        sh.agent_session = None;
+                    }
                     let subs = sh.subscribers.iter().map(|s| s.client.clone()).collect();
                     (id.clone(), busy, was, subs)
                 })
@@ -1490,7 +1510,9 @@ impl Command {
     /// Daemon::session).
     fn harmless(&self, own: Option<&str>) -> bool {
         match self {
-            Command::Notify { id, .. } | Command::Cwd { id } => own == Some(id.as_str()),
+            Command::Notify { id, .. } | Command::AgentSession { id, .. } | Command::Cwd { id } => {
+                own == Some(id.as_str())
+            }
             Command::Session { .. } => true,
             _ => false,
         }
@@ -1514,6 +1536,7 @@ fn refuse(cmd: Command, client: &Arc<Client>) {
         | Command::Detach { .. }
         | Command::Kill { .. }
         | Command::Notify { .. }
+        | Command::AgentSession { .. }
         | Command::Session { .. }
         | Command::Watch { .. }
         | Command::Directory { .. }
@@ -1579,6 +1602,7 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
         Command::Detach { id } => daemon.detach(&id, client),
         Command::Kill { id } => daemon.kill(&id),
         Command::Notify { id, message } => daemon.notify_tab(&id, message),
+        Command::AgentSession { id, session, source } => daemon.agent_session(&id, session, source),
         Command::Status => {
             let busy = daemon.statuses();
             client.enqueue(Arc::new(control_json(&StatusReply { busy })));
@@ -1660,6 +1684,10 @@ fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>, replay: Replay, 
     }
     if sh.idle {
         client.enqueue(Arc::new(control_json(&Event::TabIdle { id: id.to_string(), idle: true })));
+    }
+    if let Some((session, source)) = sh.agent_session.clone() {
+        let ev = Event::TabAgentSession { id: id.to_string(), session, source };
+        client.enqueue(Arc::new(control_json(&ev)));
     }
     subscriber(sh, client).count += 1;
 }
@@ -1805,6 +1833,7 @@ impl Daemon {
             busy: false,
             ports: Vec::new(),
             idle: false,
+            agent_session: None,
             ended: None,
             last_output: Instant::now(),
             answerer: None,
@@ -1969,6 +1998,33 @@ impl Daemon {
         }));
         for c in &subs {
             c.enqueue(ev.clone());
+        }
+    }
+
+    // Keeps and forwards a tab's agent conversation. Anything but a UUID is
+    // dropped: the GUI puts the id into a command line on restore. A new
+    // agent in a tab that already runs one is dropped too: it is most likely
+    // `claude -p` run from inside the first.
+    fn agent_session(&self, id: &str, session: String, source: String) {
+        if !crate::claude_hook::is_uuid(&session) {
+            return;
+        }
+        let tabs = self.tabs.lock();
+        let Some(t) = tabs.get(id) else { return };
+        let mut sh = t.shared.lock();
+        if source == "startup" && sh.agent_session.is_some() {
+            return;
+        }
+        if source == "end" {
+            if sh.agent_session.as_ref().is_some_and(|(s, _)| *s == session) {
+                sh.agent_session = None;
+            }
+        } else {
+            sh.agent_session = Some((session.clone(), source.clone()));
+        }
+        let ev = Arc::new(control_json(&Event::TabAgentSession { id: id.to_string(), session, source }));
+        for s in &sh.subscribers {
+            s.client.enqueue(ev.clone());
         }
     }
 
@@ -3241,6 +3297,17 @@ pub fn send_notify(id: &str, message: &str) -> bool {
     .is_ok()
 }
 
+/// Reports tab `id`'s agent conversation through the daemon. Returns whether
+/// the daemon took the frame. Used by `thel hook claude`.
+pub fn send_agent_session(id: &str, session: &str, source: &str) -> bool {
+    query_send(&Command::AgentSession {
+        id: id.to_string(),
+        session: session.to_string(),
+        source: source.to_string(),
+    })
+    .is_ok()
+}
+
 // Output one IPC message carries at most, and the read buffer's size. Each
 // message costs the webview an eval, plus a fetch once it is over 8 KB, and a
 // burst arrives as tiny PTY reads: `seq` alone made over 100k messages a second.
@@ -3338,6 +3405,11 @@ fn client_read_loop(r: UnixStream, routes: Arc<Mutex<HashMap<String, Channel<Ter
                 Some(Event::TabNotify { id, message }) => {
                     if let Some(ch) = routes.lock().get(&id) {
                         let _ = ch.send(TermMsg::Notify { message });
+                    }
+                }
+                Some(Event::TabAgentSession { id, session, source }) => {
+                    if let Some(ch) = routes.lock().get(&id) {
+                        let _ = ch.send(TermMsg::AgentSession { session, source });
                     }
                 }
                 Some(Event::TabPorts { id, ports }) => {
@@ -3753,6 +3825,7 @@ mod tests {
             busy: false,
             ports: Vec::new(),
             idle: false,
+            agent_session: None,
             ended: None,
             last_output: Instant::now(),
             answerer: None,
@@ -3947,6 +4020,27 @@ mod tests {
         let (_, p) = read_frame(&mut c).unwrap();
         assert!(matches!(parse_json::<Event>(&p), Some(Event::Error { id, .. }) if id == "nope"));
         assert!(d.tabs.lock().is_empty());
+    }
+
+    #[test]
+    fn a_tab_keeps_its_agent_session_but_not_a_nested_one() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
+        let kept = || d.tabs.lock()["t"].shared.lock().agent_session.clone().map(|(s, _)| s);
+        let (a, b) = ("0b5a3a52-6a8e-4c43-9a43-35b1f6f4a0de", "1c6b4b63-7b9f-4d54-8b54-46c2a7a5b1ef");
+        d.agent_session("t", "not-a-uuid".into(), "startup".into());
+        assert_eq!(kept(), None);
+        d.agent_session("t", a.into(), "startup".into());
+        d.agent_session("t", b.into(), "startup".into());
+        assert_eq!(kept().as_deref(), Some(a));
+        d.agent_session("t", b.into(), "clear".into());
+        assert_eq!(kept().as_deref(), Some(b));
+        d.agent_session("t", a.into(), "end".into());
+        assert_eq!(kept().as_deref(), Some(b));
+        d.agent_session("t", b.into(), "end".into());
+        assert_eq!(kept(), None);
+        d.kill("t");
     }
 
     #[test]

@@ -204,6 +204,23 @@ Settings > Notifications, such as a `curl` to [ntfy](https://ntfy.sh).
 
 See [docs/notifications.md](docs/notifications.md) for the full details.
 
+## Resuming Claude Code after a restart
+
+A reboot or a stopped daemon ends the programs in your terminals. To have a
+terminal that ran Claude Code pick its conversation up again, run once:
+
+```sh
+thel install claude
+```
+
+It adds a SessionStart and a SessionEnd hook to Claude's `settings.json`
+(under `$CLAUDE_CONFIG_DIR`, or `~/.claude`). They tell thel which
+conversation each terminal shows, following `/clear` and `/resume`. When the
+terminal starts again it runs `claude --resume <id>` in its shell, or its
+launcher's resume command with `__AGENT_SESSION_ID__` in it. Quitting Claude
+yourself forgets the conversation, and a `claude -p` run from inside another
+Claude is ignored. `thel uninstall claude` removes the hooks.
+
 ## Driving thel from a terminal
 
 A program in a thel terminal, such as a coding agent, can open sessions and

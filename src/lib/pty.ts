@@ -8,6 +8,8 @@ export type TermMsg =
   | { kind: "ports"; ports: ListenPort[] }
   // The terminal has run nothing but its shell for a while, or stopped doing so.
   | { kind: "idle"; idle: boolean }
+  // The Claude Code conversation in the terminal, from `thel hook claude`.
+  | { kind: "agentsession"; session: string; source: string }
   | { kind: "exit"; code: number | null };
 
 export interface CreateOpts {

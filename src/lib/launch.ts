@@ -125,10 +125,13 @@ async function makeTerminal(
   // launched (a GUI app, a background server) keeps running, and its output
   // stays visible. No command means a plain interactive shell. A no-shell
   // launcher isn't a terminal at all (see launchDetached) and never gets here.
-  if (commandLine) {
-    const line = substituteVars(commandLine, session, shQuote);
-    args = ["-l", "-c", `${line}; exec '${shell}'`];
-  }
+  const shellArgs = (cmd: string) => [
+    "-l",
+    "-c",
+    `${substituteVars(cmd, session, shQuote)}; exec '${shell}'`,
+  ];
+  if (commandLine) args = shellArgs(commandLine);
+  const resumeLine = launcher.resumeCommand?.trim();
   return {
     id: crypto.randomUUID(),
     title: launcher.name,
@@ -136,6 +139,7 @@ async function makeTerminal(
     launcher: launcher.id,
     command,
     args,
+    resumeArgs: resumeLine ? shellArgs(resumeLine) : undefined,
     cwd: session.startIn ?? session.cwd,
     // Snapshot the default zoom at creation; later changes to the default only
     // affect new terminals, not this one.

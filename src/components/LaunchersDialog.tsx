@@ -128,6 +128,7 @@ function LauncherEditDialog({
   const [command, setCommand] = useState(base?.command ?? "");
   const [shell, setShell] = useState(base?.shell ?? true);
   const [startOnRestore, setStartOnRestore] = useState(base?.startOnRestore ?? false);
+  const [resumeCommand, setResumeCommand] = useState(base?.resumeCommand ?? "");
 
   // Names identify launchers in the palette and tab titles, so two launchers
   // with the same name would be indistinguishable there.
@@ -140,7 +141,13 @@ function LauncherEditDialog({
   const save = () => {
     const n = name.trim();
     if (!n || nameClash) return;
-    const patch = { name: n, command: command.trim(), shell, startOnRestore };
+    const patch = {
+      name: n,
+      command: command.trim(),
+      shell,
+      startOnRestore,
+      resumeCommand: resumeCommand.trim() || undefined,
+    };
     if (base) update(base.id, patch);
     else add(patch);
     onClose();
@@ -208,6 +215,29 @@ function LauncherEditDialog({
           </div>
           <Switch checked={shell} onCheckedChange={setShell} />
         </div>
+
+        {shell && (
+          <>
+            <label className="mt-1 text-xs font-medium text-muted-foreground">
+              Resume command
+            </label>
+            <input
+              aria-label="Resume command"
+              value={resumeCommand}
+              onChange={(e) => setResumeCommand(e.target.value)}
+              onKeyDown={submitOnEnter}
+              placeholder="claude --resume __AGENT_SESSION_ID__"
+              spellCheck={false}
+              className={`${inputClass} font-mono text-xs`}
+            />
+            <p className="text-xs text-muted-foreground">
+              Runs instead of the command when a terminal with a Claude Code
+              conversation starts again, after a restart or a reopen.
+              __AGENT_SESSION_ID__ is that conversation's id. Empty runs
+              claude --resume with it. Needs thel install claude.
+            </p>
+          </>
+        )}
 
         <div className="mt-1 flex items-center justify-between gap-4">
           <div>

@@ -16,6 +16,10 @@ export interface Launcher {
   // Its terminals start again when thel restores their session after the
   // daemon restarted, instead of waiting until shown. For dev servers.
   startOnRestore?: boolean;
+  // Run instead of command when a terminal starts again, as after a reboot
+  // or a reopen, while it has an agent conversation to resume (see
+  // Terminal.agentSession). __AGENT_SESSION_ID__ is replaced with its id.
+  resumeCommand?: string;
 }
 
 // Fallback when no launcher is starred (or none exist): a plain shell.

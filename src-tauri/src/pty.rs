@@ -30,6 +30,9 @@ pub enum TermMsg {
     // An out-of-band notification for this tab (from `thel notify`), forwarded by
     // the daemon so it reaches the GUI even when the caller has no tty.
     Notify { message: String },
+    // An agent conversation the tab started, switched to or ended; see
+    // daemon::Command::AgentSession.
+    AgentSession { session: String, source: String },
     // The tab's TCP listeners, pushed by the daemon whenever they change.
     Ports { ports: Vec<ListenPort> },
     // The tab has run nothing but its shell for a while, or stopped doing so.

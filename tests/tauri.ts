@@ -629,6 +629,12 @@ function install(config: MockConfig) {
       send?.({ kind: "busy", busy });
       return !!send;
     },
+    // What a terminal's Claude Code hooks reported, through the daemon.
+    __agentSessionById: (id: string, session: string, source: string) => {
+      const send = termChannels.get(id);
+      send?.({ kind: "agentsession", session, source });
+      return !!send;
+    },
     // The daemon's pushed idle state for one terminal.
     __idleTerminalById: (id: string, idle: boolean) => {
       const send = termChannels.get(id);

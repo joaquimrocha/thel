@@ -1,5 +1,5 @@
 import { test, gotoApp, expect, createSession } from "./app";
-import type { Page } from "@playwright/test";
+import type { BrowserContext, Page } from "@playwright/test";
 
 const spawned = (page: Page) =>
   page.evaluate(() =>
@@ -95,4 +95,67 @@ test("the phone page starts a terminal that waits to be shown, without showing i
   await expect(again.getByRole("img", { name: "Not started" })).toHaveCount(0);
   await expect(again.locator(`[data-terminal-pane="${first}"]`)).toHaveCount(0);
   await expect(again.locator(`[data-terminal-pane="${second}"]`)).toBeVisible();
+});
+
+const CONVERSATION = "0b5a3a52-6a8e-4c43-9a43-35b1f6f4a0de";
+
+const argsOf = (p: Page, id: string) =>
+  p.evaluate(
+    (tid) =>
+      ((window as never as { __MOCK__: { spawns?: Record<string, { args: string[] }> } })
+        .__MOCK__.spawns?.[tid]?.args ?? []).join(" "),
+    id,
+  );
+
+const report = (p: Page, id: string, source: string, session = CONVERSATION) =>
+  p.evaluate(
+    ([tid, s, src]) =>
+      (window as never as {
+        __TAURI_INTERNALS__: { __agentSessionById: (i: string, s: string, src: string) => boolean };
+      }).__TAURI_INTERNALS__.__agentSessionById(tid, s, src),
+    [id, session, source],
+  );
+
+// Opens a session, lets its terminal report `sources` in order, and returns
+// the args that terminal starts with under a fresh daemon.
+async function restartedArgs(page: Page, context: BrowserContext, sources: string[]) {
+  const id = await createSession(page);
+  await expect.poll(() => spawned(page)).toContain(id);
+  for (const source of sources) expect(await report(page, id, source)).toBe(true);
+  await page.waitForTimeout(500);
+  await page.goto("about:blank");
+  const again = await context.newPage();
+  await gotoApp(again, { freshDaemon: true });
+  await expect.poll(() => spawned(again)).toContain(id);
+  return argsOf(again, id);
+}
+
+test("a terminal's Claude conversation resumes under a fresh daemon", async ({ page, context }) => {
+  await gotoApp(page);
+  expect(await restartedArgs(page, context, ["startup"])).toMatch(
+    new RegExp(`^-l -c claude --resume ${CONVERSATION}; exec '.+'$`),
+  );
+});
+
+test("a terminal whose Claude was quit starts plainly", async ({ page, context }) => {
+  await gotoApp(page);
+  expect(await restartedArgs(page, context, ["startup", "end"])).not.toContain("claude");
+});
+
+test("a launcher's resume command takes the conversation id", async ({ page, context }) => {
+  await gotoApp(page);
+  await page.keyboard.press("Control+Shift+P");
+  await page.getByText("Launchers…").click();
+  await page.getByRole("button", { name: "Create launcher…" }).click();
+  await page.getByPlaceholder("e.g. Claude").fill("agent");
+  await page.getByPlaceholder(/empty = shell/).fill("claude --model opus");
+  await page
+    .getByRole("textbox", { name: "Resume command" })
+    .fill("claude --model opus --resume __AGENT_SESSION_ID__");
+  await page.getByRole("button", { name: "Create", exact: true }).click();
+  await page.getByRole("button", { name: "Set as default" }).click();
+  await page.keyboard.press("Escape");
+  expect(await restartedArgs(page, context, ["startup"])).toContain(
+    `claude --model opus --resume ${CONVERSATION};`,
+  );
 });

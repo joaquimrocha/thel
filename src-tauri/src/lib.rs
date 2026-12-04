@@ -2,9 +2,11 @@
 mod attach;
 #[cfg(target_os = "linux")]
 mod cgroup;
+mod claude_hook;
 #[cfg(unix)]
 mod daemon;
 mod git;
+mod install;
 mod menu;
 mod notify_cmd;
 #[cfg(unix)]
@@ -843,6 +845,10 @@ Usage:
                       (see `thel session --help`)
   thel attach [TERM]  Show a running terminal in this one and type into it,
                       e.g. over SSH from a phone (see `thel attach --help`)
+  thel install TARGET  Set up a program to work with thel, e.g.
+                      `thel install claude` so terminals resume their Claude
+                      Code conversation after a restart (`thel uninstall`
+                      undoes it; see `thel install --help`)
 
 Options:
   -h, --help          Show this help and exit
@@ -932,6 +938,14 @@ pub fn run() {
             notify_cmd::run(&argv[2..]);
             return;
         }
+        // `thel install|uninstall TARGET...`: set up programs to work with thel.
+        Some("install") => std::process::exit(install::run(&argv[2..], false)),
+        Some("uninstall") => std::process::exit(install::run(&argv[2..], true)),
+        // `thel hook claude`: what Claude Code's hooks run, not for people.
+        Some("hook") => std::process::exit(match argv.get(2).map(String::as_str) {
+            Some("claude") => claude_hook::hook(),
+            _ => 2,
+        }),
         // `thel session ...`: drive sessions and their notes from a terminal.
         Some("session") => std::process::exit(session::run(&argv[2..])),
         // `thel attach [TERMINAL]`: show a running terminal here, e.g. over SSH.
