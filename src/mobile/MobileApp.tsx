@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, MoreHorizontal, Plus } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, GitBranch, MoreHorizontal, Plus } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import {
   DropdownMenu,
@@ -456,8 +456,16 @@ function SessionRow({ session }: { session: PageSession }) {
       <Dot large state={running > 0 ? session.dot : "dormant"} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm">{session.name}</span>
-        <span className="block text-xs text-muted-foreground">
-          {running === 0 ? "Inactive" : `${running} of ${tabs.length} running`}
+        <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+          {session.branch && (
+            <>
+              <GitBranch className="size-3 shrink-0" />
+              {session.branch !== session.name && <span className="truncate">{session.branch}</span>}
+              {session.dirty && <span className="text-amber-500" aria-label="uncommitted changes">✱</span>}
+              <span aria-hidden>·</span>
+            </>
+          )}
+          <span className="shrink-0">{running === 0 ? "Inactive" : `${running} of ${tabs.length} running`}</span>
         </span>
       </span>
       <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
