@@ -74,8 +74,10 @@ export function MobileTerminal({
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const send = useRef<(data: string) => void>(() => {});
-  const [ctrl, setCtrl] = useState(false);
-  const ctrlRef = useRef(false);
+  // Ctrl applies to the next key ("once"), or to every key until tapped
+  // again ("lock").
+  const [ctrl, setCtrl] = useState<"off" | "once" | "lock">("off");
+  const ctrlRef = useRef<"off" | "once" | "lock">("off");
   const [ended, setEnded] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [selecting, setSelecting] = useState<{ text: string; at: number } | null>(null);
@@ -91,9 +93,9 @@ export function MobileTerminal({
   const refitRef = useRef<() => void>(() => {});
   const copiedTimer = useRef<ReturnType<typeof setTimeout>>();
 
-  const toggleCtrl = (on: boolean) => {
-    ctrlRef.current = on;
-    setCtrl(on);
+  const toggleCtrl = (to: "off" | "once" | "lock") => {
+    ctrlRef.current = to;
+    setCtrl(to);
   };
 
   useEffect(() => {
@@ -161,8 +163,8 @@ export function MobileTerminal({
       if (ws?.readyState === WebSocket.OPEN) ws.send(encoder.encode(data));
     };
     const onData = t.onData((d) => {
-      if (ctrlRef.current) {
-        toggleCtrl(false);
+      if (ctrlRef.current !== "off") {
+        if (ctrlRef.current === "once") toggleCtrl("off");
         d = withCtrl(d);
       }
       send.current(d);
@@ -428,10 +430,11 @@ export function MobileTerminal({
               <KeyButton {...key("\x1b")}>Esc</KeyButton>
               <KeyButton {...key("\t")}>Tab</KeyButton>
               <KeyButton
-                aria-pressed={ctrl}
-                className={ctrl ? "bg-primary text-primary-foreground" : ""}
+                aria-pressed={ctrl !== "off"}
+                aria-label={ctrl === "lock" ? "Ctrl, locked" : "Ctrl"}
+                className={ctrl === "lock" ? "bg-primary text-primary-foreground underline" : ctrl === "once" ? "bg-primary text-primary-foreground" : ""}
                 onPointerDown={(e) => e.preventDefault()}
-                onClick={() => toggleCtrl(!ctrl)}
+                onClick={() => toggleCtrl(ctrl === "off" ? "once" : ctrl === "once" ? "lock" : "off")}
               >
                 Ctrl
               </KeyButton>
