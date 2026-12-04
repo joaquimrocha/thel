@@ -7,6 +7,7 @@ import { TERMINAL_SCHEMES, DEFAULT_SCHEME, type TerminalSchemeId } from "@/lib/s
 import { arrow, bufferText, homeEnd, PAGE_DOWN, PAGE_UP, reconnectBudget, withCtrl } from "./keys";
 import { attachUrl } from "./api";
 import { CommandsSheet } from "./Commands";
+import { Dot } from "./Dot";
 import type { Look, PageTab } from "./sessions";
 
 function schemeOf(look?: Look | null) {
@@ -79,10 +80,13 @@ export function MobileTerminal({
   const [commands, setCommands] = useState(false);
   const [switching, setSwitching] = useState(false);
   const [fn, setFn] = useState(false);
-  const [down, setDown] = useState(false);
+  const [down, setDown] = useState<string | null>(null);
   const [copied, setCopied] = useState<boolean | null>(null);
   const [fontSize, setFontSize] = useState(storedFontSize);
+  // What a terminal made again, after Retry, starts with.
+  const fontSizeRef = useRef(fontSize);
   const refitRef = useRef<() => void>(() => {});
+  const copiedTimer = useRef<ReturnType<typeof setTimeout>>();
 
   const toggleCtrl = (on: boolean) => {
     ctrlRef.current = on;
@@ -93,7 +97,7 @@ export function MobileTerminal({
     const el = box.current;
     if (!el) return;
     const t = new Terminal({
-      fontSize: pane ? (look?.fontSize ?? PANE_FONT_SIZE) : storedFontSize(),
+      fontSize: pane ? (look?.fontSize ?? PANE_FONT_SIZE) : fontSizeRef.current,
       fontFamily: `${pane && look?.fontFamily ? `${look.fontFamily}, ` : ""}ui-monospace, Menlo, monospace, "thel Symbols"`,
       theme: schemeOf(look),
       scrollback: 2000,
@@ -109,17 +113,19 @@ export function MobileTerminal({
     let done = false;
     const allow = reconnectBudget();
     let downTimer: ReturnType<typeof setTimeout> | undefined;
+    let opened = false;
 
     const connect = () => {
       t.reset();
       const sock = new WebSocket(attachUrl(id, t.cols, t.rows));
       sock.binaryType = "arraybuffer";
       clearTimeout(downTimer);
-      downTimer = setTimeout(() => setDown(true), DOWN_AFTER_MS);
+      downTimer = setTimeout(() => setDown(opened ? "Reconnecting…" : "Connecting…"), DOWN_AFTER_MS);
       // The terminal may have been refit while the socket was connecting.
       sock.onopen = () => {
         clearTimeout(downTimer);
-        setDown(false);
+        setDown(null);
+        opened = true;
         sock.send(JSON.stringify({ cols: t.cols, rows: t.rows }));
       };
       let end: End | null = null;
@@ -131,7 +137,7 @@ export function MobileTerminal({
         if (done || ws !== sock) return;
         ws = null;
         clearTimeout(downTimer);
-        setDown(false);
+        setDown(null);
         if (end && !("lost" in end)) {
           done = true;
           setEnded(endMessage(end));
@@ -214,17 +220,20 @@ export function MobileTerminal({
     };
   }, [id, attempt, pane]);
 
-  useEffect(() => {
-    if (pane || !term.current || term.current.options.fontSize === fontSize) return;
-    term.current.options.fontSize = fontSize;
-    refitRef.current();
+  const zoom = (by: number) => {
+    const n = Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, fontSizeRef.current + by));
+    fontSizeRef.current = n;
+    setFontSize(n);
+    if (term.current) {
+      term.current.options.fontSize = n;
+      refitRef.current();
+    }
     try {
-      localStorage.setItem(FONT_SIZE_KEY, String(fontSize));
+      localStorage.setItem(FONT_SIZE_KEY, String(n));
     } catch {
       // Without storage the size lasts until the page closes.
     }
-  }, [fontSize, pane]);
-  const zoom = (by: number) => setFontSize((n) => Math.min(MAX_FONT_SIZE, Math.max(MIN_FONT_SIZE, n + by)));
+  };
 
   const scheme = look?.scheme;
   useEffect(() => {
@@ -258,7 +267,7 @@ export function MobileTerminal({
 
   const downNote = down && !ended && (
     <p role="status" className="absolute right-2 top-2 rounded bg-background/90 px-2 py-1 text-xs text-muted-foreground">
-      Reconnecting…
+      {down}
     </p>
   );
   const endedBox = ended && (
@@ -302,7 +311,7 @@ export function MobileTerminal({
           <ArrowLeft className="h-5 w-5" />
         </button>
         <button
-          aria-label="Switch tab"
+          aria-haspopup="dialog"
           disabled={tabs.length < 2}
           className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-1 text-left text-sm active:bg-muted disabled:active:bg-transparent"
           onPointerDown={(e) => e.preventDefault()}
@@ -364,7 +373,8 @@ export function MobileTerminal({
             onClick={() => {
               void copyAll(selecting.text, selectBox.current).then((ok) => {
                 setCopied(ok);
-                setTimeout(() => setCopied(null), 2000);
+                clearTimeout(copiedTimer.current);
+                copiedTimer.current = setTimeout(() => setCopied(null), 2000);
               });
             }}
           >
@@ -402,7 +412,7 @@ export function MobileTerminal({
           )}
           <KeyButton
             aria-pressed={fn}
-            aria-label="More keys"
+            aria-label="Fn, more keys"
             className={fn ? "bg-primary text-primary-foreground" : ""}
             onPointerDown={(e) => e.preventDefault()}
             onClick={() => setFn(!fn)}
@@ -438,7 +448,7 @@ export function MobileTerminal({
               >
                 <Check className={t.id === id ? "size-4 shrink-0" : "size-4 shrink-0 opacity-0"} />
                 <span className="min-w-0 flex-1 truncate">{t.name || "Terminal"}</span>
-                {t.busy && <span className="size-2 shrink-0 rounded-full bg-amber-400" aria-label="busy" />}
+                <Dot large state={t.dot} />
               </button>
             ))}
           </div>
