@@ -373,7 +373,7 @@ export function MobileTerminal({
           <KeyButton onClick={() => setSelecting(null)}>Done</KeyButton>
         </div>
       ) : (
-        <div className="grid grid-cols-6 gap-1 border-t border-border p-1 font-mono text-sm">
+        <div className="grid grid-cols-6 gap-1 border-t border-border p-1 font-mono text-sm [@media(orientation:landscape)_and_(max-height:500px)]:grid-cols-12 [@media(orientation:landscape)_and_(max-height:500px)]:[&>button]:py-1">
           {fn ? (
             <>
               <KeyButton {...key(() => homeEnd("home", appCursor()))}>Home</KeyButton>
