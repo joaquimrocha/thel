@@ -25,27 +25,25 @@ or a tab's name matches.
   too. The session and tab you pick stay in the page, and the window keeps
   showing its own. Ctrl+Shift+C copies the selection, and Ctrl+Shift+V
   pastes.
-- **On a phone**, the page goes a step at a time: the repo groups, a
-  group's sessions, a session's tabs, then the terminal, full screen with
-  two rows of keys a phone keyboard lacks or hides: Esc, Tab, Ctrl (applies
-  to the next key; a second tap keeps it on until a third), Ctrl+C, the arrows (hold one to repeat it) and Enter.
-  **Fn** swaps the top
-  row for Home, End, Page Up, Page Down, `|` and `~`. These keys scroll the
-  terminal back to the bottom, as typing does. **Select** shows the
-  terminal's text, scrollback included, as plain text: press and hold to
-  select it and copy it with the phone's own menu, or **Copy all**.
-  **Done** goes back to the
-  terminal. **Cmds** keeps the commands you run often, in that browser
-  only: **Run** types one and presses Enter, **Paste** only types it. A
-  field such as `{{branch}}` in a command is asked for each time.
-  While the page is open, a banner says when another tab finishes a
+- **On a phone**, the page goes a step at a time: the repo groups, a group's
+  sessions, a session's tabs, then the terminal, full screen with two rows
+  of keys a phone keyboard lacks or hides: Esc, Tab, Ctrl, Ctrl+C, the
+  arrows (hold one to repeat it) and Enter. Ctrl applies to the next key,
+  typed or on the bar; a second tap keeps it on until a third. **Fn** swaps
+  the top row for Home, End, Page Up, Page Down, `|` and `~`. These keys
+  scroll the terminal back to the bottom, as typing does. **Select** shows
+  the terminal's text, scrollback included, as plain text: press and hold to
+  select it and copy it with the phone's own menu, or **Copy all**. **Done**
+  goes back to the terminal. **Cmds** keeps the commands you run often, in
+  that browser only: **Run** types one and presses Enter, **Paste** only
+  types it. A field such as `{{branch}}` in a command is asked for each
+  time. While the page is open, a banner says when another tab finishes a
   command or needs attention; tap it to open that tab. The page sends no
-  notification while it is closed.
-  The terminal's name at the top lists the session's other running tabs,
-  to switch to one. **A−** and **A+** change the text size, kept by that
-  browser.
-  A tab's **⋯** renames or closes it. **New tab**, under a session's tabs, opens a tab that runs one
-  of thel's launchers, and shows it.
+  notification while it is closed. The terminal's name at the top lists the
+  session's other running tabs, to switch to one. **A−** and **A+** change
+  the text size, kept by that browser. A tab's **⋯** renames or closes it.
+  **New tab**, under a session's tabs, opens a tab that runs one of thel's
+  launchers, and shows it.
 
 ## On the home screen
 
