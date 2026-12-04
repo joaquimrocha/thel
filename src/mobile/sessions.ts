@@ -22,6 +22,8 @@ export interface Look {
 export interface PageLauncher {
   id: string;
   name: string;
+  /** What it runs; empty for a plain shell. */
+  command: string;
 }
 
 /** What one open thel window reports (windowReport in src/lib/phone.ts). */
