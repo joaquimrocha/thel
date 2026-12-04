@@ -7,6 +7,8 @@ mod daemon;
 mod git;
 mod menu;
 mod notify_cmd;
+#[cfg(unix)]
+mod notify_hook;
 mod opener;
 mod pty;
 mod session;
@@ -467,6 +469,51 @@ fn spawn_detached(command: String, args: Vec<String>, cwd: Option<String>) -> Re
             .map(|_| ())
             .map_err(|e| format!("failed to launch '{command}': {e}"))
     }
+}
+
+/// Runs the user's notification command (Settings > Notifications) for one
+/// notification on a thread of its own, and returns at once. `vars` become its
+/// `THEL_*` environment; see notify_hook for what is kept. A run that fails is
+/// logged; one that outlasts `RUN_TIMEOUT` is killed.
+#[tauri::command]
+fn run_notify_command(command: String, vars: std::collections::HashMap<String, String>) {
+    #[cfg(unix)]
+    {
+        let vars = notify_hook::env_vars(&vars);
+        std::thread::spawn(move || {
+            if let Err(e) = notify_hook::run(&command, &vars, notify_hook::RUN_TIMEOUT) {
+                eprintln!("[thel] the notification command {e}");
+            }
+        });
+    }
+    #[cfg(not(unix))]
+    let _ = (command, vars);
+}
+
+/// Runs the notification command once with sample values and waits for it, for
+/// the Test button. Ok when it exits 0; the error says how it failed and starts
+/// its stderr.
+#[tauri::command]
+async fn test_notify_command(command: String) -> Result<(), String> {
+    #[cfg(unix)]
+    return blocking(move || {
+        notify_hook::run(&command, notify_hook::SAMPLE, notify_hook::TEST_TIMEOUT)
+    })
+    .await;
+    #[cfg(not(unix))]
+    {
+        let _ = command;
+        Err("needs a Unix shell".into())
+    }
+}
+
+/// Whether any thel window has focus. A window's own focus state can't tell
+/// that the user is working in another thel window.
+#[tauri::command]
+fn any_window_focused(app: tauri::AppHandle) -> bool {
+    app.webview_windows()
+        .values()
+        .any(|w| w.is_focused().unwrap_or(false))
 }
 
 /// Whether the path exists and is a directory. Used to validate a typed folder
@@ -1000,6 +1047,9 @@ pub fn run() {
             dir_exists,
             program_exists,
             spawn_detached,
+            run_notify_command,
+            test_notify_command,
+            any_window_focused,
             complete_dir,
             monospace_font,
             notify,
