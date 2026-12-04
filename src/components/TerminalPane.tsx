@@ -941,7 +941,7 @@ export const TerminalPane = memo(function TerminalPane({
         } else if (msg.kind === "idle") {
           useSessions.getState().setIdle(tab.id, msg.idle);
         } else if (msg.kind === "agentsession") {
-          useSessions.getState().reportAgentSession(tab.id, msg.session, msg.source);
+          useSessions.getState().reportAgentSession(tab.id, msg.agent, msg.session, msg.source);
         } else {
           handleExit();
         }

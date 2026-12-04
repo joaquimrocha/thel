@@ -39,7 +39,7 @@ Communication over the Unix Domain Socket uses length-prefixed frames:
 
 1. **`CONTROL` (0)**: Holds serialized JSON structures.
    - **`Hello` / `HelloReply`**: Handshake verifying protocol compatibility.
-   - **`Command`**: Client actions (`Open`, `Resize`, `Detach`, `Kill`, `Status`, `AgentSession` from thel's Claude Code plugin, and for `thel attach`, `Attach` and `Terminals`).
+   - **`Command`**: Client actions (`Open`, `Resize`, `Detach`, `Kill`, `Status`, `AgentSession` from thel's agent plugins, and for `thel attach`, `Attach` and `Terminals`).
    - **`Event`**: Daemon notifications sent to clients (`TabExited`, `TabBusy`, `TabAgentSession`, `Error`). The daemon keeps a tab's last agent session and sends it again on attach.
 2. **`OUTPUT` (1)**: Streamed output from a terminal to connected clients.
    - Payload layout: `[u16 LE ID Length][Tab ID String][Raw Terminal Bytes]`

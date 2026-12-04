@@ -62,6 +62,7 @@ interface PersistedTerminal {
   launcher?: string;
   resumeArgs?: string[];
   agentSession?: string;
+  agent?: string;
 }
 
 // Project a live terminal down to just its persisted fields, dropping runtime
@@ -81,6 +82,7 @@ export function toPersistedTerminal(t: Terminal): PersistedTerminal {
     launcher: t.launcher,
     resumeArgs: t.resumeArgs,
     agentSession: t.agentSession,
+    agent: t.agent,
   };
 }
 
@@ -125,6 +127,7 @@ function restoreTerminal(t: PersistedTerminal): Terminal {
     launcher: t.launcher,
     resumeArgs: t.resumeArgs,
     agentSession: t.agentSession,
+    agent: t.agent,
   };
 }
 
@@ -293,7 +296,7 @@ function clonePersisted(sessions: Session[]): PersistedLayout {
         termIds.set(t.id, tid);
         // Fresh id so the copy is independent, and it starts its own program
         // rather than resuming the original's.
-        return { ...toPersistedTerminal(t), id: tid, agentSession: undefined };
+        return { ...toPersistedTerminal(t), id: tid, agentSession: undefined, agent: undefined };
       });
       return {
         id: gid,

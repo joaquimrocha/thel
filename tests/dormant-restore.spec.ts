@@ -107,21 +107,23 @@ const argsOf = (p: Page, id: string) =>
     id,
   );
 
-const report = (p: Page, id: string, source: string, session = CONVERSATION) =>
+const report = (p: Page, id: string, source: string, agent = "claude") =>
   p.evaluate(
-    ([tid, s, src]) =>
+    ([tid, s, src, a]) =>
       (window as never as {
-        __TAURI_INTERNALS__: { __agentSessionById: (i: string, s: string, src: string) => boolean };
-      }).__TAURI_INTERNALS__.__agentSessionById(tid, s, src),
-    [id, session, source],
+        __TAURI_INTERNALS__: {
+          __agentSessionById: (i: string, s: string, src: string, a: string) => boolean;
+        };
+      }).__TAURI_INTERNALS__.__agentSessionById(tid, s, src, a),
+    [id, CONVERSATION, source, agent],
   );
 
 // Opens a session, lets its terminal report `sources` in order, and returns
 // the args that terminal starts with under a fresh daemon.
-async function restartedArgs(page: Page, context: BrowserContext, sources: string[]) {
+async function restartedArgs(page: Page, context: BrowserContext, sources: string[], agent?: string) {
   const id = await createSession(page);
   await expect.poll(() => spawned(page)).toContain(id);
-  for (const source of sources) expect(await report(page, id, source)).toBe(true);
+  for (const source of sources) expect(await report(page, id, source, agent)).toBe(true);
   await page.waitForTimeout(500);
   await page.goto("about:blank");
   const again = await context.newPage();
@@ -134,6 +136,13 @@ test("a terminal's Claude conversation resumes under a fresh daemon", async ({ p
   await gotoApp(page);
   expect(await restartedArgs(page, context, ["startup"])).toMatch(
     new RegExp(`^-l -c claude --plugin-dir __THEL_CLAUDE_PLUGIN__ --resume ${CONVERSATION}; exec '.+'$`),
+  );
+});
+
+test("a Copilot conversation resumes with Copilot", async ({ page, context }) => {
+  await gotoApp(page);
+  expect(await restartedArgs(page, context, ["turn"], "copilot")).toContain(
+    `copilot --plugin-dir __THEL_COPILOT_PLUGIN__ --resume=${CONVERSATION};`,
   );
 });
 

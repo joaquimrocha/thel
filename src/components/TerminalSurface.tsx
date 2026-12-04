@@ -586,7 +586,7 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
         } else if (msg.kind === "idle") {
           setIdle(terminal.id, msg.idle);
         } else if (msg.kind === "agentsession") {
-          useSessions.getState().reportAgentSession(terminal.id, msg.session, msg.source);
+          useSessions.getState().reportAgentSession(terminal.id, msg.agent, msg.session, msg.source);
         } else {
           closeTerminal(terminal.id);
         }

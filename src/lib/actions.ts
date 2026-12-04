@@ -102,12 +102,12 @@ export async function closeTerminal(terminalId: string) {
       : await terminalCwd(terminalId)
           .catch(() => null)
           .finally(() => closing.delete(terminalId));
-    const { title, defaultTitle, renamed, command, args, zoom, muted, launcher, resumeArgs, agentSession } = t;
+    const { title, defaultTitle, renamed, command, args, zoom, muted, launcher, resumeArgs, agentSession, agent } = t;
     closedTerminals.push({
       sessionId: s.id,
       groupId: group.id,
       terminal: {
-        title, defaultTitle, renamed, command, args, zoom, muted, launcher, resumeArgs, agentSession,
+        title, defaultTitle, renamed, command, args, zoom, muted, launcher, resumeArgs, agentSession, agent,
         cwd: cwd || t.cwd,
       },
     });

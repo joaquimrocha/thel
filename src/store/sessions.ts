@@ -22,10 +22,11 @@ export interface Terminal {
   // The launcher's resume command, with __AGENT_SESSION_ID__ left for
   // spawnArgs.
   resumeArgs?: string[];
-  // The Claude Code conversation running in the terminal, as thel's Claude
-  // plugin reports it. A restart resumes it. A reopened terminal keeps the
-  // closed one's.
+  // The agent conversation running in the terminal, as thel's agent plugins
+  // report it, and the agent's command (claude, copilot, agy; claude when
+  // unset). A restart resumes it. A reopened terminal keeps the closed one's.
   agentSession?: string;
+  agent?: string;
   cwd?: string;
   exited?: boolean;
   exitCode?: number | null;
@@ -265,18 +266,26 @@ function newSession(init: SessionInit & { name: string }, terminals: Terminal[] 
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+// How each agent resumes a conversation, its id appended.
+const RESUME: Record<string, string> = {
+  claude: "claude --plugin-dir __THEL_CLAUDE_PLUGIN__ --resume ",
+  copilot: "copilot --plugin-dir __THEL_COPILOT_PLUGIN__ --resume=",
+  agy: "agy --resume ",
+};
+
 /** The args terminal `t` starts with when the daemon does not run it: with a
- * conversation to resume, its launcher's resume command, or else
- * `claude --resume` in its shell. Only a terminal thel made from a launcher
- * runs a shell that can take that. */
+ * conversation to resume, its launcher's resume command, or else the agent's
+ * own resume in its shell. Only a terminal thel made from a launcher runs a
+ * shell that can take that. */
 export function spawnArgs(
-  t: Pick<Terminal, "command" | "args" | "launcher" | "resumeArgs" | "agentSession">,
+  t: Pick<Terminal, "command" | "args" | "launcher" | "resumeArgs" | "agentSession" | "agent">,
 ): string[] {
   const id = t.agentSession;
-  if (!id || !UUID.test(id) || !t.launcher) return t.args;
+  const resume = RESUME[t.agent ?? "claude"];
+  if (!id || !UUID.test(id) || !t.launcher || !resume) return t.args;
   if (t.resumeArgs) return t.resumeArgs.map((a) => a.split("__AGENT_SESSION_ID__").join(id));
   const shell = t.command.replace(/'/g, `'\\''`);
-  return ["-l", "-c", `claude --plugin-dir __THEL_CLAUDE_PLUGIN__ --resume ${id}; exec '${shell}'`];
+  return ["-l", "-c", `${resume}${id}; exec '${shell}'`];
 }
 
 /** Terminal `id`, from whichever session holds it. */
@@ -473,7 +482,7 @@ export interface SessionState {
   wake: (terminalId: string) => void;
   // What the terminal's Claude Code hooks say of its conversation: `source`
   // is the SessionStart source, or "end" once the user quit Claude.
-  reportAgentSession: (terminalId: string, session: string, source: string) => void;
+  reportAgentSession: (terminalId: string, agent: string, session: string, source: string) => void;
   markInteracted: (terminalId: string) => void;
   // zoom = undefined resets the terminal to the default zoom.
   setZoom: (terminalId: string, zoom: number | undefined) => void;
@@ -1014,13 +1023,15 @@ export const useSessions = create<SessionState>((set, get) => ({
     }),
   wake: (terminalId) =>
     set((s) => patched(s, terminalId, { dormant: false })),
-  reportAgentSession: (terminalId, session, source) =>
+  reportAgentSession: (terminalId, agent, session, source) =>
     set((s) => {
       const t = s.sessions.flatMap(sessionTerminals).find((x) => x.id === terminalId);
-      if (!t || !UUID.test(session)) return s;
-      // The daemon already dropped a Claude started inside another one.
-      if (source !== "end") return patched(s, terminalId, { agentSession: session });
-      return t.agentSession === session ? patched(s, terminalId, { agentSession: undefined }) : s;
+      if (!t || !UUID.test(session) || !(agent in RESUME)) return s;
+      // The daemon already dropped an agent started inside another one.
+      if (source !== "end") return patched(s, terminalId, { agentSession: session, agent });
+      return t.agentSession === session
+        ? patched(s, terminalId, { agentSession: undefined, agent: undefined })
+        : s;
     }),
 
   markInteracted: (terminalId) =>

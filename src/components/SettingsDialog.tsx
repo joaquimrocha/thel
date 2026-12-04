@@ -52,7 +52,7 @@ import {
   type TerminalSchemeId,
 } from "@/lib/theme";
 import { isMac, runsDaemon } from "@/lib/platform";
-import { openUrl } from "@/lib/pty";
+import { agyPlugin, openUrl, setAgyPlugin } from "@/lib/pty";
 import { cn, inputClass } from "@/lib/utils";
 import { Logo } from "@/components/Logo";
 import { NotifyCommandSettings } from "@/components/NotifyCommandSettings";
@@ -125,6 +125,41 @@ function Toggle({
       </label>
       {help && <p className="pl-9 text-xs text-muted-foreground">{help}</p>}
     </Setting>
+  );
+}
+
+// Opt-in, since it is the one plugin thel installs: agy has no flag to load
+// one for a single run.
+function AgyPluginToggle() {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    agyPlugin().then(setOn, () => setOn(false));
+  }, []);
+  const change = (want: boolean) => {
+    setError("");
+    setAgyPlugin(want).then(
+      () => setOn(want),
+      (e: unknown) => setError(String(e)),
+    );
+  };
+  return (
+    <Toggle
+      label="Add thel's plugin to Antigravity"
+      find="agy antigravity agent plugin resume conversation hooks skill"
+      help={
+        <>
+          Links ~/.gemini/config/plugins/thel to thel's agy plugin, so a
+          restart resumes the conversation agy had in each launcher's terminal
+          and agy learns thel's CLI. It does nothing outside thel. Claude Code
+          and Copilot get theirs in thel's terminals without installing
+          anything.
+          {error && <span className="block text-destructive">{error}</span>}
+        </>
+      }
+      checked={!!on}
+      onChange={change}
+    />
   );
 }
 
@@ -580,6 +615,7 @@ export function SettingsDialog() {
             onChange={setSessionCli}
           />
         )}
+        {runsDaemon && <AgyPluginToggle />}
         <Section title="Saved layouts">
           <Setting find="saved layouts panes splits template preset">
             <LayoutsSettings />

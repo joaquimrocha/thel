@@ -202,10 +202,10 @@ function LauncherEditDialog({
         <p className="text-xs text-muted-foreground">
           __SESSION_DIR__, __SESSION_ID__ and __SESSION_NAME__ in the command
           are replaced with the session's directory, id and name when the
-          terminal starts. __THEL_CLAUDE_PLUGIN__ is thel's Claude Code
-          plugin folder: claude --plugin-dir __THEL_CLAUDE_PLUGIN__ lets thel
-          resume the conversation after a restart and teaches Claude thel's
-          CLI.
+          terminal starts. __THEL_CLAUDE_PLUGIN__ and __THEL_COPILOT_PLUGIN__
+          are thel's plugin folders for Claude Code and Copilot: pass one to
+          --plugin-dir and thel resumes the conversation after a restart, and
+          the agent learns thel's CLI.
         </p>
 
         <div className="mt-1 flex items-center justify-between gap-4">
@@ -234,10 +234,10 @@ function LauncherEditDialog({
               className={`${inputClass} font-mono text-xs`}
             />
             <p className="text-xs text-muted-foreground">
-              Runs instead of the command when a terminal with a Claude Code
+              Runs instead of the command when a terminal with an agent
               conversation starts again, after a restart or a reopen.
-              __AGENT_SESSION_ID__ is that conversation's id. Empty runs
-              claude --resume with it.
+              __AGENT_SESSION_ID__ is that conversation's id. Empty resumes it
+              with the agent that had it: claude, copilot or agy.
             </p>
           </>
         )}

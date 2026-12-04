@@ -204,34 +204,43 @@ Settings > Notifications, such as a `curl` to [ntfy](https://ntfy.sh).
 
 See [docs/notifications.md](docs/notifications.md) for the full details.
 
-## Claude Code plugin
+## Agent plugins
 
-thel keeps a Claude Code plugin in its data folder (`$XDG_DATA_HOME/thel`,
-`~/.local/share/thel`, or on macOS `~/Library/Application Support/thel`) and
-rewrites it each time it starts. Claude loads it with `--plugin-dir` for that
-run only, so nothing is installed into Claude's own config. It does two
-things:
+thel keeps a plugin for Claude Code, Copilot CLI and Antigravity (`agy`) in
+its data folder (`$XDG_DATA_HOME/thel`, `~/.local/share/thel`, or on macOS
+`~/Library/Application Support/thel`) and rewrites them each time it starts.
+Each does two things:
 
 - **Resumes conversations after a restart.** A reboot or a stopped daemon
   ends the programs in your terminals. The plugin's hooks tell thel which
-  conversation each terminal shows, following `/clear` and `/resume`. When
-  the terminal starts again it runs `claude --resume <id>` in its shell, or
-  its launcher's resume command with `__AGENT_SESSION_ID__` in it. Quitting
-  Claude yourself forgets the conversation, and a `claude -p` run from inside
-  another Claude is ignored.
-- **Teaches Claude thel's CLI**, with a `thel:thel` skill: opening sessions
+  conversation each launcher's terminal shows, following `/clear`, `/new`
+  and `/resume`. When the terminal starts again it resumes that
+  conversation in its shell with the same agent, or runs its launcher's
+  resume command with `__AGENT_SESSION_ID__` in it. Quitting Claude or
+  Copilot yourself forgets the conversation. An agent run from inside
+  another one, such as `claude -p`, is ignored.
+- **Teaches the agent thel's CLI**, with a `thel` skill: opening sessions
   and terminals, typing into and reading them, waiting on them, session
   notes and `thel notify`.
 
-thel's terminals put a `claude` shim first on `PATH` that adds the flag, so
-a `claude` you type gets the plugin. A shell startup file that puts its own
-folders before it, such as `~/.local/bin` where Claude usually lives, runs
-the real `claude` without it. For a launcher, name the plugin folder
-yourself:
+| Agent | How it loads the plugin |
+|---|---|
+| Claude Code | `--plugin-dir`, for that run only |
+| Copilot CLI | `--plugin-dir`, for that run only |
+| Antigravity | Settings > Sessions > Add thel's plugin to Antigravity links it into `~/.gemini/config/plugins/thel`. agy has no per-run flag. |
+
+thel's terminals put `claude` and `copilot` shims first on `PATH` that add
+the flag, so a `claude` you type gets the plugin. A shell startup file that
+puts its own folders before them, such as `~/.local/bin`, runs the real
+agent without it. For a launcher, name the plugin folder yourself:
 
 ```sh
 claude --plugin-dir __THEL_CLAUDE_PLUGIN__
+copilot --plugin-dir __THEL_COPILOT_PLUGIN__
 ```
+
+agy has no event for quitting, so a restart resumes its last conversation
+even after you quit it, until another agent's conversation replaces it.
 
 ## Driving thel from a terminal
 

@@ -1,8 +1,8 @@
+mod agents;
 #[cfg(unix)]
 mod attach;
 #[cfg(target_os = "linux")]
 mod cgroup;
-mod claude;
 #[cfg(unix)]
 mod daemon;
 mod git;
@@ -933,11 +933,8 @@ pub fn run() {
             notify_cmd::run(&argv[2..]);
             return;
         }
-        // `thel hook claude`: what thel's Claude Code plugin runs, not for people.
-        Some("hook") => std::process::exit(match argv.get(2).map(String::as_str) {
-            Some("claude") => claude::hook(),
-            _ => 2,
-        }),
+        // `thel hook <agent>`: what thel's agent plugins run, not for people.
+        Some("hook") => std::process::exit(argv.get(2).map_or(2, |a| agents::hook(a))),
         // `thel session ...`: drive sessions and their notes from a terminal.
         Some("session") => std::process::exit(session::run(&argv[2..])),
         // `thel attach [TERMINAL]`: show a running terminal here, e.g. over SSH.
@@ -967,7 +964,7 @@ pub fn run() {
         return;
     }
 
-    claude::write_plugin();
+    agents::write_plugins();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
@@ -1027,6 +1024,8 @@ pub fn run() {
             let _ = (app, event);
         })
         .invoke_handler(tauri::generate_handler![
+            agents::agy_plugin,
+            agents::set_agy_plugin,
             create_session,
             write_session,
             resize_session,

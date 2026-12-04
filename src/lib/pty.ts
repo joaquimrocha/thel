@@ -9,7 +9,7 @@ export type TermMsg =
   // The terminal has run nothing but its shell for a while, or stopped doing so.
   | { kind: "idle"; idle: boolean }
   // The Claude Code conversation in the terminal, from `thel hook claude`.
-  | { kind: "agentsession"; session: string; source: string }
+  | { kind: "agentsession"; agent: string; session: string; source: string }
   | { kind: "exit"; code: number | null };
 
 export interface CreateOpts {
@@ -91,6 +91,12 @@ export interface TerminalStatus {
 
 /** The ones among `ids` the daemon is running. The rest would start a new
  * process on attach. Empty when the daemon can't be reached. */
+/** Whether Antigravity's plugins folder links to thel's agy plugin. */
+export const agyPlugin = () => invoke<boolean>("agy_plugin");
+/** Adds or removes that link. Rejects with a message when something thel
+ * did not make is in the way. */
+export const setAgyPlugin = (on: boolean) => invoke<void>("set_agy_plugin", { on });
+
 export const liveTerminals = (ids: string[]) => invoke<string[]>("live_terminals", { ids });
 
 export const terminalStatus = (id: string) =>

@@ -328,6 +328,12 @@ function install(config: MockConfig) {
         const delay = Number(store.cwdDelayMs) || 0;
         return delay ? new Promise((done) => setTimeout(() => done(cwd), delay)) : cwd;
       }
+      // Whether agy's plugins folder links to thel's plugin.
+      case "agy_plugin":
+        return !!(w.__MOCK__ as Record<string, unknown>).agyPlugin;
+      case "set_agy_plugin":
+        (w.__MOCK__ as Record<string, unknown>).agyPlugin = args.on;
+        return null;
       case "spawn_detached":
         (w.__MOCK__ as Record<string, unknown>).lastDetached = args;
         return null;
@@ -629,10 +635,10 @@ function install(config: MockConfig) {
       send?.({ kind: "busy", busy });
       return !!send;
     },
-    // What a terminal's Claude Code hooks reported, through the daemon.
-    __agentSessionById: (id: string, session: string, source: string) => {
+    // What a terminal's agent hooks reported, through the daemon.
+    __agentSessionById: (id: string, session: string, source: string, agent = "claude") => {
       const send = termChannels.get(id);
-      send?.({ kind: "agentsession", session, source });
+      send?.({ kind: "agentsession", agent, session, source });
       return !!send;
     },
     // The daemon's pushed idle state for one terminal.

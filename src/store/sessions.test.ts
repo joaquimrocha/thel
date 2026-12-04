@@ -370,11 +370,12 @@ describe("agent sessions", () => {
   const A = "0b5a3a52-6a8e-4c43-9a43-35b1f6f4a0de";
   const B = "1c6b4b63-7b9f-4d54-8b54-46c2a7a5b1ef";
   const t1 = () => useSessions.getState().sessions[0].groups[0].terminals[0];
-  const report = (session: string, source: string) =>
-    useSessions.getState().reportAgentSession("t1", session, source);
+  const report = (session: string, source: string, agent = "claude") =>
+    useSessions.getState().reportAgentSession("t1", agent, session, source);
 
   test("a report sets the id, a switch replaces it, and only its own end clears it", () => {
     report("x; rm -rf ~", "startup");
+    report(A, "startup", "vim");
     expect(t1().agentSession).toBeUndefined();
     report(A, "startup");
     report(B, "clear");
@@ -383,6 +384,8 @@ describe("agent sessions", () => {
     expect(t1().agentSession).toBe(B);
     report(B, "end");
     expect(t1().agentSession).toBeUndefined();
+    report(A, "turn", "agy");
+    expect([t1().agentSession, t1().agent]).toEqual([A, "agy"]);
   });
 
   test("only a launcher's terminal resumes, with its resume command if it has one", () => {
@@ -391,6 +394,10 @@ describe("agent sessions", () => {
     const shell = { ...base, launcher: "shell" };
     expect(spawnArgs(shell)).toEqual(["-l", "-c", `claude --plugin-dir __THEL_CLAUDE_PLUGIN__ --resume ${A}; exec '/bin/bash'`]);
     expect(spawnArgs({ ...shell, agentSession: undefined })).toEqual([]);
+    expect(spawnArgs({ ...shell, agent: "copilot" })[2]).toBe(
+      `copilot --plugin-dir __THEL_COPILOT_PLUGIN__ --resume=${A}; exec '/bin/bash'`,
+    );
+    expect(spawnArgs({ ...shell, agent: "agy" })[2]).toBe(`agy --resume ${A}; exec '/bin/bash'`);
     expect(
       spawnArgs({ ...shell, resumeArgs: ["-l", "-c", "c -r __AGENT_SESSION_ID__; exec bash"] }),
     ).toEqual(["-l", "-c", `c -r ${A}; exec bash`]);
