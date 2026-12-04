@@ -130,7 +130,7 @@ pub fn is_daemon_arg() -> bool {
     std::env::args().any(|a| a == DAEMON_ARG)
 }
 
-fn app_dir_name() -> &'static str {
+pub(crate) fn app_dir_name() -> &'static str {
     if cfg!(debug_assertions) {
         "thel-dev"
     } else {
@@ -2006,7 +2006,7 @@ impl Daemon {
     // agent in a tab that already runs one is dropped too: it is most likely
     // `claude -p` run from inside the first.
     fn agent_session(&self, id: &str, session: String, source: String) {
-        if !crate::claude_hook::is_uuid(&session) {
+        if !crate::claude::is_uuid(&session) {
             return;
         }
         let tabs = self.tabs.lock();

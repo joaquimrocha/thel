@@ -204,22 +204,34 @@ Settings > Notifications, such as a `curl` to [ntfy](https://ntfy.sh).
 
 See [docs/notifications.md](docs/notifications.md) for the full details.
 
-## Resuming Claude Code after a restart
+## Claude Code plugin
 
-A reboot or a stopped daemon ends the programs in your terminals. To have a
-terminal that ran Claude Code pick its conversation up again, run once:
+thel keeps a Claude Code plugin in its data folder (`$XDG_DATA_HOME/thel`,
+`~/.local/share/thel`, or on macOS `~/Library/Application Support/thel`) and
+rewrites it each time it starts. Claude loads it with `--plugin-dir` for that
+run only, so nothing is installed into Claude's own config. It does two
+things:
+
+- **Resumes conversations after a restart.** A reboot or a stopped daemon
+  ends the programs in your terminals. The plugin's hooks tell thel which
+  conversation each terminal shows, following `/clear` and `/resume`. When
+  the terminal starts again it runs `claude --resume <id>` in its shell, or
+  its launcher's resume command with `__AGENT_SESSION_ID__` in it. Quitting
+  Claude yourself forgets the conversation, and a `claude -p` run from inside
+  another Claude is ignored.
+- **Teaches Claude thel's CLI**, with a `thel:thel` skill: opening sessions
+  and terminals, typing into and reading them, waiting on them, session
+  notes and `thel notify`.
+
+thel's terminals put a `claude` shim first on `PATH` that adds the flag, so
+a `claude` you type gets the plugin. A shell startup file that puts its own
+folders before it, such as `~/.local/bin` where Claude usually lives, runs
+the real `claude` without it. For a launcher, name the plugin folder
+yourself:
 
 ```sh
-thel install claude
+claude --plugin-dir __THEL_CLAUDE_PLUGIN__
 ```
-
-It adds a SessionStart and a SessionEnd hook to Claude's `settings.json`
-(under `$CLAUDE_CONFIG_DIR`, or `~/.claude`). They tell thel which
-conversation each terminal shows, following `/clear` and `/resume`. When the
-terminal starts again it runs `claude --resume <id>` in its shell, or its
-launcher's resume command with `__AGENT_SESSION_ID__` in it. Quitting Claude
-yourself forgets the conversation, and a `claude -p` run from inside another
-Claude is ignored. `thel uninstall claude` removes the hooks.
 
 ## Driving thel from a terminal
 

@@ -202,7 +202,10 @@ function LauncherEditDialog({
         <p className="text-xs text-muted-foreground">
           __SESSION_DIR__, __SESSION_ID__ and __SESSION_NAME__ in the command
           are replaced with the session's directory, id and name when the
-          terminal starts.
+          terminal starts. __THEL_CLAUDE_PLUGIN__ is thel's Claude Code
+          plugin folder: claude --plugin-dir __THEL_CLAUDE_PLUGIN__ lets thel
+          resume the conversation after a restart and teaches Claude thel's
+          CLI.
         </p>
 
         <div className="mt-1 flex items-center justify-between gap-4">
@@ -226,7 +229,7 @@ function LauncherEditDialog({
               value={resumeCommand}
               onChange={(e) => setResumeCommand(e.target.value)}
               onKeyDown={submitOnEnter}
-              placeholder="claude --resume __AGENT_SESSION_ID__"
+              placeholder="claude --plugin-dir __THEL_CLAUDE_PLUGIN__ --resume __AGENT_SESSION_ID__"
               spellCheck={false}
               className={`${inputClass} font-mono text-xs`}
             />
@@ -234,7 +237,7 @@ function LauncherEditDialog({
               Runs instead of the command when a terminal with a Claude Code
               conversation starts again, after a restart or a reopen.
               __AGENT_SESSION_ID__ is that conversation's id. Empty runs
-              claude --resume with it. Needs thel install claude.
+              claude --resume with it.
             </p>
           </>
         )}

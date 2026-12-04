@@ -389,7 +389,7 @@ describe("agent sessions", () => {
     const base = term("t", { command: "/bin/bash", args: [], agentSession: A });
     expect(spawnArgs(base)).toEqual([]);
     const shell = { ...base, launcher: "shell" };
-    expect(spawnArgs(shell)).toEqual(["-l", "-c", `claude --resume ${A}; exec '/bin/bash'`]);
+    expect(spawnArgs(shell)).toEqual(["-l", "-c", `claude --plugin-dir __THEL_CLAUDE_PLUGIN__ --resume ${A}; exec '/bin/bash'`]);
     expect(spawnArgs({ ...shell, agentSession: undefined })).toEqual([]);
     expect(
       spawnArgs({ ...shell, resumeArgs: ["-l", "-c", "c -r __AGENT_SESSION_ID__; exec bash"] }),

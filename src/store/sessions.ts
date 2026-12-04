@@ -22,9 +22,9 @@ export interface Terminal {
   // The launcher's resume command, with __AGENT_SESSION_ID__ left for
   // spawnArgs.
   resumeArgs?: string[];
-  // The Claude Code conversation running in the terminal, as its hooks
-  // report it (`thel hook claude`). A restart resumes it. A reopened
-  // terminal keeps the closed one's.
+  // The Claude Code conversation running in the terminal, as thel's Claude
+  // plugin reports it. A restart resumes it. A reopened terminal keeps the
+  // closed one's.
   agentSession?: string;
   cwd?: string;
   exited?: boolean;
@@ -275,7 +275,8 @@ export function spawnArgs(
   const id = t.agentSession;
   if (!id || !UUID.test(id) || !t.launcher) return t.args;
   if (t.resumeArgs) return t.resumeArgs.map((a) => a.split("__AGENT_SESSION_ID__").join(id));
-  return ["-l", "-c", `claude --resume ${id}; exec '${t.command.replace(/'/g, `'\\''`)}'`];
+  const shell = t.command.replace(/'/g, `'\\''`);
+  return ["-l", "-c", `claude --plugin-dir __THEL_CLAUDE_PLUGIN__ --resume ${id}; exec '${shell}'`];
 }
 
 /** Terminal `id`, from whichever session holds it. */

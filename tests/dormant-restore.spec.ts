@@ -133,7 +133,7 @@ async function restartedArgs(page: Page, context: BrowserContext, sources: strin
 test("a terminal's Claude conversation resumes under a fresh daemon", async ({ page, context }) => {
   await gotoApp(page);
   expect(await restartedArgs(page, context, ["startup"])).toMatch(
-    new RegExp(`^-l -c claude --resume ${CONVERSATION}; exec '.+'$`),
+    new RegExp(`^-l -c claude --plugin-dir __THEL_CLAUDE_PLUGIN__ --resume ${CONVERSATION}; exec '.+'$`),
   );
 });
 
