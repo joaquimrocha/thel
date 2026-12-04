@@ -32,6 +32,8 @@ export function hintLabels(n: number): string[] {
 export interface WrappedLine {
   row: number;
   parts: string[];
+  // The column each part starts at.
+  cols: number[];
 }
 
 /**
@@ -42,12 +44,12 @@ export interface WrappedLine {
  */
 export function findHints(lines: WrappedLine[], rows: number): Hint[] {
   const found: Omit<Hint, "label">[] = [];
-  for (const { row, parts } of lines) {
+  for (const { row, parts, cols } of lines) {
     const text = parts.join("");
     // The screen row and column of the character at `i` in `text`.
     const at = (i: number) => {
       const { part, index } = locate(parts, i);
-      return row + part < 0 ? { row: 0, col: 0 } : { row: row + part, col: index };
+      return row + part < 0 ? { row: 0, col: 0 } : { row: row + part, col: cols[part] + index };
     };
     const urls = [...text.matchAll(URL_RE)].map((m) => {
       // Closing punctuation after a URL is usually the sentence's.
