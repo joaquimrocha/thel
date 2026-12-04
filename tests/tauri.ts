@@ -325,6 +325,12 @@ function install(config: MockConfig) {
             string
           >)?.[String(args.id)] ?? null
         );
+      // Whether agy's plugins folder links to thel's plugin.
+      case "agy_plugin":
+        return !!(w.__MOCK__ as Record<string, unknown>).agyPlugin;
+      case "set_agy_plugin":
+        (w.__MOCK__ as Record<string, unknown>).agyPlugin = args.on;
+        return null;
       case "spawn_detached":
         (w.__MOCK__ as Record<string, unknown>).lastDetached = args;
         return null;

@@ -194,7 +194,9 @@ function LauncherEditDialog({
         <p className="text-xs text-muted-foreground">
           __SESSION_DIR__, __SESSION_ID__ and __SESSION_NAME__ in the command
           are replaced with the session's directory, id and name when the
-          terminal starts.
+          terminal starts. __THEL_CLAUDE_PLUGIN__ and __THEL_COPILOT_PLUGIN__
+          are thel's plugin folders for Claude Code and Copilot: pass one to
+          --plugin-dir and the agent learns thel's CLI.
         </p>
 
         <div className="mt-1 flex items-center justify-between gap-4">

@@ -124,10 +124,12 @@ async function makeTerminal(
   // launched (a GUI app, a background server) keeps running, and its output
   // stays visible. No command means a plain interactive shell. A no-shell
   // launcher isn't a terminal at all (see launchDetached) and never gets here.
-  if (commandLine) {
-    const line = substituteVars(commandLine, session, shQuote);
-    args = ["-l", "-c", `${line}; exec '${shell}'`];
-  }
+  const shellArgs = (cmd: string) => [
+    "-l",
+    "-c",
+    `${substituteVars(cmd, session, shQuote)}; exec '${shell}'`,
+  ];
+  if (commandLine) args = shellArgs(commandLine);
   return {
     id: crypto.randomUUID(),
     title: launcher.name,

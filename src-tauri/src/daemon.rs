@@ -130,7 +130,7 @@ pub fn is_daemon_arg() -> bool {
     std::env::args().any(|a| a == DAEMON_ARG)
 }
 
-fn app_dir_name() -> &'static str {
+pub(crate) fn app_dir_name() -> &'static str {
     if cfg!(debug_assertions) {
         "thel-dev"
     } else {

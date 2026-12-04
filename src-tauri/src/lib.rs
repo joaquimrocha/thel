@@ -1,3 +1,4 @@
+mod agents;
 #[cfg(unix)]
 mod attach;
 #[cfg(target_os = "linux")]
@@ -914,6 +915,8 @@ pub fn run() {
         return;
     }
 
+    agents::write_plugins();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
@@ -972,6 +975,8 @@ pub fn run() {
             let _ = (app, event);
         })
         .invoke_handler(tauri::generate_handler![
+            agents::agy_plugin,
+            agents::set_agy_plugin,
             create_session,
             write_session,
             resize_session,
