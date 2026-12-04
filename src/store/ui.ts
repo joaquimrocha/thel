@@ -127,6 +127,10 @@ interface UIState {
   collapsedRepos: string[];
   toggleRepoCollapsed: (repo: string) => void;
   expandRepo: (repo: string) => void;
+  // The sidebar's inactive rows the user opened (see InactiveFold). Shut on
+  // each start, so dozens of restored sessions stay out of the way.
+  openInactive: string[];
+  toggleInactive: (key: string) => void;
 
   // The session whose settings dialog (name + icon) is open (null = closed).
   sessionSettings: string | null;
@@ -316,6 +320,14 @@ export const useUI = create<UIState>((set) => ({
       writeCollapsedRepos(collapsedRepos);
       return { collapsedRepos };
     }),
+
+  openInactive: [],
+  toggleInactive: (key) =>
+    set((s) => ({
+      openInactive: s.openInactive.includes(key)
+        ? s.openInactive.filter((k) => k !== key)
+        : [...s.openInactive, key],
+    })),
 
   sessionSettings: null,
   openSessionSettings: (sessionId) => set({ sessionSettings: sessionId }),

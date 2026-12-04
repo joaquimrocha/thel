@@ -134,6 +134,11 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   the list. The move shortcut reorders a grouped session within its group, and
   an ungrouped one anywhere. Toggle it from the sidebar menu at the foot of the
   panel.
+- **Inactive sessions.** A session that runs nothing, such as one not shown
+  since a reboot, folds into an **Inactive** row at the end of its repo group,
+  or of the sidebar, shut by default. **Make inactive** in a session's menu
+  ends its programs (asking first while a command runs) and keeps its tabs.
+  Showing it again starts them.
 - **Session notes.** A markdown scratchpad docked beside each session, with
   tickable checklists. Notes live with the session and go when it does.
   `thel session note` reads and edits them from a terminal.

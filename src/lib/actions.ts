@@ -96,6 +96,23 @@ export async function closeTerminalConfirmed(terminalId: string) {
   }
 }
 
+/** Make a session inactive: end its programs and keep its tabs, to start
+ * again when shown. Confirms first if a command is running. */
+export async function makeSessionInactive(sessionId: string) {
+  const { sessions, sleepSession } = useSessions.getState();
+  const session = sessions.find((s) => s.id === sessionId);
+  if (!session) return;
+  const live = sessionTerminals(session).filter((t) => !t.exited && !t.dormant);
+  const busy = (await Promise.all(live.map((t) => terminalBusy(t.id).catch(() => false)))).some(Boolean);
+  if (!busy) return sleepSession(sessionId);
+  useUI.getState().requestConfirm({
+    title: `Make “${session.name}” inactive?`,
+    description: "A command is still running in this session. Making it inactive ends it.",
+    confirmLabel: "Make inactive",
+    onConfirm: () => sleepSession(sessionId),
+  });
+}
+
 /** Close a session, always confirming. When its directory is a linked git
  * worktree, the dialog offers to remove it too (warning when it has
  * uncommitted/untracked changes that a removal would discard). */
@@ -399,13 +416,17 @@ export function resetActiveTerminalZoom() {
 }
 
 /** Cycle the active session (+1 next, -1 prev), in sidebar order. Folded
- * repo groups are skipped, so cycling doesn't spring one open; if every
+ * repo groups and inactive rows are skipped, so cycling doesn't spring one
+ * open or start an inactive session; if every
  * session is hidden that way, falls back to the full order. */
 export function cycleSession(dir: 1 | -1) {
   const { sessions, activeSessionId, setActiveSession } = useSessions.getState();
   const grouping = usePrefs.getState().groupSessionsByRepo;
-  const collapsedRepos = useUI.getState().collapsedRepos;
-  const order = sessionsInDisplayOrder(sessions, grouping, collapsedRepos);
+  const { collapsedRepos, openInactive } = useUI.getState();
+  const order = sessionsInDisplayOrder(sessions, grouping, collapsedRepos, {
+    activeId: activeSessionId,
+    open: openInactive,
+  });
   if (order.length === 0) return;
 
   const i = order.findIndex((x) => x.id === activeSessionId);

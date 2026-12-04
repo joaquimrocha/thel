@@ -20,11 +20,16 @@ test("a fresh daemon starts only the terminals on screen", async ({ page, contex
   await again.waitForTimeout(1000);
   expect(await spawned(again)).toEqual([second]);
   const rows = again.locator("[data-session-list] [data-row-id]");
-  await expect(rows.first().getByRole("img", { name: "Not started" })).toBeVisible();
+  await expect(rows).toHaveCount(1);
+  const inactive = again.getByRole("button", { name: /^Inactive\s*1$/ });
+  await expect(inactive).toHaveAttribute("aria-expanded", "false");
+  await inactive.click();
+  await expect(rows.nth(1).getByRole("img", { name: "Not started" })).toBeVisible();
 
-  await rows.first().click();
+  await rows.nth(1).click();
   await expect.poll(() => spawned(again)).toEqual([second, first]);
   await expect(again.getByRole("img", { name: "Not started" })).toHaveCount(0);
+  await expect(again.getByRole("button", { name: /^Inactive/ })).toHaveCount(0);
 });
 
 test("a daemon that kept running reattaches every terminal", async ({ page, context }) => {
@@ -65,4 +70,51 @@ test("the phone page starts a terminal that waits to be shown, without showing i
   await expect(again.getByRole("img", { name: "Not started" })).toHaveCount(0);
   await expect(again.locator(`[data-terminal-pane="${first}"]`)).toHaveCount(0);
   await expect(again.locator(`[data-terminal-pane="${second}"]`)).toBeVisible();
+});
+
+test("Make inactive ends a session's terminals until it is shown again", async ({ page }) => {
+  await gotoApp(page);
+  const first = await createSession(page);
+  const second = await createSession(page);
+  const killed = () =>
+    page.evaluate(() => (window as never as { __MOCK__: { killed?: string[] } }).__MOCK__.killed ?? []);
+  const shown = () => page.locator("[data-terminal-pane]").first().getAttribute("data-terminal-pane");
+  expect(await shown()).toBe(second);
+  const rows = page.locator("[data-session-list] [data-row-id]");
+  await expect(rows).toHaveCount(2);
+
+  await rows.last().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Make inactive" }).click();
+  await expect.poll(killed).toEqual([second]);
+  await expect.poll(shown).toBe(first);
+  await expect(rows).toHaveCount(1);
+  const inactive = page.getByRole("button", { name: /^Inactive\s*1$/ });
+  await inactive.click();
+  await rows.last().click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Close" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Make inactive" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await rows.last().click();
+  await expect.poll(shown).toBe(second);
+  await expect(page.getByRole("button", { name: /^Inactive/ })).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "Not started" })).toHaveCount(0);
+});
+
+test("Make inactive asks first while a command runs", async ({ page }) => {
+  await gotoApp(page, { terminalBusy: true });
+  await createSession(page);
+  await page.locator("[data-session-list] [data-row-id]").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Make inactive" }).click();
+  await expect(page.getByText("A command is still running in this session. Making it inactive ends it.")).toBeVisible();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("button", { name: /^Inactive/ })).toHaveCount(0);
+});
+
+test("with every session inactive, the window says how to start one", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await page.locator("[data-session-list] [data-row-id]").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Make inactive" }).click();
+  await expect(page.getByText("Every session is inactive. Pick one in the sidebar to start it.")).toBeVisible();
 });
