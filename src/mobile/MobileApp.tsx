@@ -461,7 +461,11 @@ function SessionRow({ session }: { session: PageSession }) {
             <>
               <GitBranch className="size-3 shrink-0" />
               {session.branch !== session.name && <span className="truncate">{session.branch}</span>}
-              {session.dirty && <span className="text-amber-500" aria-label="uncommitted changes">✱</span>}
+              {session.dirty && (
+                <span role="img" className="text-amber-500" aria-label="uncommitted changes">
+                  ✱
+                </span>
+              )}
               <span aria-hidden>·</span>
             </>
           )}
@@ -587,29 +591,11 @@ type TabAction = { action: "rename-tab"; terminal: string; name: string } | { ac
 
 /** Rename or close a tab. Closing one that runs a command asks first. */
 function TabOptions({ tab, onClose, onAction }: { tab: PageTab | null; onClose: () => void; onAction: (a: TabAction) => void }) {
-  const [name, setName] = useState("");
-  useEffect(() => setName(tab?.name ?? ""), [tab]);
   return (
     <Dialog open={tab !== null} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-sm gap-3 rounded-lg">
         <DialogTitle>{tab?.name || "Terminal"}</DialogTitle>
-        <form
-          className="flex gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (tab && name.trim()) onAction({ action: "rename-tab", terminal: tab.id, name: name.trim() });
-          }}
-        >
-          <input
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            aria-label="Tab name"
-            className="min-w-0 flex-1 rounded border border-border bg-muted px-2 py-1.5 text-sm outline-none focus:border-primary"
-          />
-          <button type="submit" disabled={!name.trim()} className="rounded border border-border px-3 text-sm disabled:opacity-50">
-            Rename
-          </button>
-        </form>
+        {tab && <RenameTab key={tab.id} tab={tab} onRename={(name) => onAction({ action: "rename-tab", terminal: tab.id, name })} />}
         <button
           className="rounded border border-destructive px-3 py-2 text-sm text-destructive active:bg-muted"
           onClick={() => {
@@ -622,6 +608,30 @@ function TabOptions({ tab, onClose, onAction }: { tab: PageTab | null; onClose: 
         </button>
       </DialogContent>
     </Dialog>
+  );
+}
+
+function RenameTab({ tab, onRename }: { tab: PageTab; onRename: (name: string) => void }) {
+  const [name, setName] = useState(tab.name);
+  const next = name.trim();
+  return (
+    <form
+      className="flex gap-2"
+      onSubmit={(e) => {
+        e.preventDefault();
+        if (next && next !== tab.name) onRename(next);
+      }}
+    >
+      <input
+        value={name}
+        onChange={(e) => setName(e.target.value)}
+        aria-label="Tab name"
+        className="min-w-0 flex-1 rounded border border-border bg-muted px-2 py-1.5 text-sm outline-none focus:border-primary"
+      />
+      <button type="submit" disabled={!next || next === tab.name} className="rounded border border-border px-3 text-sm disabled:opacity-50">
+        Rename
+      </button>
+    </form>
   );
 }
 
