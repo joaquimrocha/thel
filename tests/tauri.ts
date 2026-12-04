@@ -46,6 +46,8 @@ export interface MockConfig {
   phone?: { url: string | null } | { error: string };
   // web_get_cert: the error it fails with; unset, it gets a certificate.
   certError?: string;
+  // test_notify_command fails with this message (default: it exits 0).
+  notifyTestError?: string;
   // worktree_info response (whether the session dir is a linked worktree).
   // Unset: derived from `git` (root = main checkout, "<root>.x" = linked).
   worktreeInfo?: { is_linked: boolean; path: string; main: string } | null;
@@ -479,6 +481,16 @@ function install(config: MockConfig) {
           return { is_linked: cwd !== g.root, path: cwd, main: g.root };
         return null;
       }
+      case "run_notify_command": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        ((store.notifyRuns ??= []) as unknown[]).push(args);
+        return null;
+      }
+      case "any_window_focused":
+        return false;
+      case "test_notify_command":
+        if (m.notifyTestError) throw m.notifyTestError;
+        return null;
       case "remove_worktree": {
         const store = w.__MOCK__ as Record<string, unknown>;
         const list = (store.removed as unknown[]) || [];

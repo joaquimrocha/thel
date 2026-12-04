@@ -55,6 +55,7 @@ import { isMac, runsDaemon } from "@/lib/platform";
 import { openUrl } from "@/lib/pty";
 import { cn, inputClass } from "@/lib/utils";
 import { Logo } from "@/components/Logo";
+import { NotifyCommandSettings } from "@/components/NotifyCommandSettings";
 
 // What a closing window does to the terminals it was showing. The hint below the
 // choices describes the selected one.
@@ -627,6 +628,13 @@ export function SettingsDialog() {
             <TriggersSettings />
           </Setting>
         </Section>
+        {runsDaemon && (
+          <Section title="Notification command">
+            <Setting find="run command shell script push phone ntfy curl away">
+              <NotifyCommandSettings />
+            </Setting>
+          </Section>
+        )}
         <Setting find="thel notify script notifications">
           <p className="text-xs text-muted-foreground">
             Notify from a script with{" "}

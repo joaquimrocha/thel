@@ -218,3 +218,99 @@ test("a session that notifies moves to the top when the setting is on", async ({
   await emitTerminal(page, middleTerminal!, "\x1b]9;second\x07");
   await expect(rows.first()).toHaveAttribute("data-row-id", order[1]!);
 });
+
+const notifyRuns = (page: Page) =>
+  page.evaluate(
+    () =>
+      ((window as unknown as { __MOCK__: { notifyRuns?: unknown[] } }).__MOCK__
+        .notifyRuns ?? []) as { command: string; vars: Record<string, string> }[],
+  );
+
+async function setNotifyCommand(page: Page, command: string) {
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Notifications" }).click();
+  await page.getByLabel("Run a command on each notification").fill(command);
+}
+
+test("the notification command runs for a notification while you are away", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  const firstId = await createBackgroundSession(page);
+  await setNotifyCommand(page, 'curl -d "$THEL_BODY" ntfy.sh/t');
+  await page.keyboard.press("Escape");
+
+  await fireWindow(page, "blur");
+  await emitTerminal(page, firstId, "\x1b]9;Task complete\x07");
+  await expect.poll(() => notifyRuns(page)).toHaveLength(1);
+  const [run] = await notifyRuns(page);
+  expect(run.command).toBe('curl -d "$THEL_BODY" ntfy.sh/t');
+  expect(run.vars).toMatchObject({
+    THEL_KIND: "message",
+    THEL_BODY: "Task complete",
+    THEL_TERMINAL: firstId,
+    THEL_COUNT: "1",
+  });
+});
+
+test("the notification command waits while you are at thel in away mode", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  const firstId = await createBackgroundSession(page);
+  await setNotifyCommand(page, "true");
+  await page.keyboard.press("Escape");
+
+  await emitTerminal(page, firstId, "\x1b]9;Task complete\x07");
+  await expect(firstSessionDot(page)).toBeVisible();
+  // Well past the 1.2 s a run waits to merge a burst.
+  await page.waitForTimeout(3000);
+  expect(await notifyRuns(page)).toHaveLength(0);
+});
+
+test("the notification command runs while you are at thel in always mode", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  const firstId = await createBackgroundSession(page);
+  await setNotifyCommand(page, "true");
+  await page.getByRole("radio", { name: "Always" }).click();
+  await page.keyboard.press("Escape");
+
+  await emitTerminal(page, firstId, "\x1b]9;Task complete\x07");
+  await expect.poll(() => notifyRuns(page)).toHaveLength(1);
+});
+
+test("testing the notification command shows how it went", async ({ page }) => {
+  await gotoApp(page, { notifyTestError: "exited with status 6: curl: (6) Could not resolve host" });
+  await setNotifyCommand(page, "curl -d hi nope.invalid");
+  await page.getByRole("button", { name: "Test" }).click();
+  await expect(page.getByRole("status")).toHaveText(
+    "It exited with status 6: curl: (6) Could not resolve host",
+  );
+});
+
+test("a successful notification command test says so", async ({ page }) => {
+  await gotoApp(page);
+  await setNotifyCommand(page, "true");
+  await expect(page.getByRole("radio", { name: "When I'm away" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  await page.getByRole("button", { name: "Test" }).click();
+  await expect(page.getByRole("status")).toHaveText("Ran fine (exit status 0).");
+});
+
+test("the away minutes field can be cleared and retyped", async ({ page }) => {
+  await gotoApp(page);
+  await setNotifyCommand(page, "true");
+  const minutes = page.getByLabel("Minutes without input");
+  await minutes.fill("");
+  await expect(minutes).toHaveValue("");
+  await minutes.fill("12");
+  await minutes.press("Enter");
+  await expect(minutes).toHaveValue("12");
+  await minutes.fill("500");
+  await minutes.blur();
+  await expect(minutes).toHaveValue("120");
+});

@@ -199,6 +199,9 @@ Code in `settings.json`:
 Now every finished task pings you in Claude's tab, even in the background. thel
 also picks up bells and OSC 9 / 777 / 99 notification escapes from any program.
 
+To get them on your phone, set a command to run on each notification in
+Settings > Notifications, such as a `curl` to [ntfy](https://ntfy.sh).
+
 See [docs/notifications.md](docs/notifications.md) for the full details.
 
 ## Driving thel from a terminal

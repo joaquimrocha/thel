@@ -113,6 +113,63 @@ that terminal for 5 seconds, so a program repainting the same line notifies
 once. Old output replayed when a terminal reattaches does not fire, and a
 muted terminal never does.
 
+## Run a command on each notification
+
+**Settings → Notifications → Notification command** runs a shell
+command for every notification thel raises, so you can forward it to your
+phone or anywhere else. With [ntfy](https://ntfy.sh):
+
+```sh
+curl -s -H "Title: $THEL_TITLE" -d "$THEL_BODY" https://ntfy.sh/<long-random-topic>
+```
+
+thel runs it with `/bin/sh -c`, with the notification in these variables:
+
+| Variable | Holds |
+|---|---|
+| `THEL_TITLE` | session › terminal |
+| `THEL_BODY` | what happened, or the program's own message |
+| `THEL_KIND` | `bell`, `idle` (command finished), `waiting` (agent waiting) or `message` |
+| `THEL_SESSION`, `THEL_TERMINAL` | the session and terminal ids |
+| `THEL_COUNT` | how many notifications this run stands for |
+
+When it runs:
+
+- **When I'm away** (default): while no thel window is focused, or after a
+  number of minutes (default 5) with no key, click or scroll in any of them.
+- **Always**: for every notification.
+
+A terminal on screen in a focused window does not notify, since you can see
+it. With a command set, it starts notifying once you count as away, so an
+agent that finishes while you are gone reaches you even if thel stayed in
+front. Such a terminal then also gets its attention dot and panel entry, so
+you can see on your return what happened.
+
+Notifications that come close together run the command once, with the latest
+one and `THEL_COUNT` set, and the command runs at most once every 10 seconds.
+**Test** runs it once with sample values and shows its exit status and the
+start of its stderr. Real runs discard their output and log a failure to
+thel's stderr. A run still going after 60 seconds is killed, along with
+anything it started, so give `curl` a `--max-time` below that. On
+macOS, an app opened from the Finder gets a short `PATH`, so give programs
+outside `/usr/bin` by full path.
+
+Things to know:
+
+- The values come from whatever runs in the terminal. Any text printed there
+  can carry a notification escape or set the title, including a file you `cat`
+  or a repo's `git log`. thel passes them only as variables (never into the
+  command line), removes control characters and cuts each at 1 KiB, so they
+  are data, never code. Quote them anyway (`"$THEL_BODY"`), as anything else
+  would split or glob them.
+- They can hold agent output, paths and repo names, and the service you send
+  them to sees them. ntfy has no end-to-end encryption, and a topic on the
+  public ntfy.sh server is readable by anyone who knows its name. Pick a long
+  random topic, self-host, or send only `$THEL_KIND`.
+- It needs a thel window open and the computer awake. The window is what
+  detects notifications, so with every window closed nothing runs, not even
+  for `thel notify`.
+
 ## Muting a terminal
 
 A terminal that keeps crying wolf (a slow compile, a chatty log) can be muted

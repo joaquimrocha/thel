@@ -52,6 +52,9 @@ function toScheme(v: unknown): TerminalSchemeId {
     ? (v as TerminalSchemeId)
     : DEFAULT_SCHEME;
 }
+const NOTIFY_COMMAND_KEY = "thel.notifyCommand";
+const NOTIFY_COMMAND_WHEN_KEY = "thel.notifyCommandWhen";
+const NOTIFY_AWAY_MINUTES_KEY = "thel.notifyAwayMinutes";
 
 // Prefs live in localStorage shared by every app window, but each window caches
 // them in its own store. We broadcast each change so the others update live
@@ -134,6 +137,24 @@ function toSessionsOnClose(v: string | null): SessionsOnClose {
 function readSessionsOnClose(): SessionsOnClose {
   if (typeof localStorage === "undefined") return "keep";
   return toSessionsOnClose(localStorage.getItem(SESSIONS_ON_CLOSE_KEY));
+}
+
+/** When the notification command runs: only while the user is away from thel
+ * (window unfocused, or no input for a while), or for every notification. */
+export type NotifyCommandWhen = "away" | "always";
+
+/** Range of the "away after" setting, in minutes. */
+export const AWAY_MINUTES_MIN = 1;
+export const AWAY_MINUTES_MAX = 120;
+
+function clampAwayMinutes(n: number): number {
+  if (!Number.isFinite(n)) return 5;
+  return Math.min(AWAY_MINUTES_MAX, Math.max(AWAY_MINUTES_MIN, Math.round(n)));
+}
+
+function readStr(key: string, def: string): string {
+  if (typeof localStorage === "undefined") return def;
+  return localStorage.getItem(key) ?? def;
 }
 
 interface PrefsState {
@@ -237,6 +258,15 @@ interface PrefsState {
   /** Serve the phone page to the user's tailnet (see docs/phone.md). */
   phoneAccess: boolean;
   setPhoneAccess: (on: boolean) => void;
+  // Shell command run for each notification, with the notification in THEL_*
+  // env vars (e.g. a curl to a push service). Empty is off.
+  notifyCommand: string;
+  setNotifyCommand: (value: string) => void;
+  notifyCommandWhen: NotifyCommandWhen;
+  setNotifyCommandWhen: (value: NotifyCommandWhen) => void;
+  // Minutes without input to thel after which the user counts as away.
+  notifyAwayMinutes: number;
+  setNotifyAwayMinutes: (value: number) => void;
 }
 
 export const usePrefs = create<PrefsState>((set) => ({
@@ -410,6 +440,23 @@ export const usePrefs = create<PrefsState>((set) => ({
     persistBool(PHONE_ACCESS_KEY, phoneAccess);
     set({ phoneAccess });
   },
+  notifyCommand: readStr(NOTIFY_COMMAND_KEY, ""),
+  setNotifyCommand: (notifyCommand) => {
+    persistStr(NOTIFY_COMMAND_KEY, notifyCommand);
+    set({ notifyCommand });
+  },
+  notifyCommandWhen:
+    readStr(NOTIFY_COMMAND_WHEN_KEY, "away") === "always" ? "always" : "away",
+  setNotifyCommandWhen: (notifyCommandWhen) => {
+    persistStr(NOTIFY_COMMAND_WHEN_KEY, notifyCommandWhen);
+    set({ notifyCommandWhen });
+  },
+  notifyAwayMinutes: clampAwayMinutes(Number(readStr(NOTIFY_AWAY_MINUTES_KEY, "5"))),
+  setNotifyAwayMinutes: (value) => {
+    const notifyAwayMinutes = clampAwayMinutes(value);
+    persistNum(NOTIFY_AWAY_MINUTES_KEY, notifyAwayMinutes);
+    set({ notifyAwayMinutes });
+  },
 }));
 
 // Apply a change received from another window. Reuses the public setters (under
@@ -453,6 +500,11 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
     usePrefs.getState().setSessionLayouts(parseLayouts(String(v ?? ""))),
   [TRIGGERS_KEY]: (v) =>
     usePrefs.getState().setOutputTriggers(parseTriggers(String(v ?? ""))),
+  [NOTIFY_COMMAND_KEY]: (v) => usePrefs.getState().setNotifyCommand(String(v)),
+  [NOTIFY_COMMAND_WHEN_KEY]: (v) =>
+    usePrefs.getState().setNotifyCommandWhen(v === "always" ? "always" : "away"),
+  [NOTIFY_AWAY_MINUTES_KEY]: (v) =>
+    usePrefs.getState().setNotifyAwayMinutes(Number(v)),
 };
 
 /** Mirror preference changes made in other app windows. No-op outside Tauri. */

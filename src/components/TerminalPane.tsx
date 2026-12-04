@@ -34,6 +34,7 @@ import {
   AGENT_QUIET_MS,
   type TerminalActivity,
 } from "@/lib/termActivity";
+import { idleAway } from "@/lib/notifyCommand";
 import { appFocused, onFocusGained } from "@/lib/focus";
 import { isMac } from "@/lib/platform";
 import { findPaths, locate, openPath, wrappedLine } from "@/lib/pathLinks";
@@ -366,9 +367,10 @@ export const TerminalPane = memo(function TerminalPane({
   const clearNotifications = useNotifications((s) => s.clearForTerminal);
 
   // Read inside event handlers that were registered once; these change over the
-  // pane's life. A terminal is "watched" when it's visible on screen AND the app
-  // window is focused; otherwise activity warrants a notification (this is what
-  // makes a terminal notify when it's a background tab or you've switched apps).
+  // pane's life. A terminal is "watched" when it's visible on screen, the app
+  // window is focused, and you haven't gone idle long enough to count as away;
+  // otherwise activity warrants a notification (this is what makes a terminal
+  // notify when it's a background tab, you've switched apps, or you've left).
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const focusedRef = useRef(focused);
@@ -382,7 +384,7 @@ export const TerminalPane = memo(function TerminalPane({
   const zoom = tab.zoom ?? defaultZoom;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
-  const watched = () => visibleRef.current && appFocused();
+  const watched = () => visibleRef.current && appFocused() && !idleAway();
   // The shared notification state machine (replay gate, bell debounce, idle
   // "finished" alert, busy→working edge). Created in the mount effect and fed by
   // the session callbacks; the visibility/resize effects also reach it.
