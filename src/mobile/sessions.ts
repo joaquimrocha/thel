@@ -176,6 +176,15 @@ export function buildProfiles(o: Overview): PageProfile[] {
 
 export const sessionTabs = (s: PageSession): PageTab[] => s.groups.flatMap((g) => g.tabs);
 
+// Most urgent first: what a group's one dot shows of its sessions.
+const URGENCY: DotState[] = ["attention", "busy", "running", "idle", "dormant", "exited", "none"];
+
+/** The dot for a repo group: the most urgent of its active sessions'. */
+export function groupDot(sessions: PageSession[]): DotState {
+  const dots = sessions.filter(isActive).map((s) => s.dot);
+  return URGENCY.find((d) => dots.includes(d)) ?? "dormant";
+}
+
 /** A session with a running terminal. The others are inactive. */
 export const isActive = (s: PageSession) => sessionTabs(s).some((t) => t.running);
 

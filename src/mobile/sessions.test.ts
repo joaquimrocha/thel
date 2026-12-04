@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildProfiles,
+  groupDot,
   isActive,
   LOOSE,
   profileItems,
@@ -101,5 +102,15 @@ describe("shares", () => {
     expect(shares({ t: "split", dir: "row", children: [leaf, leaf], sizes: [3, 1] })).toEqual([3, 1]);
     expect(shares({ t: "split", dir: "row", children: [leaf, leaf], sizes: [3] })).toEqual([1, 1]);
     expect(shares({ t: "split", dir: "col", children: [leaf, leaf], sizes: [0, 1] })).toEqual([1, 1]);
+  });
+});
+
+describe("groupDot", () => {
+  it("shows the most urgent dot of the group's active sessions", () => {
+    const [p] = buildProfiles(overview);
+    const backend = p.sessions.filter((s) => s.group?.name === "backend");
+    expect(groupDot(backend)).toBe("running");
+    expect(groupDot(backend.map((s, i) => (i === 0 ? { ...s, dot: "attention" as const } : s)))).toBe("attention");
+    expect(groupDot(backend.filter((s) => !isActive(s)))).toBe("dormant");
   });
 });
