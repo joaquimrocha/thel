@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { buildProfiles, sessionTabs, type Overview, type PageProfile } from "./sessions";
+import { buildProfiles, sessionTabs, type Overview, type PageAction, type PageProfile } from "./sessions";
 
 // localStorage, not a cookie: a cookie for 127.0.0.1 goes to every port on
 // it, including a server another program on this computer runs. It outlives
@@ -105,14 +105,7 @@ export async function openProfile(id: string, onList?: (l: PageProfile[]) => voi
   await until((l) => l.some((p) => p.id === id && p.open), "thel did not open that profile's window.", onList);
 }
 
-/** A change for the window that has the session to make (PageAction in
- * src/lib/phone.ts). */
-export type PageAction =
-  | { action: "new-tab"; session: string; group: string; launcher?: string }
-  | { action: "split"; session: string; group: string; dir: "row" | "col"; launcher?: string }
-  | { action: "close-tab"; session: string; terminal: string }
-  | { action: "rename-tab"; session: string; terminal: string; name: string }
-  | { action: "rename-session"; session: string; name: string };
+export type { PageAction };
 
 // The window reports a change within REPORT_DEBOUNCE_MS (src/lib/phone.ts)
 // of making it; a fresh listing after this shows it.
@@ -145,7 +138,7 @@ export async function newTab(
     id = pane?.tabs.find((t) => t.running && !before.includes(t.id))?.id;
     return id !== undefined;
   };
-  await until(added, "The new tab did not start. thel's window may show why.", onList);
+  await until(added, "The new tab did not start. Its launcher may be gone from thel: reload the page.", onList);
   return id!;
 }
 

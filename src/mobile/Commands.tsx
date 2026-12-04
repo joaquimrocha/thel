@@ -146,7 +146,8 @@ export function CommandsSheet({
           {list.length === 0 && (
             <li className="px-2 py-2 text-sm text-muted-foreground">
               Save commands you run often, such as <code>git status</code>. A field such as{" "}
-              <code>{"{{branch}}"}</code> is asked for each time. They stay in this browser.
+              <code>{"{{branch}}"}</code> is asked for each time. They stay in this browser, in plain text: keep
+              passwords and tokens out.
             </li>
           )}
           {list.map((c) => (
