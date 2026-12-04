@@ -208,10 +208,14 @@ export function usePageSessions() {
       }
     };
     void load();
-    const timer = setInterval(() => void load(), LIST_POLL_MS);
+    // A hidden page asks nothing, and asks at once when shown again.
+    const timer = setInterval(() => document.visibilityState === "visible" && void load(), LIST_POLL_MS);
+    const onVisible = () => document.visibilityState === "visible" && void load();
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       live = false;
       clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, [attempt]);
   return { profiles, setProfiles, error, need, retry: () => setAttempt((a) => a + 1) };
