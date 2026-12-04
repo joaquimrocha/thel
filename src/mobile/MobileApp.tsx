@@ -23,8 +23,10 @@ import {
 } from "./api";
 import { DesktopApp } from "./Desktop";
 import { AlertBanner, useTabAlert } from "./Alerts";
+import { Dot } from "./Dot";
 import { InstallHint } from "./Install";
 import {
+  groupDot,
   isActive,
   LOOSE,
   profileItems,
@@ -406,6 +408,7 @@ function TopLevel({ sessions, showInactive }: { sessions: PageSession[]; showIna
           item.t === "group" ? (
             <li key={`g:${item.key}`}>
               <button onClick={() => go("g", item.key)} className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-muted">
+                <Dot large state={groupDot(item.sessions)} />
                 <span className="min-w-0 flex-1">
                   <span className="block truncate text-sm font-medium">{item.name}</span>
                   <span className="block text-xs text-muted-foreground">
@@ -447,10 +450,9 @@ function SessionRows({ sessions, empty = "No sessions here." }: { sessions: Page
 function SessionRow({ session }: { session: PageSession }) {
   const tabs = sessionTabs(session);
   const running = tabs.filter((t) => t.running).length;
-  const busy = tabs.some((t) => t.busy);
   return (
     <button onClick={() => go("s", session.id)} className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-muted">
-      <Dot running={running > 0} busy={busy} />
+      <Dot large state={running > 0 ? session.dot : "dormant"} />
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm">{session.name}</span>
         <span className="block text-xs text-muted-foreground">
@@ -459,15 +461,6 @@ function SessionRow({ session }: { session: PageSession }) {
       </span>
       <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
     </button>
-  );
-}
-
-function Dot({ running, busy }: { running: boolean; busy: boolean }) {
-  return (
-    <span
-      aria-label={busy ? "busy" : running ? "running" : "inactive"}
-      className={`h-2 w-2 shrink-0 rounded-full ${busy ? "bg-amber-400" : running ? "bg-muted-foreground/60" : "border border-muted-foreground/60"}`}
-    />
   );
 }
 
@@ -575,7 +568,7 @@ function TabRow({ tab, starting, disabled, onStart }: { tab: PageTab; starting: 
   if (tab.running)
     return (
       <a href={`#/t/${encodeURIComponent(tab.id)}`} className="flex items-center gap-3 px-4 py-3 active:bg-muted">
-        <Dot running busy={tab.busy} />
+        <Dot large state={tab.dot} />
         {label}
         <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
       </a>
@@ -583,14 +576,14 @@ function TabRow({ tab, starting, disabled, onStart }: { tab: PageTab; starting: 
   if (tab.ended)
     return (
       <div className="flex items-center gap-3 px-4 py-3 text-muted-foreground">
-        <Dot running={false} busy={false} />
+        <Dot large state="exited" />
         {label}
         <span className="shrink-0 text-xs">Ended</span>
       </div>
     );
   return (
     <button disabled={disabled} onClick={onStart} className="flex w-full items-center gap-3 px-4 py-3 text-left text-muted-foreground active:bg-muted">
-      <Dot running={false} busy={false} />
+      <Dot large state="dormant" />
       {label}
       <span className="shrink-0 text-xs">{starting ? "Starting…" : "Start"}</span>
     </button>

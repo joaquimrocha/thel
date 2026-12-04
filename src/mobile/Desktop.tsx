@@ -6,6 +6,7 @@ import { cn } from "@/lib/utils";
 import { MobileTerminal } from "./MobileTerminal";
 import { ClosedProfile, ProfilePicker } from "./MobileApp";
 import { InstallHint } from "./Install";
+import { Dot } from "./Dot";
 import { act, startTerminal, useProfileChoice, useShowInactive, type PageAction, type usePageSessions } from "./api";
 import {
   isActive,
@@ -13,7 +14,6 @@ import {
   profileItems,
   searchSessions,
   shares,
-  type DotState,
   type LayoutNode,
   type Look,
   type PageGroup,
@@ -143,33 +143,6 @@ export function DesktopApp({ page }: { page: ReturnType<typeof usePageSessions> 
   );
 }
 
-// The classes thel's StatusDot gives each state.
-const DOT: Record<DotState, { label: string; dot: string; ping?: string }> = {
-  none: { label: "No terminals", dot: "bg-transparent" },
-  exited: { label: "Exited", dot: "border border-muted-foreground/60" },
-  dormant: { label: "Not started", dot: "border border-muted-foreground/40" },
-  running: { label: "Running", dot: "bg-emerald-500" },
-  idle: { label: "Idle", dot: "bg-zinc-500" },
-  busy: { label: "Working", dot: "bg-amber-600 dark:bg-amber-500", ping: "bg-amber-500 dark:bg-amber-400" },
-  attention: { label: "Needs attention", dot: "bg-blue-500" },
-};
-
-function Dot({ state }: { state: DotState }) {
-  const s = DOT[state] ?? DOT.running;
-  return (
-    <span role="img" aria-label={s.label} className="relative flex size-1.5 shrink-0">
-      {s.ping && (
-        <span
-          className={cn(
-            "absolute inline-flex h-full w-full animate-ping rounded-full opacity-75 [animation-iteration-count:3] motion-reduce:animate-none",
-            s.ping,
-          )}
-        />
-      )}
-      <span className={cn("relative inline-flex size-1.5 rounded-full", s.dot)} />
-    </span>
-  );
-}
 
 /** A label that a double click turns into a text box; Enter or leaving it
  * commits, Escape cancels. */
