@@ -12,6 +12,7 @@ import {
   type Session,
   type Terminal,
 } from "./sessions";
+import { isInactive } from "@/lib/sessionGroups";
 
 const term = (id: string, extra: Partial<Terminal> = {}): Terminal => ({
   id,
@@ -185,6 +186,32 @@ describe("moving a session between profiles", () => {
     useSessions.getState().receiveSession(s1);
     useSessions.getState().receiveSession(s1);
     expect(S().map((s) => s.id)).toEqual(["s2", "s1"]);
+    kill.mockRestore();
+  });
+});
+
+describe("sleepSession", () => {
+  test("ends the live terminals, keeps the tabs dormant, and shows a session that runs", async () => {
+    const pty = await import("@/lib/pty");
+    const kill = vi.spyOn(pty, "killTerminalWindow").mockResolvedValue();
+    useSessions.getState().markExited("t3", 0);
+    useSessions.getState().setAttention("t3", true);
+    useSessions.getState().setBusy("t1", true);
+    useSessions.getState().sleepSession("s1");
+    expect(kill.mock.calls.map((c) => c[0]).sort()).toEqual(["t1", "t2"]);
+    expect(["t1", "t2", "t3"].map((id) => findTerm(S(), id)?.dormant)).toEqual([true, true, undefined]);
+    expect(findTerm(S(), "t1")?.busy).toBe(false);
+    expect(useSessions.getState().activeSessionId).toBe("s2");
+    expect(isInactive(S()[0], "s2")).toBe(true);
+    kill.mockRestore();
+  });
+
+  test("shows no session when every other one is inactive", async () => {
+    const pty = await import("@/lib/pty");
+    const kill = vi.spyOn(pty, "killTerminalWindow").mockResolvedValue();
+    useSessions.getState().markDormant(["t4"]);
+    useSessions.getState().sleepSession("s1");
+    expect(useSessions.getState().activeSessionId).toBeUndefined();
     kill.mockRestore();
   });
 });

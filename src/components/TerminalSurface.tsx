@@ -261,6 +261,7 @@ export function TerminalArea() {
   const activeSessionId = active?.id;
   const hydrated = useSessions((s) => s.hydrated);
   const hasActive = active !== undefined;
+  const anySession = useSessions((s) => s.sessions.length > 0);
   const schemeBg = terminalScheme(usePrefs((s) => s.terminalScheme)).background;
   const dimInactive = usePrefs((s) => s.dimInactivePanes);
   const growActive = usePrefs((s) => s.growActivePane);
@@ -427,7 +428,15 @@ export function TerminalArea() {
       {!hydrated ? (
         <LoadingPulse />
       ) : (
-        !hasActive && <EmptyState hasSession={false} />
+        !hasActive &&
+        (anySession ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted-foreground">
+            <TerminalSquare className="size-10 opacity-40" />
+            <p className="text-center text-sm">Every session is inactive. Pick one in the sidebar to start it.</p>
+          </div>
+        ) : (
+          <EmptyState hasSession={false} />
+        ))
       )}
     </div>
   );
