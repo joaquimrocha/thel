@@ -227,3 +227,15 @@ export function shares(node: Extract<LayoutNode, { t: "split" }>): number[] {
   if (sizes && sizes.length === n && sizes.every((x) => x > 0)) return sizes;
   return Array.from({ length: n }, () => 1);
 }
+
+/** A change to the window's sessions, asked by the browser page (web.rs
+ * PageAction), made by doPageAction in src/lib/phone.ts. Names only ids, a
+ * split direction and a name, never what to run: a new terminal runs one of
+ * the window's terminal launchers, thel's default unless the page names
+ * another. */
+export type PageAction =
+  | { action: "new-tab"; session: string; group: string; launcher?: string }
+  | { action: "split"; session: string; group: string; dir: "row" | "col"; launcher?: string }
+  | { action: "close-tab"; session: string; terminal: string }
+  | { action: "rename-tab"; session: string; terminal: string; name: string }
+  | { action: "rename-session"; session: string; name: string };

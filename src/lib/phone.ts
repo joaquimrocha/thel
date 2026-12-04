@@ -11,7 +11,7 @@ import { addTerminal, isAppLauncher, splitPane } from "@/lib/launch";
 import { getDefaultLauncher, SHELL_LAUNCHER, useLaunchers, type Launcher } from "@/store/launchers";
 import { useProfiles } from "@/store/profiles";
 import { itemSessions, sidebarItems } from "@/lib/sessionGroups";
-import type { TabState, WindowReport } from "@/mobile/sessions";
+import type { PageAction, TabState, WindowReport } from "@/mobile/sessions";
 
 /** Browser access as the app sees it (web::WebStatus). */
 export interface PhoneStatus {
@@ -133,17 +133,6 @@ export function windowReport(): WindowReport {
   const defaultLauncher = launchers.some((l) => l.id === defaultLauncherId) ? defaultLauncherId : null;
   return { profile, profiles, sessions, look, launchers, defaultLauncher };
 }
-
-/** A change to the window's sessions, asked by the browser page (web.rs
- * PageAction). Names only ids, a split direction and a name, never what to
- * run: a new terminal runs one of this window's terminal launchers, thel's
- * default unless the page names another. */
-export type PageAction =
-  | { action: "new-tab"; session: string; group: string; launcher?: string }
-  | { action: "split"; session: string; group: string; dir: "row" | "col"; launcher?: string }
-  | { action: "close-tab"; session: string; terminal: string }
-  | { action: "rename-tab"; session: string; terminal: string; name: string }
-  | { action: "rename-session"; session: string; name: string };
 
 /** Does what the page asks, if this window has the session. */
 export function doPageAction(a: PageAction) {
