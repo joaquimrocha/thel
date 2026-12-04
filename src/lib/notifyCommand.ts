@@ -63,6 +63,9 @@ async function flush(): Promise<void> {
     if (elsewhere || appFocused()) return;
   }
   lastRunAt = Date.now();
+  const page = await invoke<{ url: string | null } | undefined>("web_status")
+    .then((s) => s?.url ?? null)
+    .catch(() => null);
   invoke("run_notify_command", {
     command,
     vars: {
@@ -72,6 +75,7 @@ async function flush(): Promise<void> {
       THEL_SESSION: last.sessionId,
       THEL_TERMINAL: last.terminalId,
       THEL_COUNT: String(items.length),
+      ...(page && { THEL_URL: `${page}#/t/${encodeURIComponent(last.terminalId)}` }),
     },
   }).catch((e) => console.warn("[thel] notification command:", e));
 }

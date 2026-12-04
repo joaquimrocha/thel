@@ -132,6 +132,15 @@ thel runs it with `/bin/sh -c`, with the notification in these variables:
 | `THEL_KIND` | `bell`, `idle` (command finished), `waiting` (agent waiting) or `message` |
 | `THEL_SESSION`, `THEL_TERMINAL` | the session and terminal ids |
 | `THEL_COUNT` | how many notifications this run stands for |
+| `THEL_URL` | the terminal on thel's [browser page](phone.md), while browser access is on; unset otherwise |
+
+With browser access on, a tap on the push can open the terminal on your
+phone:
+
+```sh
+curl -s --max-time 30 -H "Title: $THEL_TITLE" ${THEL_URL:+-H "Click: $THEL_URL"} \
+  -d "$THEL_BODY" https://ntfy.sh/<long-random-topic>
+```
 
 When it runs:
 
@@ -165,7 +174,8 @@ Things to know:
 - They can hold agent output, paths and repo names, and the service you send
   them to sees them. ntfy has no end-to-end encryption, and a topic on the
   public ntfy.sh server is readable by anyone who knows its name. Pick a long
-  random topic, self-host, or send only `$THEL_KIND`.
+  random topic, self-host, or send only `$THEL_KIND`. `$THEL_URL` holds this
+  machine's Tailscale name.
 - It needs a thel window open and the computer awake. The window is what
   detects notifications, so with every window closed nothing runs, not even
   for `thel notify`.

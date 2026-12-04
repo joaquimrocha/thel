@@ -38,8 +38,9 @@ or a tab's name matches.
   that browser only: **Run** types one and presses Enter, **Paste** only
   types it. A field such as `{{branch}}` in a command is asked for each
   time. While the page is open, a banner says when another tab finishes a
-  command or needs attention; tap it to open that tab. The page sends no
-  notification while it is closed. The terminal's name at the top lists the
+  command or needs attention; tap it to open that tab. While the page is
+  closed, a [notification command](notifications.md#run-a-command-on-each-notification)
+  can push to the phone, with a link that opens the tab. The terminal's name at the top lists the
   session's other running tabs, to switch to one. **A−** and **A+** change
   the text size, kept by that browser. A tab's **⋯** renames or closes it.
   **New tab**, under a session's tabs, opens a tab that runs one of thel's
