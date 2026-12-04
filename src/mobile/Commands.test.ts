@@ -1,36 +1,11 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { commandFields, fillCommand, loadCommands } from "./Commands";
+import { describe, expect, it } from "vitest";
+import { launcherCommands } from "./Commands";
 
-const stored = (v: string | null) => vi.stubGlobal("localStorage", { getItem: () => v });
+const l = (id: string, command: string) => ({ id, name: id, command });
 
-describe("loadCommands", () => {
-  afterEach(() => vi.unstubAllGlobals());
-
-  it("keeps the saved non-empty strings, in order", () => {
-    stored(JSON.stringify(["ls -la", "", 3, "git status", "  "]));
-    expect(loadCommands()).toEqual(["ls -la", "git status"]);
-  });
-
-  it("is empty for nothing saved, junk, or no storage", () => {
-    stored(null);
-    expect(loadCommands()).toEqual([]);
-    stored("{not json");
-    expect(loadCommands()).toEqual([]);
-    stored(JSON.stringify({ a: 1 }));
-    expect(loadCommands()).toEqual([]);
-    vi.stubGlobal("localStorage", undefined);
-    expect(loadCommands()).toEqual([]);
-  });
-});
-
-describe("command fields", () => {
-  it("lists each {{name}} once, in order, and leaves ${shell} variables alone", () => {
-    expect(commandFields("git checkout {{branch}} && echo ${HOME} {{ n }} {{branch}}")).toEqual(["branch", "n"]);
-    expect(commandFields("ls -la")).toEqual([]);
-  });
-
-  it("fills the given fields and keeps the others", () => {
-    expect(fillCommand("git log -{{n}} {{branch}}", { n: "5" })).toBe("git log -5 {{branch}}");
-    expect(fillCommand("echo {{x}}", { x: "$1 $&" })).toBe("echo $1 $&");
+describe("launcherCommands", () => {
+  it("keeps launchers with a command that needs no session value", () => {
+    const all = [l("shell", ""), l("blank", "  "), l("ls", "ls -la"), l("cd", "cd __SESSION_DIR__"), l("id", "echo __SESSION_ID__"), l("typo", "echo __SESSION_X__")];
+    expect(launcherCommands(all).map((x) => x.id)).toEqual(["ls", "typo"]);
   });
 });
