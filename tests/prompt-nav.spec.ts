@@ -24,6 +24,17 @@ async function terminalWithPrompts(page: Page, output: string) {
     (t) => (window as never as MockWindow).__TAURI_INTERNALS__.__emitTerminal(0, t),
     output,
   );
+  // xterm parses a long write over several frames, so a shortcut pressed
+  // at once could act on half of it.
+  const last = output.replace(/\x1b\][^\x07]*\x07|\x1b\[\?\d+h/g, "").trimEnd().split("\r\n").pop()!;
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (l) => (Object.values((window as never as MockWindow).__AUTOMATION__.terminals())[0] ?? "").trimEnd().endsWith(l),
+        last,
+      ),
+    )
+    .toBe(true);
 }
 
 const topLine = (page: Page) =>
@@ -162,7 +173,7 @@ test("a prompt on the top row is not covered by an older one", async ({ page }) 
 });
 
 test("in a full-screen program the prompt shortcuts reach the program", async ({ page }) => {
-  await terminalWithPrompts(page, mark("first") + lines("a") + "\x1b[?1049h");
+  await terminalWithPrompts(page, mark("first") + lines("a") + "\x1b[?1049hfull screen");
   await page.keyboard.press("Control+Shift+ArrowUp");
   // xterm encodes Ctrl+Shift+Up as CSI 1;6A.
   await expect
