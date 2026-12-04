@@ -99,7 +99,8 @@ export function MobileApp() {
   if (page.need === "link") return <NotLinked onCode={setLinking} />;
   if (wide) return <DesktopApp page={page} />;
   if (where.t === "terminal") {
-    const session = page.profiles?.flatMap((p) => p.sessions).find((s) => sessionTabs(s).some((t) => t.id === where.id));
+    const profile = page.profiles?.find((p) => p.sessions.some((s) => sessionTabs(s).some((t) => t.id === where.id)));
+    const session = profile?.sessions.find((s) => sessionTabs(s).some((t) => t.id === where.id));
     const tab = session && sessionTabs(session).find((t) => t.id === where.id);
     return (
       <MobileTerminal
@@ -108,6 +109,7 @@ export function MobileApp() {
         name={tab?.name}
         session={session?.name}
         tabs={session ? sessionTabs(session).filter((t) => t.running) : []}
+        launchers={profile?.launchers}
         banner={<AlertBanner alert={alert} onDismiss={dismissAlert} />}
         onBack={() => history.back()}
       />

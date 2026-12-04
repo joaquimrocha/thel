@@ -114,7 +114,7 @@ test("the window reports its terminal launchers and runs the one the page names"
   const full = async () => (await report(page)) as unknown as Full | null;
   await expect.poll(async () => (await full())?.sessions.length).toBe(1);
   const r = (await full())!;
-  expect(r.launchers).toEqual([{ id: "l1", name: "Shell" }, { id: "l2", name: "List" }]);
+  expect(r.launchers).toEqual([{ id: "l1", name: "Shell", command: "" }, { id: "l2", name: "List", command: "ls -la" }]);
   expect(r.defaultLauncher).toBe("l1");
   const s = r.sessions[0];
   const emit = (payload: unknown) =>

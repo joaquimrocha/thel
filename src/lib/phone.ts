@@ -130,7 +130,7 @@ export function windowReport(): WindowReport {
     scheme: prefs.terminalScheme,
   };
   const { launchers: all, defaultLauncherId } = useLaunchers.getState();
-  const launchers = all.filter((l) => !isAppLauncher(l)).map((l) => ({ id: l.id, name: l.name }));
+  const launchers = all.filter((l) => !isAppLauncher(l)).map((l) => ({ id: l.id, name: l.name, command: l.command }));
   const defaultLauncher = launchers.some((l) => l.id === defaultLauncherId) ? defaultLauncherId : null;
   return { profile, profiles, sessions, look, launchers, defaultLauncher };
 }

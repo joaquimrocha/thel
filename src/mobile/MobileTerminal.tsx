@@ -8,7 +8,7 @@ import { arrow, bufferText, ctrlSequence, homeEnd, PAGE_DOWN, PAGE_UP, reconnect
 import { attachUrl } from "./api";
 import { CommandsSheet } from "./Commands";
 import { Dot } from "./Dot";
-import type { Look, PageTab } from "./sessions";
+import type { Look, PageLauncher, PageTab } from "./sessions";
 
 function schemeOf(look?: Look | null) {
   const id = look?.scheme as TerminalSchemeId | undefined;
@@ -57,6 +57,7 @@ export function MobileTerminal({
   name,
   session,
   tabs = [],
+  launchers = [],
   banner,
   onBack,
   pane = false,
@@ -68,6 +69,8 @@ export function MobileTerminal({
   session?: string;
   /** The session's running tabs, to switch to from the header. */
   tabs?: PageTab[];
+  /** thel's launchers, for the commands sheet. */
+  launchers?: PageLauncher[];
   /** Shown over the bottom of the terminal, just above the key bar. */
   banner?: React.ReactNode;
   onBack: () => void;
@@ -502,6 +505,7 @@ export function MobileTerminal({
       <CommandsSheet
         open={commands}
         onOpenChange={setCommands}
+        launchers={launchers}
         onSend={(c, run) => {
           term.current?.paste(c);
           if (run) send.current("\r");
