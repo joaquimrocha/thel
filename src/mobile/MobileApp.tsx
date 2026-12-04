@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, Plus } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, MoreHorizontal, Plus } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import {
   DropdownMenu,
@@ -12,6 +12,7 @@ import { MobileTerminal } from "./MobileTerminal";
 import {
   initialLinkCode,
   deviceKey,
+  act,
   linkDevice,
   newTab,
   openProfile,
@@ -478,6 +479,7 @@ function SessionTabs({
   const [starting, setStarting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picking, setPicking] = useState<PageGroup | null>(null);
+  const [editing, setEditing] = useState<PageTab | null>(null);
   const run = async (key: string, job: () => Promise<string>) => {
     setStarting(key);
     setError(null);
@@ -510,7 +512,13 @@ function SessionTabs({
           <ul className="divide-y divide-border border-y border-border">
             {g.tabs.map((t) => (
               <li key={t.id}>
-                <TabRow tab={t} starting={starting === t.id} disabled={starting !== null} onStart={() => void start(t.id)} />
+                <TabRow
+                  tab={t}
+                  starting={starting === t.id}
+                  disabled={starting !== null}
+                  onStart={() => void start(t.id)}
+                  onMore={canAdd ? () => setEditing(t) : undefined}
+                />
               </li>
             ))}
             {canAdd && (
@@ -528,6 +536,15 @@ function SessionTabs({
           </ul>
         </section>
       ))}
+      <TabOptions
+        tab={editing}
+        onClose={() => setEditing(null)}
+        onAction={(a) => {
+          setEditing(null);
+          setError(null);
+          act({ ...a, session: session.id }, onList).catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)));
+        }}
+      />
       <Dialog open={picking !== null} onOpenChange={(o) => !o && setPicking(null)}>
         <DialogContent className="max-w-sm gap-3 rounded-lg">
           <DialogTitle>New tab</DialogTitle>
@@ -558,7 +575,77 @@ function SessionTabs({
   );
 }
 
-function TabRow({ tab, starting, disabled, onStart }: { tab: PageTab; starting: boolean; disabled: boolean; onStart: () => void }) {
+type TabAction = { action: "rename-tab"; terminal: string; name: string } | { action: "close-tab"; terminal: string };
+
+/** Rename or close a tab. Closing one that runs a command asks first. */
+function TabOptions({ tab, onClose, onAction }: { tab: PageTab | null; onClose: () => void; onAction: (a: TabAction) => void }) {
+  const [name, setName] = useState("");
+  useEffect(() => setName(tab?.name ?? ""), [tab]);
+  return (
+    <Dialog open={tab !== null} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-sm gap-3 rounded-lg">
+        <DialogTitle>{tab?.name || "Terminal"}</DialogTitle>
+        <form
+          className="flex gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (tab && name.trim()) onAction({ action: "rename-tab", terminal: tab.id, name: name.trim() });
+          }}
+        >
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            aria-label="Tab name"
+            className="min-w-0 flex-1 rounded border border-border bg-muted px-2 py-1.5 text-sm outline-none focus:border-primary"
+          />
+          <button type="submit" disabled={!name.trim()} className="rounded border border-border px-3 text-sm disabled:opacity-50">
+            Rename
+          </button>
+        </form>
+        <button
+          className="rounded border border-destructive px-3 py-2 text-sm text-destructive active:bg-muted"
+          onClick={() => {
+            if (!tab) return;
+            if (tab.busy && !confirm(`Close “${tab.name || "Terminal"}”? A command is still running. Closing it ends the process.`)) return;
+            onAction({ action: "close-tab", terminal: tab.id });
+          }}
+        >
+          Close tab
+        </button>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function TabRow({
+  tab,
+  starting,
+  disabled,
+  onStart,
+  onMore,
+}: {
+  tab: PageTab;
+  starting: boolean;
+  disabled: boolean;
+  onStart: () => void;
+  onMore?: () => void;
+}) {
+  const more = onMore && (
+    <button aria-label={`Options for ${tab.name || "Terminal"}`} className="shrink-0 px-3 py-3 text-muted-foreground active:bg-muted" onClick={onMore}>
+      <MoreHorizontal className="size-4" />
+    </button>
+  );
+  return (
+    <div className="flex items-center">
+      <div className="min-w-0 flex-1">
+        <TabMain tab={tab} starting={starting} disabled={disabled} onStart={onStart} />
+      </div>
+      {more}
+    </div>
+  );
+}
+
+function TabMain({ tab, starting, disabled, onStart }: { tab: PageTab; starting: boolean; disabled: boolean; onStart: () => void }) {
   const label = (
     <span className="min-w-0 flex-1">
       <span className="block truncate text-sm">{tab.name || "Terminal"}</span>
