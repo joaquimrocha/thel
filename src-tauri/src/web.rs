@@ -1154,9 +1154,9 @@ async fn start_terminals(
 }
 
 /// A change the page asks of the window that has the session
-/// (src/lib/phone.ts PageAction). Only ids, a split direction and a name: a
-/// new terminal runs one of the window's launchers, by id, so the page can't
-/// name a program.
+/// (src/mobile/sessions.ts PageAction). Only ids, a split direction and a
+/// name: a new terminal runs one of the window's launchers, by id, so the
+/// page can't name a program.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 enum PageAction {
