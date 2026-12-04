@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from "react";
-import { ExternalLink, Plus } from "lucide-react";
+import { ExternalLink, Loader2, Plus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { usePrefs } from "@/store/prefs";
@@ -105,19 +105,19 @@ const RENEW_WITHIN_S = 14 * 24 * 3600;
 /** Whether other devices get HTTPS, and the button that gets or renews its
  * certificate. */
 function Https({ status, onStatus }: { status: PhoneStatus; onStatus: (s: PhoneStatus) => void }) {
-  const [busy, setBusy] = useState(false);
+  const [step, setStep] = useState<"password" | "getting" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const until = status.https_until;
   const soon = until !== null && until - Date.now() / 1000 < RENEW_WITHIN_S;
   const get = async () => {
-    setBusy(true);
+    setStep("password");
     setError(null);
     try {
-      onStatus(await getPhoneCert());
+      onStatus(await getPhoneCert(() => setStep("getting")));
     } catch (e) {
       setError(message(e));
     } finally {
-      setBusy(false);
+      setStep(null);
     }
   };
   return (
@@ -130,8 +130,9 @@ function Https({ status, onStatus }: { status: PhoneStatus; onStatus: (s: PhoneS
         ) : (
           <span>Plain HTTP</span>
         )}
-        <Button variant="outline" size="sm" disabled={busy} onClick={() => void get()}>
-          {busy ? "Waiting for your password…" : until !== null ? "Renew" : "Use HTTPS…"}
+        <Button variant="outline" size="sm" disabled={step !== null} onClick={() => void get()}>
+          {step === "getting" && <Loader2 className="size-4 animate-spin" />}
+          {step === "password" ? "Waiting for your password…" : step === "getting" ? "Getting the certificate…" : until !== null ? "Renew" : "Use HTTPS…"}
         </Button>
       </Row>
       <p className="text-xs text-muted-foreground">
