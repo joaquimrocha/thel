@@ -17,13 +17,14 @@ import {
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useSessions, revertBrokenIcon, type Session } from "@/store/sessions";
+import { useSessions, revertBrokenIcon, sessionTerminals, type Session } from "@/store/sessions";
 import { useNotes } from "@/store/notes";
 import { usePrefs } from "@/store/prefs";
 import { useNotifications } from "@/store/notifications";
 import { useUI, SIDEBAR_MIN, SIDEBAR_MAX } from "@/store/ui";
 import {
   closeSessionConfirmed,
+  makeSessionInactive,
   closeSessionsConfirmed,
   copyFolderPath,
   copySessionPort,
@@ -46,6 +47,8 @@ import {
   itemEdgeId,
   sessionsInDisplayOrder,
   sessionNameInGroup,
+  isInactive,
+  LOOSE_INACTIVE,
   type RepoGroup,
   type SidebarItem,
 } from "@/lib/sessionGroups";
@@ -159,7 +162,8 @@ function sameRow(a: Session, b: Session): boolean {
   }
   return (
     sessionDotState(a) === sessionDotState(b) &&
-    listensOnPorts(a) === listensOnPorts(b)
+    listensOnPorts(a) === listensOnPorts(b) &&
+    isInactive(a, null) === isInactive(b, null)
   );
 }
 
@@ -203,13 +207,26 @@ export function SessionSidebar() {
   const items = grouping ? sidebarItems(sessions) : null;
   // Rows in display order, which the keyboard cursor walks; a folded group's
   // sessions are off screen and skipped (unless that would hide everything).
-  const visible: Session[] = sessionsInDisplayOrder(sessions, grouping, collapsedRepos);
-  // The icon rail shows every session, folded groups included, but in grouped
-  // display order so it matches the expanded list. One chunk per group, and
-  // one per run of loose sessions between groups; a thin line separates them.
-  const railChunks: Session[][] = (
-    items ? chunkItems(items) : [sessions]
-  ).filter((c) => c.length > 0);
+  const openInactive = useUI((s) => s.openInactive);
+  const toggleInactive = useUI((s) => s.toggleInactive);
+  const idle = (s: Session) => isInactive(s, activeSessionId);
+  const visible: Session[] = sessionsInDisplayOrder(sessions, grouping, collapsedRepos, {
+    activeId: activeSessionId,
+    open: openInactive,
+  });
+  // Inactive sessions in no repo (all of them with grouping off) fold into
+  // one row at the end.
+  const looseIdle = items
+    ? items.flatMap((it) => (it.t === "session" && idle(it.session) ? [it.session] : []))
+    : sessions.filter(idle);
+  const shownItems = items?.filter((it) => it.t === "group" || !idle(it.session)) ?? null;
+  // The icon rail shows every session that runs something, folded groups
+  // included, but in grouped display order so it matches the expanded list.
+  // One chunk per group, and one per run of loose sessions between groups; a
+  // thin line separates them.
+  const railChunks: Session[][] = (items ? chunkItems(items) : [sessions])
+    .map((c) => c.filter((s) => !idle(s)))
+    .filter((c) => c.length > 0);
   // Switching to a session inside a folded group (palette, or cycling when
   // every group is folded) unfolds it, so the row you are now in is on
   // screen.
@@ -545,14 +562,17 @@ export function SessionSidebar() {
             No sessions yet.
           </p>
         )}
-        {items ? (
-          items.map((it, i) =>
+        {shownItems ? (
+          shownItems.map((it, i, items) =>
             it.t === "group" ? (
               <RepoGroupRows
                 key={it.group.key}
                 group={it.group}
                 folded={collapsedRepos.includes(it.group.key)}
                 onToggle={() => toggleRepoCollapsed(it.group.key)}
+                idle={idle}
+                inactiveOpen={openInactive.includes(it.group.key)}
+                onToggleInactive={() => toggleInactive(it.group.key)}
                 renderRow={renderRow}
                 hoverArmed={hoverArmed}
                 onItemDragOver={(e) => onItemDragOver(e, it)}
@@ -584,8 +604,14 @@ export function SessionSidebar() {
             ),
           )
         ) : (
-          sessions.map((s) => renderRow(s))
+          sessions.filter((s) => !idle(s)).map((s) => renderRow(s))
         )}
+        <InactiveRows
+          sessions={looseIdle}
+          open={openInactive.includes(LOOSE_INACTIVE)}
+          onToggle={() => toggleInactive(LOOSE_INACTIVE)}
+          renderRow={renderRow}
+        />
       </div>
 
       <div className="flex items-center justify-between border-t border-border px-2 py-1.5">
@@ -846,10 +872,16 @@ function RepoGroupRows({
   dragging,
   onHeaderDragStart,
   onItemDragOver,
+  idle,
+  inactiveOpen,
+  onToggleInactive,
 }: {
   group: RepoGroup;
   folded: boolean;
   onToggle: () => void;
+  idle: (s: Session) => boolean;
+  inactiveOpen: boolean;
+  onToggleInactive: () => void;
   renderRow: (session: Session, groupName?: string) => React.ReactNode;
   hoverArmed: boolean;
   dragging: boolean;
@@ -986,9 +1018,49 @@ function RepoGroupRows({
       </ContextMenu>
       {!folded && (
         <div className="space-y-0.5 pl-2">
-          {group.sessions.map((s) => renderRow(s, group.name))}
+          {group.sessions.filter((s) => !idle(s)).map((s) => renderRow(s, group.name))}
+          <InactiveRows
+            sessions={group.sessions.filter(idle)}
+            open={inactiveOpen}
+            onToggle={onToggleInactive}
+            renderRow={renderRow}
+            groupName={group.name}
+          />
         </div>
       )}
+    </div>
+  );
+}
+
+/** A folded row of sessions that run nothing (isInactive), with their count,
+ * that opens to list them. Nothing when there are none. */
+function InactiveRows({
+  sessions,
+  open,
+  onToggle,
+  renderRow,
+  groupName,
+}: {
+  sessions: Session[];
+  open: boolean;
+  onToggle: () => void;
+  renderRow: (session: Session, groupName?: string) => React.ReactNode;
+  groupName?: string;
+}) {
+  if (sessions.length === 0) return null;
+  const Chevron = open ? ChevronDown : ChevronRight;
+  return (
+    <div data-inactive-rows className="space-y-0.5">
+      <button
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-xs text-muted-foreground/70 hover:bg-secondary/50"
+      >
+        <Chevron className="size-3.5 shrink-0" />
+        <span>Inactive</span>
+        <span className="tabular-nums">{sessions.length}</span>
+      </button>
+      {open && <div className="space-y-0.5 pl-2">{sessions.map((s) => renderRow(s, groupName))}</div>}
     </div>
   );
 }
@@ -1119,7 +1191,12 @@ function SessionRow({
     { label: "Save layout…", run: () => useUI.getState().setSaveLayoutFor(session.id) },
     { label: "Settings", shortcut: "session-settings", run: () => openSessionSettings(session.id) },
   ];
-  const close = [{ label: "Close", shortcut: "close-session", run: onClose, destructive: true }];
+  const close = [
+    ...(sessionTerminals(session).some((t) => !t.exited && !t.dormant)
+      ? [{ label: "Make inactive", run: () => makeSessionInactive(session.id) }]
+      : []),
+    { label: "Close", shortcut: "close-session", run: onClose, destructive: true },
+  ];
   type MenuEntry = {
     label: string;
     shortcut?: string;

@@ -27,12 +27,34 @@ describe("cycleSession", () => {
     useUI.setState({ collapsedRepos: [] });
   });
 
+  // A session with a started terminal, which cycling visits.
+  const live = (id: string, repoMain?: string): Session => ({
+    ...session(id, { repoMain }),
+    groups: [{ id: `g-${id}`, terminals: [{ id: `t-${id}`, title: id, command: "sh", args: [] }] }],
+  });
+
+  it("skips inactive sessions while their row is shut", () => {
+    const dormant = { ...live("b1", "/work/repoA") };
+    dormant.groups = [{ id: "g-b1", terminals: [{ ...dormant.groups[0].terminals[0], dormant: true }] }];
+    useSessions.setState({
+      sessions: [live("a1", "/work/repoA"), dormant, live("c1", "/work/repoA")],
+      activeSessionId: "a1",
+    });
+    useUI.setState({ openInactive: [] });
+    cycleSession(1);
+    expect(useSessions.getState().activeSessionId).toBe("c1");
+    useSessions.setState({ activeSessionId: "a1" });
+    useUI.setState({ openInactive: ["/work/repoA"] });
+    cycleSession(-1);
+    expect(useSessions.getState().activeSessionId).toBe("b1");
+  });
+
   it("navigates to nearest visible session when active session is in a folded group", () => {
-    const a1 = session("a1", { repoMain: "/work/repoA" });
-    const a2 = session("a2", { repoMain: "/work/repoA" });
-    const b1 = session("b1", { repoMain: "/work/repoB" });
-    const b2 = session("b2", { repoMain: "/work/repoB" });
-    const c1 = session("c1");
+    const a1 = live("a1", "/work/repoA");
+    const a2 = live("a2", "/work/repoA");
+    const b1 = live("b1", "/work/repoB");
+    const b2 = live("b2", "/work/repoB");
+    const c1 = live("c1");
 
     useSessions.setState({
       sessions: [a1, a2, b1, b2, c1],

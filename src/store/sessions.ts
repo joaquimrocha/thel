@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { killTerminalWindow, type ListenPort } from "@/lib/pty";
 import { useNotes } from "@/store/notes";
 import type { TermProgress } from "@/lib/ansi";
+import { isInactive } from "@/lib/sessionGroups";
 
 export interface Terminal {
   id: string;
@@ -479,6 +480,10 @@ export interface SessionState {
   setIdle: (terminalId: string, value: boolean) => void;
   // Waking a terminal lets it start, and keeps a later markDormant off it.
   markDormant: (terminalIds: string[]) => void;
+  // Ends the programs of session `id` and leaves its terminals dormant, so
+  // they start again, resuming agents, when it is shown. Shows the nearest
+  // session that runs something instead, if `id` is on screen.
+  sleepSession: (id: string) => void;
   wake: (terminalId: string) => void;
   // What the terminal's Claude Code hooks say of its conversation: `source`
   // is the SessionStart source, or "end" once the user quit Claude.
@@ -1013,6 +1018,26 @@ export const useSessions = create<SessionState>((set, get) => ({
 
   setIdle: (terminalId, value) =>
     set((s) => patched(s, terminalId, { idle: value })),
+  sleepSession: (id) => {
+    const session = get().sessions.find((x) => x.id === id);
+    if (!session) return;
+    const live = new Set(sessionTerminals(session).filter((t) => !t.exited && !t.dormant).map((t) => t.id));
+    const all = new Set(sessionTerminals(session).map((t) => t.id));
+    set((s) => {
+      const sessions = updateTerminals(s.sessions, (t) =>
+        live.has(t.id)
+          ? { ...t, dormant: true, busy: false, idle: undefined, ports: undefined, progress: undefined, attention: false }
+          : all.has(t.id) && t.attention
+            ? { ...t, attention: false }
+            : t,
+      );
+      if (s.activeSessionId !== id) return { sessions };
+      const idx = sessions.findIndex((x) => x.id === id);
+      const others = [...sessions.slice(idx + 1), ...sessions.slice(0, idx).reverse()];
+      return { sessions, activeSessionId: others.find((x) => !isInactive(x, null))?.id };
+    });
+    for (const t of live) void killTerminalWindow(t);
+  },
   markDormant: (terminalIds) =>
     set((s) => {
       const ids = new Set(terminalIds);
