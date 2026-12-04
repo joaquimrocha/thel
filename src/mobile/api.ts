@@ -105,7 +105,6 @@ export async function openProfile(id: string, onList?: (l: PageProfile[]) => voi
   await until((l) => l.some((p) => p.id === id && p.open), "thel did not open that profile's window.", onList);
 }
 
-export type { PageAction };
 
 // The window reports a change within REPORT_DEBOUNCE_MS (src/lib/phone.ts)
 // of making it; a fresh listing after this shows it.
@@ -208,14 +207,13 @@ export function usePageSessions() {
       }
     };
     void load();
-    // A hidden page asks nothing, and asks at once when shown again.
-    const timer = setInterval(() => document.visibilityState === "visible" && void load(), LIST_POLL_MS);
-    const onVisible = () => document.visibilityState === "visible" && void load();
-    document.addEventListener("visibilitychange", onVisible);
+    const tick = () => document.visibilityState === "visible" && void load();
+    const timer = setInterval(tick, LIST_POLL_MS);
+    document.addEventListener("visibilitychange", tick);
     return () => {
       live = false;
       clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisible);
+      document.removeEventListener("visibilitychange", tick);
     };
   }, [attempt]);
   return { profiles, setProfiles, error, need, retry: () => setAttempt((a) => a + 1) };

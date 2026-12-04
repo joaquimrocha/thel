@@ -15,6 +15,9 @@ function schemeOf(look?: Look | null) {
   return (id && Object.prototype.hasOwnProperty.call(TERMINAL_SCHEMES, id) ? TERMINAL_SCHEMES[id] : TERMINAL_SCHEMES[DEFAULT_SCHEME]).theme;
 }
 
+/** Ctrl off, on for the next key, or on until tapped again. */
+type CtrlMode = "off" | "once" | "lock";
+
 /** How the server ends a socket (see End in web.rs). */
 type End = { exited: number | null } | { error: string } | { lost: string };
 
@@ -74,10 +77,8 @@ export function MobileTerminal({
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const send = useRef<(data: string) => void>(() => {});
-  // Ctrl applies to the next key ("once"), or to every key until tapped
-  // again ("lock").
-  const [ctrl, setCtrl] = useState<"off" | "once" | "lock">("off");
-  const ctrlRef = useRef<"off" | "once" | "lock">("off");
+  const [ctrl, setCtrl] = useState<CtrlMode>("off");
+  const ctrlRef = useRef<CtrlMode>("off");
   const [ended, setEnded] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [selecting, setSelecting] = useState<{ text: string; at: number } | null>(null);
@@ -93,7 +94,7 @@ export function MobileTerminal({
   const refitRef = useRef<() => void>(() => {});
   const copiedTimer = useRef<ReturnType<typeof setTimeout>>();
 
-  const toggleCtrl = (to: "off" | "once" | "lock") => {
+  const toggleCtrl = (to: CtrlMode) => {
     ctrlRef.current = to;
     setCtrl(to);
   };

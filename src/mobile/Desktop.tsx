@@ -7,7 +7,7 @@ import { MobileTerminal } from "./MobileTerminal";
 import { ClosedProfile, ProfilePicker } from "./MobileApp";
 import { InstallHint } from "./Install";
 import { Dot } from "./Dot";
-import { act, startTerminal, useProfileChoice, useShowInactive, type PageAction, type usePageSessions } from "./api";
+import { act, startTerminal, useProfileChoice, useShowInactive, type usePageSessions } from "./api";
 import {
   isActive,
   LOOSE,
@@ -16,6 +16,7 @@ import {
   shares,
   type LayoutNode,
   type Look,
+  type PageAction,
   type PageGroup,
   type PageLauncher,
   type PageProfile,

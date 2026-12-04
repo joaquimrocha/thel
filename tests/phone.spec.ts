@@ -166,6 +166,12 @@ test("with an app launcher as the default, the page's new tab gets a plain shell
   );
   await expect.poll(async () => (await full())!.sessions[0].groups[0].tabs.length).toBe(2);
   expect(await page.evaluate(() => (window as unknown as { __MOCK__: { lastDetached?: unknown } }).__MOCK__.lastDetached ?? null)).toBeNull();
+  // The new tab runs the same plain shell as the session's first one.
+  const [first, added] = (await full())!.sessions[0].groups[0].tabs.map((t) => t.id);
+  const spawned = (id: string) =>
+    page.evaluate((id) => JSON.stringify((window as unknown as { __MOCK__: { spawns?: Record<string, { args?: string[] }> } }).__MOCK__.spawns?.[id]?.args ?? null), id);
+  expect(await spawned(first)).not.toBe("null");
+  await expect.poll(() => spawned(added)).toBe(await spawned(first));
 });
 
 test("the window makes the page's changes, in a session it isn't showing", async ({ page }) => {
