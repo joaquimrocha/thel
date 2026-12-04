@@ -109,6 +109,16 @@ pub(crate) fn spawn_pty(
             cmd.env(k, v);
         }
     }
+    // thel's `claude` shim goes first, so a `claude` typed in the terminal
+    // loads thel's plugin.
+    if let Some(bin) = crate::agents::shim_dir() {
+        let rest = env.and_then(|e| e.get("PATH").cloned()).or_else(|| std::env::var("PATH").ok());
+        let path = match rest {
+            Some(rest) if !rest.is_empty() => format!("{}:{rest}", bin.display()),
+            _ => bin.display().to_string(),
+        };
+        cmd.env("PATH", path);
+    }
 
     let child = pair
         .slave
@@ -145,7 +155,8 @@ fn scope_wrapper(
 /// Open (or reattach to) a terminal, streaming its output to `on_data`. The
 /// daemon's `open` is attach-if-alive-else-respawn, so a restored tab comes back
 /// to its running shell and a new one is spawned at its cwd.
-pub fn create(opts: CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> {
+pub fn create(mut opts: CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> {
+    opts.args = crate::agents::expand_plugins(opts.args);
     #[cfg(unix)]
     let res = crate::daemon::open(&opts, on_data);
     #[cfg(not(unix))]

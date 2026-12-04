@@ -10,6 +10,7 @@ interface MockWindow {
     __emitTerminalById(id: string, data: string): boolean;
   };
   __MOCK__: {
+    agyPlugin?: boolean;
     reported?: { id: string; name: string; terminals: string[] }[];
     watched?: number;
     answers?: unknown[];
@@ -615,4 +616,21 @@ test("a session's hour covers only its own programs, and ends after the hour", a
     { req: 31, allow: false, remember: false },
     { req: 32, allow: true, remember: false },
   ]);
+});
+
+test("Antigravity gets thel's plugin only when the user adds it", async ({ page }) => {
+  await gotoApp(page);
+  const linked = () => page.evaluate(() => !!(window as never as MockWindow).__MOCK__.agyPlugin);
+  await page.keyboard.press("Control+Comma");
+  const dialog = page.getByRole("dialog", { name: "Settings" });
+  await dialog.getByRole("tab", { name: "Sessions" }).click();
+  const toggle = dialog.getByRole("switch", { name: /plugin to Antigravity/ });
+  await expect(toggle).not.toBeChecked();
+  expect(await linked()).toBe(false);
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  expect(await linked()).toBe(true);
+  await toggle.click();
+  await expect(toggle).not.toBeChecked();
+  expect(await linked()).toBe(false);
 });
