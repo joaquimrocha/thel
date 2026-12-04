@@ -30,6 +30,8 @@ export interface PhoneStatus {
   /** A device or browser that asked to link and waits for the user to
    * confirm. */
   link_request: { name: string; code: string } | null;
+  /** The terminals open on a page now, on screen on some device. */
+  watching: string[];
 }
 
 /** A device or a browser on this computer that can use the page
@@ -52,6 +54,7 @@ export const NO_PHONE: PhoneStatus = {
   https_until: null,
   devices: [],
   link_request: null,
+  watching: [],
 };
 
 /** This window's latest PhoneStatus (polled by usePhoneStatusPoll). */

@@ -84,6 +84,7 @@ function install(config: MockConfig) {
     https_until: null,
     devices: [],
     link_request: null,
+    watching: [],
   };
   const cfg = config || {};
   const w = window as unknown as Record<string, unknown>;

@@ -47,13 +47,12 @@ export function queueNotifyCommand(item: NotifyCommandItem): void {
 }
 
 async function flush(): Promise<void> {
-  const items = pending;
+  const queued = pending;
   pending = [];
   timer = undefined;
   const p = usePrefs.getState();
   const command = p.notifyCommand.trim();
-  const last = items[items.length - 1];
-  if (!command || !last) return;
+  if (!command || queued.length === 0) return;
   // Queued while this window was unfocused, but you may be in another thel
   // window, which this one can't see by itself.
   if (p.notifyCommandWhen === "away" && !idleAway()) {
@@ -62,10 +61,14 @@ async function flush(): Promise<void> {
     );
     if (elsewhere || appFocused()) return;
   }
+  const web = await invoke<{ url: string | null; watching: string[] } | undefined>("web_status").catch(() => undefined);
+  const page = web?.url ?? null;
+  // A terminal on screen on the browser page is watched, as one on screen
+  // in a focused window is.
+  const items = queued.filter((i) => !web?.watching?.includes(i.terminalId));
+  const last = items[items.length - 1];
+  if (!last) return;
   lastRunAt = Date.now();
-  const page = await invoke<{ url: string | null } | undefined>("web_status")
-    .then((s) => s?.url ?? null)
-    .catch(() => null);
   invoke("run_notify_command", {
     command,
     vars: {

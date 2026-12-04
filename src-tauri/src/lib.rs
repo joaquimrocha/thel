@@ -320,7 +320,7 @@ fn web_status() -> web::WebStatus {
 #[cfg(not(unix))]
 #[tauri::command]
 fn web_status() -> serde_json::Value {
-    serde_json::json!({ "url": null, "local_url": null, "error": null, "https_until": null, "devices": [], "link_request": null })
+    serde_json::json!({ "url": null, "local_url": null, "error": null, "https_until": null, "devices": [], "link_request": null, "watching": [] })
 }
 
 /// Probe the running session daemon at startup: "ok", "skew" (an incompatible

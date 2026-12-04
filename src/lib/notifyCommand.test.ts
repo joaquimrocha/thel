@@ -3,11 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 // run_notify_command calls; any_window_focused answers from `otherWindow`.
 const calls: { cmd: string; args: { vars: Record<string, string> } }[] = [];
 const otherWindow = { focused: false };
-const web = { url: null as string | null };
+const web = { url: null as string | null, watching: [] as string[] };
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: (cmd: string, args: { vars: Record<string, string> }) => {
     if (cmd === "any_window_focused") return Promise.resolve(otherWindow.focused);
-    if (cmd === "web_status") return Promise.resolve({ url: web.url });
+    if (cmd === "web_status") return Promise.resolve({ url: web.url, watching: web.watching });
     calls.push({ cmd, args });
     return Promise.resolve();
   },
@@ -43,6 +43,7 @@ beforeEach(() => {
   focus.idleMs = 0;
   otherWindow.focused = false;
   web.url = null;
+  web.watching = [];
 });
 
 afterEach(async () => {
@@ -91,6 +92,20 @@ describe("notification command", () => {
     queueNotifyCommand({ ...item("b"), terminalId: "t 1" });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(calls[1].args.vars.THEL_URL).toBe("https://box.tail1.ts.net:7339/#/t/t%201");
+  });
+
+  it("skips a terminal on screen on the browser page", async () => {
+    const { queueNotifyCommand } = await load();
+    focus.focused = false;
+    web.watching = ["t"];
+    queueNotifyCommand(item("a"));
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(calls).toHaveLength(0);
+    queueNotifyCommand(item("b"));
+    queueNotifyCommand({ ...item("c"), terminalId: "u" });
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].args.vars).toMatchObject({ THEL_BODY: "c", THEL_TERMINAL: "u", THEL_COUNT: "1" });
   });
 
   it("runs when focused but idle past the away minutes", async () => {

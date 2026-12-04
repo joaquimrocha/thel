@@ -149,7 +149,9 @@ When it runs:
 - **Always**: for every notification.
 
 A terminal on screen in a focused window does not notify, since you can see
-it. With a command set, it starts notifying once you count as away, so an
+it. The command also skips a terminal open on thel's
+[browser page](phone.md) on any device, since you see it there. The page
+lets go of a terminal while it is hidden, such as when the phone locks. With a command set, it starts notifying once you count as away, so an
 agent that finishes while you are gone reaches you even if thel stayed in
 front. Such a terminal then also gets its attention dot and panel entry, so
 you can see on your return what happened.

@@ -73,6 +73,9 @@ pub struct WebStatus {
     /// A device asking to link, from the QR of link_start, while the owner
     /// hasn't answered.
     pub link_request: Option<LinkAsk>,
+    /// The terminals open on a page now. A hidden page closes its terminal,
+    /// so these are on screen on some device.
+    pub watching: Vec<String>,
 }
 
 /// A device that can use the page from another machine, for Settings.
@@ -158,19 +161,22 @@ const CONNECTED_WITHIN: Duration = Duration::from_secs(10);
 static SEEN: Mutex<Option<std::collections::HashMap<String, Instant>>> = Mutex::new(None);
 /// Each device's terminals open on the page.
 static OPEN: Mutex<Option<std::collections::HashMap<String, usize>>> = Mutex::new(None);
+/// How many pages have each terminal open.
+static WATCHED: Mutex<Option<std::collections::HashMap<String, usize>>> = Mutex::new(None);
 
 fn connected(id: &str) -> bool {
     let open = OPEN.lock().as_ref().and_then(|o| o.get(id).copied()).unwrap_or(0) > 0;
     open || SEEN.lock().as_ref().and_then(|s| s.get(id)).is_some_and(|t| t.elapsed() < CONNECTED_WITHIN)
 }
 
-/// Counts one of a device's terminals as open while it lives.
-struct Open(String);
+/// Counts terminal `.1` as open on device `.0`'s page while it lives.
+struct Open(String, String);
 
 impl Open {
-    fn new(id: &str) -> Open {
-        *OPEN.lock().get_or_insert_with(Default::default).entry(id.to_string()).or_default() += 1;
-        Open(id.to_string())
+    fn new(device: &str, terminal: &str) -> Open {
+        *OPEN.lock().get_or_insert_with(Default::default).entry(device.to_string()).or_default() += 1;
+        *WATCHED.lock().get_or_insert_with(Default::default).entry(terminal.to_string()).or_default() += 1;
+        Open(device.to_string(), terminal.to_string())
     }
 }
 
@@ -178,6 +184,12 @@ impl Drop for Open {
     fn drop(&mut self) {
         if let Some(n) = OPEN.lock().as_mut().and_then(|o| o.get_mut(&self.0)) {
             *n -= 1;
+        }
+        if let Some(w) = WATCHED.lock().as_mut() {
+            if let Some(n) = w.get_mut(&self.1) {
+                *n -= 1;
+            }
+            w.retain(|_, n| *n > 0);
         }
     }
 }
@@ -257,6 +269,7 @@ pub fn status() -> WebStatus {
             .and_then(|l| l.ask.as_ref())
             .filter(|a| a.key.is_none())
             .map(|a| LinkAsk { name: a.name.clone(), code: a.code.clone() }),
+        watching: WATCHED.lock().as_ref().map(|w| w.keys().cloned().collect()).unwrap_or_default(),
     }
 }
 
@@ -1312,7 +1325,7 @@ async fn bridge(mut socket: WebSocket, id: String, size: Size, mut stop: watch::
     if let Some(why) = cut_off(&stop, &caller) {
         return end(socket, End::Error(why.into())).await;
     }
-    let _open = Open::new(&caller.0);
+    let _open = Open::new(&caller.0, &id);
     let attached = match blocking(move || daemon::attach(&id, size.cols, size.rows)).await {
         Ok(a) => a,
         Err(e) => return end(socket, End::Error(e)).await,
@@ -1666,10 +1679,15 @@ mod tests {
             assert!(is_connected(), "an API call counts");
             let id = status().devices.into_iter().find(|d| d.name == "Firefox on this computer").unwrap().id;
             SEEN.lock().as_mut().unwrap().remove(&id);
-            let open = Open::new(&id);
+            let open = Open::new(&id, "t1");
+            let again = Open::new("other", "t1");
             assert!(is_connected(), "an open terminal counts");
+            assert_eq!(status().watching, ["t1"]);
             drop(open);
             assert!(!is_connected());
+            assert_eq!(status().watching, ["t1"], "another page still has it");
+            drop(again);
+            assert!(status().watching.is_empty());
             assert_eq!(call(&app, "GET", "/api/not-a-route", &device("nHERE"), Some(&firefox), "").await.0, StatusCode::UNAUTHORIZED);
             let (_, _edge) = link("Mozilla/5.0 Chrome/140.0 Safari/537.36 Edg/140.0").await;
             assert_eq!(names(), ["Edge on this computer", "Firefox on this computer"]);
