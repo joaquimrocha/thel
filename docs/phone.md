@@ -32,7 +32,8 @@ or a tab's name matches.
   row for Home, End, Page Up, Page Down, `|` and `~`. These keys scroll the
   terminal back to the bottom, as typing does. **Select** shows the
   terminal's text, scrollback included, as plain text: press and hold to
-  select it and copy it with the phone's own menu. **Done** goes back to the
+  select it and copy it with the phone's own menu, or **Copy all**.
+  **Done** goes back to the
   terminal. **Cmds** keeps the commands you run often, in that browser
   only: **Run** types one and presses Enter, **Paste** only types it. A
   field such as `{{branch}}` in a command is asked for each time.
