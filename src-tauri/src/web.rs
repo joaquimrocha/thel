@@ -1803,9 +1803,16 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
         let ok = r#"{"action":"split","session":"s","group":"g","dir":"col"}"#;
         let a: PageAction = serde_json::from_str(ok).unwrap();
         assert_eq!(serde_json::to_string(&a).unwrap(), ok);
-        let named = r#"{"action":"new-tab","session":"s","group":"g","launcher":"l1"}"#;
-        let a: PageAction = serde_json::from_str(named).unwrap();
-        assert_eq!(serde_json::to_string(&a).unwrap(), named);
+        for named in [
+            r#"{"action":"new-tab","session":"s","group":"g","launcher":"l1"}"#,
+            r#"{"action":"split","session":"s","group":"g","dir":"row","launcher":"l1"}"#,
+        ] {
+            let a: PageAction = serde_json::from_str(named).unwrap();
+            assert_eq!(serde_json::to_string(&a).unwrap(), named);
+        }
+        // A null launcher is the default, as a missing one.
+        let a: PageAction = serde_json::from_str(r#"{"action":"new-tab","session":"s","group":"g","launcher":null}"#).unwrap();
+        assert_eq!(serde_json::to_string(&a).unwrap(), r#"{"action":"new-tab","session":"s","group":"g"}"#);
         for bad in [
             r#"{"action":"new-tab","session":"s","group":"g","launcher":{"command":"rm"}}"#,
             r#"{"action":"new-tab","session":"s","group":"g","command":"rm"}"#,
