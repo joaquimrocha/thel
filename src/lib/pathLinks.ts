@@ -1,5 +1,5 @@
 import { toast } from "sonner";
-import type { IBuffer } from "@xterm/xterm";
+import type { IBuffer, IBufferCell } from "@xterm/xterm";
 import { splitArgs } from "./launch";
 import { fileUrl } from "./paths";
 import { homeDir, openUrl, spawnDetached } from "./pty";
@@ -68,22 +68,62 @@ export function findPaths(text: string): PathMatch[] {
   return out;
 }
 
+// Spaces that may indent a styled row's continuation.
+const MAX_INDENT = 8;
+
+const styleOf = (c: IBufferCell) =>
+  [c.getFgColorMode(), c.getFgColor(), c.getBgColorMode(), c.getBgColor(), c.isBold(), c.isItalic(), c.isUnderline()].join();
+
 /**
- * The line of output that buffer row `y` is part of, as the rows it wraps
- * over, starting at row `first`. Rows it wraps from keep their trailing
- * spaces, so the parts join into the line's text.
+ * Where row `y` continues the styled text that row `y - 1` broke off, as a
+ * TUI does that wraps a long token itself with a newline and an indent, like
+ * a path in Claude Code: the column its text starts at, or -1. The row above
+ * must run to within a cell of the right edge and end in a colored cell, and
+ * the first cell after this row's indent must look exactly the same.
  */
-export function wrappedLine(buf: IBuffer, y: number): { first: number; parts: string[] } {
+export function styledContinuation(buf: IBuffer, y: number, cols: number): number {
+  const above = buf.getLine(y - 1);
+  const line = buf.getLine(y);
+  if (y < 1 || !above || !line || line.isWrapped) return -1;
+  let x = cols - 1;
+  while (x >= 0 && !above.getCell(x)?.getChars().trim()) x--;
+  const last = above.getCell(x);
+  if (x < cols - 2 || !last || last.isFgDefault()) return -1;
+  let start = 0;
+  while (start <= MAX_INDENT && line.getCell(start)?.getChars() === " ") start++;
+  const next = line.getCell(start);
+  if (start > MAX_INDENT || !next?.getChars().trim()) return -1;
+  return styleOf(next) === styleOf(last) ? start : -1;
+}
+
+/**
+ * The line of output that buffer row `y` is part of, as the rows it covers,
+ * starting at row `first`. A row joins the one above when the terminal
+ * wrapped it there, or when it continues that row's styled text (see
+ * styledContinuation). `cols` is the column each part starts at. Rows
+ * wrapped by the terminal keep their trailing spaces, so the parts join
+ * into the line's text.
+ */
+export function wrappedLine(
+  buf: IBuffer,
+  y: number,
+  width: number,
+): { first: number; parts: string[]; cols: number[] } {
+  const startCol = (row: number) =>
+    buf.getLine(row)?.isWrapped ? 0 : styledContinuation(buf, row, width);
   let first = y;
-  while (first > 0 && buf.getLine(first)?.isWrapped) first--;
+  while (first > 0 && startCol(first) >= 0) first--;
   const parts: string[] = [];
+  const cols: number[] = [];
   let row = first;
+  let col = 0;
   do {
     const wraps = buf.getLine(row + 1)?.isWrapped ?? false;
-    parts.push(buf.getLine(row)?.translateToString(!wraps) ?? "");
+    parts.push(buf.getLine(row)?.translateToString(!wraps, col) ?? "");
+    cols.push(col);
     row++;
-  } while (buf.getLine(row)?.isWrapped);
-  return { first, parts };
+  } while (row < buf.length && (col = startCol(row)) >= 0);
+  return { first, parts, cols };
 }
 
 /** Which of `parts` holds character `i` of their joined text, and where in it. */
