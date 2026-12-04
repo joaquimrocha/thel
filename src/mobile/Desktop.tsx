@@ -207,7 +207,11 @@ function SessionRow({ session, current, onList }: { session: PageSession; curren
           <span className="flex items-center gap-1 text-xs text-muted-foreground/80">
             <GitBranch className="size-3 shrink-0" />
             {session.branch !== session.name && <span className="truncate">{session.branch}</span>}
-            {session.dirty && <span className="text-amber-500">✱</span>}
+            {session.dirty && (
+              <span role="img" className="text-amber-500" aria-label="uncommitted changes">
+                ✱
+              </span>
+            )}
           </span>
         )}
       </span>
