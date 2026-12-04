@@ -23,6 +23,9 @@ const PANE_FONT_SIZE = 14;
 const MIN_FONT_SIZE = 8;
 const MAX_FONT_SIZE = 24;
 const FONT_SIZE_KEY = "thel.fontSize";
+// Key repeat, about a desktop's default delay and rate.
+const REPEAT_AFTER_MS = 400;
+const REPEAT_EVERY_MS = 50;
 // A connection that takes longer than this shows as down. Shorter ones, as
 // on every page load, would only flash the notice.
 const DOWN_AFTER_MS = 1000;
@@ -241,13 +244,35 @@ export function MobileTerminal({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the scheme id is what matters
   }, [scheme]);
 
+  const press = (data: string | (() => string)) => {
+    send.current(typeof data === "string" ? data : data());
+    term.current?.scrollToBottom();
+  };
   const key = (data: string | (() => string)) => ({
     // Keep the focus, and so the keyboard, on the terminal.
     onPointerDown: (e: React.PointerEvent) => e.preventDefault(),
-    onClick: () => {
-      send.current(typeof data === "string" ? data : data());
-      term.current?.scrollToBottom();
+    onClick: () => press(data),
+  });
+  // An arrow held down repeats, as on a hardware keyboard.
+  const repeat = useRef<{ wait?: ReturnType<typeof setTimeout>; every?: ReturnType<typeof setInterval> }>({});
+  const stopRepeat = () => {
+    clearTimeout(repeat.current.wait);
+    clearInterval(repeat.current.every);
+    repeat.current = {};
+  };
+  useEffect(() => stopRepeat, []);
+  const repeatingKey = (data: () => string) => ({
+    ...key(data),
+    onPointerDown: (e: React.PointerEvent) => {
+      e.preventDefault();
+      stopRepeat();
+      repeat.current.wait = setTimeout(() => {
+        repeat.current.every = setInterval(() => press(data), REPEAT_EVERY_MS);
+      }, REPEAT_AFTER_MS);
     },
+    onPointerUp: stopRepeat,
+    onPointerLeave: stopRepeat,
+    onPointerCancel: stopRepeat,
   });
 
   // xterm.js has no touch selection, so Select shows the terminal's text
@@ -419,10 +444,10 @@ export function MobileTerminal({
           >
             Fn
           </KeyButton>
-          <KeyButton aria-label="Left" {...key(() => arrow("left", appCursor()))}>←</KeyButton>
-          <KeyButton aria-label="Down" {...key(() => arrow("down", appCursor()))}>↓</KeyButton>
-          <KeyButton aria-label="Up" {...key(() => arrow("up", appCursor()))}>↑</KeyButton>
-          <KeyButton aria-label="Right" {...key(() => arrow("right", appCursor()))}>→</KeyButton>
+          <KeyButton aria-label="Left" {...repeatingKey(() => arrow("left", appCursor()))}>←</KeyButton>
+          <KeyButton aria-label="Down" {...repeatingKey(() => arrow("down", appCursor()))}>↓</KeyButton>
+          <KeyButton aria-label="Up" {...repeatingKey(() => arrow("up", appCursor()))}>↑</KeyButton>
+          <KeyButton aria-label="Right" {...repeatingKey(() => arrow("right", appCursor()))}>→</KeyButton>
           <KeyButton {...key("\r")}>Enter</KeyButton>
         </div>
       )}
@@ -539,5 +564,11 @@ function fling(el: HTMLElement, scrolls: () => boolean): () => void {
 }
 
 function KeyButton({ className = "", ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) {
-  return <button className={`min-w-11 shrink-0 rounded bg-muted px-2 py-2 active:opacity-70 ${className}`} {...props} />;
+  return (
+    <button
+      className={`min-w-11 shrink-0 touch-manipulation select-none rounded bg-muted px-2 py-2 [-webkit-touch-callout:none] active:opacity-70 ${className}`}
+      onContextMenu={(e) => e.preventDefault()}
+      {...props}
+    />
+  );
 }
