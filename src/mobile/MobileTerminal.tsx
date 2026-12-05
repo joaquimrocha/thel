@@ -120,6 +120,7 @@ export function MobileTerminal({
   tabs = [],
   launchers = [],
   banner,
+  profileMenu,
   onBack,
   pane = false,
   look,
@@ -134,6 +135,8 @@ export function MobileTerminal({
   launchers?: PageLauncher[];
   /** Shown over the bottom of the terminal, just above the key bar. */
   banner?: React.ReactNode;
+  /** Shown in the header next to Back, such as the profile picker. */
+  profileMenu?: React.ReactNode;
   onBack: () => void;
   pane?: boolean;
   look?: Look | null;
@@ -423,6 +426,7 @@ export function MobileTerminal({
         <button aria-label="Back to the list" className="rounded p-2 active:bg-muted" onClick={onBack}>
           <ArrowLeft className="h-5 w-5" />
         </button>
+        {profileMenu}
         <button
           aria-haspopup="dialog"
           disabled={tabs.length < 2}

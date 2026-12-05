@@ -75,6 +75,7 @@ export function MobileApp() {
   const [linking, setLinking] = useState(initialLinkCode);
   const wide = useWide();
   const page = usePageSessions();
+  const [, pickProfile] = useProfileChoice(page.profiles);
   const [alert, dismissAlert] = useTabAlert(wide ? null : page.profiles, where.t === "terminal" ? where.id : null);
   useEffect(() => {
     const onHash = () => {
@@ -100,6 +101,14 @@ export function MobileApp() {
   if (wide) return <DesktopApp page={page} />;
   if (where.t === "terminal") {
     const profile = page.profiles?.find((p) => p.sessions.some((s) => sessionTabs(s).some((t) => t.id === where.id)));
+    const profileMenu = (
+      <ProfilePicker
+        compact
+        profiles={page.profiles ?? []}
+        current={profile ?? null}
+        onPick={(id) => pickAndList(pickProfile, id)}
+      />
+    );
     const session = profile?.sessions.find((s) => sessionTabs(s).some((t) => t.id === where.id));
     const tab = session && sessionTabs(session).find((t) => t.id === where.id);
     return (
@@ -111,6 +120,7 @@ export function MobileApp() {
         tabs={session ? sessionTabs(session).filter((t) => t.running) : []}
         launchers={profile?.launchers}
         banner={<AlertBanner alert={alert} onDismiss={dismissAlert} />}
+        profileMenu={profileMenu}
         onBack={() => history.back()}
       />
     );
@@ -216,11 +226,15 @@ export function ProfilePicker({
   current,
   onPick,
   wide = false,
+  compact = false,
 }: {
   profiles: PageProfile[];
   current: PageProfile | null;
   onPick: (id: string) => void;
   wide?: boolean;
+  /** Just the profile's mark, for a screen below the list. Nothing with one
+   * profile. */
+  compact?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const title = (
@@ -230,8 +244,13 @@ export function ProfilePicker({
     </>
   );
   const heading = wide ? "text-sm font-semibold" : "text-lg font-semibold";
-  if (profiles.length < 2) return <h1 className={`flex min-w-0 flex-1 items-center gap-2 ${heading}`}>{title}</h1>;
-  const trigger = (
+  if (profiles.length < 2)
+    return compact ? null : <h1 className={`flex min-w-0 flex-1 items-center gap-2 ${heading}`}>{title}</h1>;
+  const trigger = compact ? (
+    <button aria-label={`Profile: ${current?.name ?? "none"}`} className="shrink-0 rounded p-2 active:bg-muted">
+      <ProfileMark profile={current} />
+    </button>
+  ) : (
     <button
       aria-label="Profile"
       className={`-ml-1 flex min-w-0 items-center gap-2 rounded px-1 py-0.5 hover:bg-secondary active:bg-muted ${heading}`}
@@ -265,7 +284,7 @@ export function ProfilePicker({
     );
   }
   return (
-    <div className="flex min-w-0 flex-1">
+    <div className={compact ? "flex shrink-0" : "flex min-w-0 flex-1"}>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogTrigger asChild>{trigger}</DialogTrigger>
         <DialogContent className="max-w-sm gap-3 rounded-lg">
@@ -349,7 +368,10 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
           {where.t === "top" ? (
             <ProfilePicker profiles={profiles ?? []} current={current} onPick={pick} />
           ) : (
-            <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">{title}</h1>
+            <>
+              <ProfilePicker compact profiles={profiles ?? []} current={current} onPick={(id) => pickAndList(pick, id)} />
+              <h1 className="min-w-0 flex-1 truncate text-lg font-semibold">{title}</h1>
+            </>
           )}
           {where.t !== "session" && (
             <button
@@ -394,6 +416,13 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
       )}
     </div>
   );
+}
+
+/** Picks profile `id` with `pick`, and shows its list: the group or session
+ * on screen belongs to the profile left. */
+function pickAndList(pick: (id: string) => void, id: string) {
+  pick(id);
+  location.hash = "#/";
 }
 
 function TopLevel({ sessions, showInactive }: { sessions: PageSession[]; showInactive: boolean }) {
