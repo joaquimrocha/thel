@@ -71,6 +71,8 @@ export interface MockConfig {
     }[];
     // branch_states, by branch; the rest come back unknown.
     states?: Record<string, { merged: boolean; ahead: number; behind: number }>;
+    // update_base's note; set, the base is the remote copy's commit.
+    updateNote?: string;
   };
 }
 
@@ -394,6 +396,12 @@ function install(config: MockConfig) {
           ((args.branches as string[]) ?? []).filter((b) => b in all).map((b) => [b, all[b]]),
         );
         return { target: "origin/main", states };
+      }
+      case "update_base": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        store.updated = [...((store.updated as unknown[]) || []), args];
+        const note = m.git?.updateNote ?? null;
+        return { base: note ? "f00dfeed" : args.branch, note };
       }
       case "fetch_remote": {
         const store = w.__MOCK__ as Record<string, unknown>;
