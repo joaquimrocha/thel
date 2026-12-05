@@ -67,6 +67,8 @@ export interface MockConfig {
       is_main?: boolean;
       detached?: boolean;
     }[];
+    // branch_states, by branch; the rest come back unknown.
+    states?: Record<string, { merged: boolean; ahead: number; behind: number }>;
   };
 }
 
@@ -382,6 +384,13 @@ function install(config: MockConfig) {
           default_branch: m.git?.branches?.[0] ?? null,
           has_remote: remotes.length > 0 || !!m.git?.fetchedRemotes?.length,
         };
+      }
+      case "branch_states": {
+        const all = m.git?.states ?? {};
+        const states = Object.fromEntries(
+          ((args.branches as string[]) ?? []).filter((b) => b in all).map((b) => [b, all[b]]),
+        );
+        return { target: "origin/main", states };
       }
       case "fetch_remote": {
         const store = w.__MOCK__ as Record<string, unknown>;

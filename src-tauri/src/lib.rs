@@ -1020,6 +1020,7 @@ pub fn run() {
             git::list_worktrees,
             git::branches,
             git::fetch_remote,
+            git::branch_states,
             git::create_worktree,
             git::remove_worktree,
             git::create_folder,

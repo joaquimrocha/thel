@@ -1,4 +1,7 @@
-use std::process::Command;
+use std::collections::HashMap;
+use std::process::{Command, Stdio};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -210,25 +213,43 @@ pub async fn branches(cwd: String) -> Branches {
 /// that wait turns out to be long enough to matter.
 #[tauri::command]
 pub async fn fetch_remote(cwd: String) -> Result<(), String> {
-    crate::blocking(move || {
-        let out = Command::new("git")
-            .arg("-C")
-            .arg(&cwd)
-            .arg("fetch")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .map_err(|e| e.to_string())?;
-        if out.status.success() {
-            return Ok(());
+    crate::blocking(move || fetch(&cwd, None)).await
+}
+
+/// `git fetch` in `cwd`, as fetch_remote describes. With `timeout`, a fetch
+/// still running then is killed and reported as failed.
+fn fetch(cwd: &str, timeout: Option<Duration>) -> Result<(), String> {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .arg("fetch")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    if let Some(timeout) = timeout {
+        let end = Instant::now() + timeout;
+        while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+            if Instant::now() >= end {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("git fetch took over {} seconds.", timeout.as_secs()));
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
-        let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(if err.is_empty() {
-            "git fetch failed.".into()
-        } else {
-            err
-        })
+    }
+    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    Err(if err.is_empty() {
+        "git fetch failed.".into()
+    } else {
+        err
     })
-    .await
 }
 
 fn detect_default_branch(cwd: &str, branches: &[String]) -> Option<String> {
@@ -244,6 +265,148 @@ fn detect_default_branch(cwd: &str, branches: &[String]) -> Option<String> {
     }
     // Last resort: the current branch (unless detached).
     git(cwd, &["rev-parse", "--abbrev-ref", "HEAD"]).filter(|b| b != "HEAD")
+}
+
+/// How a branch stands against the repo's default branch.
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub struct BranchState {
+    /// Its work is in the default branch: merged, squashed or rebased in.
+    /// A branch with no commits of its own is not merged.
+    merged: bool,
+    /// Commits it has that the default branch lacks, and the other way round.
+    ahead: u32,
+    behind: u32,
+}
+
+#[derive(Serialize)]
+pub struct BranchStates {
+    /// What the branches were compared with: the remote's copy of the default
+    /// branch when there is one ("origin/main"), since merges usually happen
+    /// there, else the local one. None when the repo has no default branch.
+    target: Option<String>,
+    /// By branch name. The default branch itself, and names that don't
+    /// resolve, are left out.
+    states: HashMap<String, BranchState>,
+}
+
+/// How each of `branches` stands against the default branch of the repo at
+/// `cwd`. Reads only the local refs: a fetch first brings in what the remote
+/// merged.
+#[tauri::command]
+pub async fn branch_states(cwd: String, branches: Vec<String>) -> BranchStates {
+    crate::blocking(move || {
+        let local = ref_names(&cwd, "refs/heads");
+        let Some(default) = detect_default_branch(&cwd, &local) else {
+            return BranchStates { target: None, states: HashMap::new() };
+        };
+        let remote = format!("origin/{default}");
+        let target = if rev(&cwd, &format!("refs/remotes/{remote}")).is_some() {
+            remote
+        } else {
+            default.clone()
+        };
+        let Some(target_oid) = rev(&cwd, &target) else {
+            return BranchStates { target: None, states: HashMap::new() };
+        };
+        // A merge into the local default branch counts before it is pushed.
+        let local_oid = rev(&cwd, &format!("refs/heads/{default}")).filter(|o| *o != target_oid);
+        let states = branches
+            .into_iter()
+            .filter(|b| *b != default)
+            .filter_map(|b| {
+                let tip = rev(&cwd, &format!("refs/heads/{b}"))?;
+                let mut state = cached_state(&cwd, &target_oid, &b, &tip)?;
+                if let Some(local) = local_oid.as_deref().filter(|_| !state.merged) {
+                    state.merged = cached_state(&cwd, local, &b, &tip).is_some_and(|s| s.merged);
+                }
+                Some((b, state))
+            })
+            .collect();
+        BranchStates { target: Some(target), states }
+    })
+    .await
+}
+
+/// The commit `name` points at.
+fn rev(cwd: &str, name: &str) -> Option<String> {
+    git(cwd, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")])
+}
+
+fn cached_state(cwd: &str, target: &str, branch: &str, tip: &str) -> Option<BranchState> {
+    // Keyed by the two commits, so a repeat check is free until one moves.
+    // The branch is in the key for its reflog. ponytail: never pruned; a few
+    // dozen bytes per entry.
+    type Key = (String, String, String);
+    static CACHE: Mutex<Option<HashMap<Key, BranchState>>> = Mutex::new(None);
+    let key = (target.to_string(), branch.to_string(), tip.to_string());
+    if let Some(s) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(&key) {
+        return Some(*s);
+    }
+    let s = branch_state(cwd, target, branch, tip)?;
+    CACHE.lock().unwrap().get_or_insert_with(HashMap::new).insert(key, s);
+    Some(s)
+}
+
+fn branch_state(cwd: &str, target: &str, branch: &str, tip: &str) -> Option<BranchState> {
+    let counts = git(cwd, &["rev-list", "--left-right", "--count", &format!("{target}...{tip}")])?;
+    let (behind, ahead) = counts.split_once('\t')?;
+    let (behind, ahead): (u32, u32) = (behind.parse().ok()?, ahead.parse().ok()?);
+    let merged = if ahead == 0 {
+        // The tip is in the target. A branch that got commits moved after it
+        // was made, and one merged with a merge commit joins the target's
+        // history from the side. A branch never moved and on the target's
+        // main line has no commits of its own.
+        tip != target && (moved(cwd, branch) || !on_first_parent_line(cwd, target, tip))
+    } else {
+        rebased_in(cwd, target, tip) || squashed_in(cwd, target, tip)
+    };
+    Some(BranchState { merged, ahead, behind })
+}
+
+/// The branch's reflog has more than its creation: it got commits, or was
+/// reset or pulled. A reflog that expired or is off says no.
+fn moved(cwd: &str, branch: &str) -> bool {
+    git(cwd, &["reflog", "show", "--format=%H", &format!("refs/heads/{branch}"), "--"])
+        .is_some_and(|out| out.lines().count() > 1)
+}
+
+fn on_first_parent_line(cwd: &str, target: &str, tip: &str) -> bool {
+    git(cwd, &["rev-list", "--first-parent", target, "--not", &format!("{tip}^@")])
+        .is_some_and(|out| out.lines().any(|l| l == tip))
+}
+
+/// Every commit of the branch has an equal change in the target.
+fn rebased_in(cwd: &str, target: &str, tip: &str) -> bool {
+    git(cwd, &["cherry", target, tip])
+        .is_some_and(|out| !out.is_empty() && out.lines().all(|l| l.starts_with('-')))
+}
+
+/// The branch's whole change is one commit of the target, as a squash merge
+/// makes. Checked by building that one commit and asking git cherry about it.
+fn squashed_in(cwd: &str, target: &str, tip: &str) -> bool {
+    let Some(base) = git(cwd, &["merge-base", target, tip]) else {
+        return false;
+    };
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(cwd)
+        .args(["commit-tree", &format!("{tip}^{{tree}}"), "-p", &base, "-m", "thel merge check"])
+        .envs([
+            ("GIT_AUTHOR_NAME", "thel"),
+            ("GIT_AUTHOR_EMAIL", "thel@localhost"),
+            ("GIT_COMMITTER_NAME", "thel"),
+            ("GIT_COMMITTER_EMAIL", "thel@localhost"),
+            // A fixed date makes the same check build the same object, so a
+            // repeat after a restart adds nothing to the repo.
+            ("GIT_AUTHOR_DATE", "@0 +0000"),
+            ("GIT_COMMITTER_DATE", "@0 +0000"),
+        ])
+        .output();
+    let Some(squash) = out.ok().filter(|o| o.status.success()) else {
+        return false;
+    };
+    let squash = String::from_utf8_lossy(&squash.stdout).trim().to_string();
+    git(cwd, &["cherry", target, &squash]).is_some_and(|out| out.starts_with('-'))
 }
 
 /// Create a worktree at `path` on a new `branch` started from `base`, or with
@@ -688,5 +851,126 @@ mod tests {
             Err("Not an absolute path: rel/dir".into())
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn commit(dir: &Path, file: &str, text: &str) {
+        std::fs::write(dir.join(file), text).unwrap();
+        run(dir, &["add", "."]);
+        run(dir, &["commit", "-qm", file]);
+    }
+
+    fn clone_of(upstream: &Path) -> PathBuf {
+        let clone = upstream.with_extension("clone");
+        let _ = std::fs::remove_dir_all(&clone);
+        run(upstream, &["clone", "-q", upstream.to_str().unwrap(), clone.to_str().unwrap()]);
+        run(&clone, &["config", "user.email", "t@example.com"]);
+        run(&clone, &["config", "user.name", "Test"]);
+        clone
+    }
+
+    fn states(dir: &Path, names: &[&str]) -> BranchStates {
+        let names = names.iter().map(|s| s.to_string()).collect();
+        block_on(branch_states(dir.to_string_lossy().to_string(), names))
+    }
+
+    #[test]
+    fn branch_states_find_merge_squash_and_rebase() {
+        if !git_available() {
+            return;
+        }
+        let dir = setup_repo();
+        let d = dir.as_path();
+        for b in ["merged", "squashed", "rebased", "open", "fresh"] {
+            run(d, &["branch", b]);
+        }
+        run(d, &["checkout", "-q", "merged"]);
+        commit(d, "m.txt", "m");
+        run(d, &["checkout", "-q", "squashed"]);
+        commit(d, "s1.txt", "1");
+        commit(d, "s2.txt", "2");
+        run(d, &["checkout", "-q", "rebased"]);
+        commit(d, "r.txt", "r");
+        run(d, &["checkout", "-q", "open"]);
+        commit(d, "o.txt", "o");
+        run(d, &["checkout", "-q", "main"]);
+        commit(d, "main.txt", "main moves on");
+        run(d, &["merge", "-q", "--no-ff", "--no-edit", "merged"]);
+        run(d, &["merge", "-q", "--squash", "squashed"]);
+        run(d, &["commit", "-qm", "squash"]);
+        run(d, &["cherry-pick", "rebased"]);
+
+        // Fast-forwarded: made, given a commit, then main moved up to it.
+        run(d, &["branch", "ffwd"]);
+        run(d, &["checkout", "-q", "ffwd"]);
+        commit(d, "ff.txt", "ff");
+        run(d, &["checkout", "-q", "main"]);
+        run(d, &["merge", "-q", "--ff-only", "ffwd"]);
+        commit(d, "after.txt", "main moves on again");
+
+        let got = states(d, &["main", "merged", "squashed", "rebased", "ffwd", "open", "fresh", "gone"]);
+        assert_eq!(got.target.as_deref(), Some("main"));
+        let merged = |b: &str| got.states[b].merged;
+        assert!(merged("merged") && merged("squashed") && merged("rebased") && merged("ffwd"));
+        assert!(!merged("open") && !merged("fresh"));
+        assert_eq!((got.states["open"].ahead, got.states["fresh"].ahead), (1, 0));
+        assert!(got.states["fresh"].behind > 0);
+        assert!(!got.states.contains_key("main") && !got.states.contains_key("gone"));
+        // The squash check's commit is the same object each time.
+        let count = || git(&d.to_string_lossy(), &["count-objects"]).unwrap();
+        let before = count();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let tip = rev(&d.to_string_lossy(), "squashed").unwrap();
+        assert!(squashed_in(&d.to_string_lossy(), "main", &tip));
+        assert_eq!(count(), before);
+        // A second look comes from the cache and agrees.
+        assert!(states(d, &["squashed"]).states["squashed"].merged);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn branch_states_compare_with_the_remote_default_branch() {
+        if !git_available() {
+            return;
+        }
+        let upstream = setup_repo();
+        let clone = clone_of(&upstream);
+        run(&clone, &["checkout", "-qb", "feature"]);
+        commit(&clone, "f.txt", "f");
+        run(&clone, &["push", "-q", "origin", "feature"]);
+        run(&upstream, &["merge", "-q", "--no-ff", "--no-edit", "feature"]);
+        run(&clone, &["fetch", "-q"]);
+        // Local main is behind; the merge is only in origin/main.
+        let got = states(&clone, &["feature"]);
+        assert_eq!(got.target.as_deref(), Some("origin/main"));
+        assert!(got.states["feature"].merged);
+
+        // Merged into local main, not pushed yet.
+        run(&clone, &["checkout", "-qb", "local", "origin/main"]);
+        commit(&clone, "l.txt", "l");
+        run(&clone, &["checkout", "-q", "main"]);
+        run(&clone, &["merge", "-q", "--ff-only", "origin/main"]);
+        run(&clone, &["merge", "-q", "--no-ff", "--no-edit", "local"]);
+        let got = states(&clone, &["local"]);
+        assert!(got.states["local"].merged);
+        assert_eq!(got.states["local"].ahead, 1);
+        let _ = std::fs::remove_dir_all(&upstream);
+        let _ = std::fs::remove_dir_all(&clone);
+    }
+
+    #[test]
+    fn a_fetch_past_its_timeout_fails() {
+        if !git_available() {
+            return;
+        }
+        let dir = setup_repo();
+        let d = dir.to_string_lossy().to_string();
+        // A remote whose transport never answers.
+        run(&dir, &["remote", "add", "origin", "ext::sleep 30"]);
+        run(&dir, &["config", "protocol.ext.allow", "always"]);
+        let start = Instant::now();
+        let err = fetch(&d, Some(Duration::from_millis(300))).unwrap_err();
+        assert!(err.contains("took over"), "{err}");
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -40,6 +40,26 @@ export interface Branches {
 export const branches = (cwd: string) =>
   invoke<Branches>("branches", { cwd });
 
+/** How a branch stands against the repo's default branch. `merged` covers
+ * merge, squash and rebase merges; a branch with no commits is not merged. */
+export interface BranchState {
+  merged: boolean;
+  ahead: number;
+  behind: number;
+}
+
+export interface BranchStates {
+  // What the branches were compared with, such as "origin/main".
+  target: string | null;
+  // By branch name; the default branch and unknown names are left out.
+  states: Record<string, BranchState>;
+}
+
+/** How `names` stand against the default branch of the repo at `cwd`, from
+ * the local refs only. */
+export const branchStates = (cwd: string, names: string[]) =>
+  invoke<BranchStates>("branch_states", { cwd, branches: names });
+
 export const fetchRemote = (cwd: string) =>
   invoke<void>("fetch_remote", { cwd });
 
