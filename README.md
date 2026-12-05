@@ -154,7 +154,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Inactive sessions.** A session that runs nothing, such as one not shown
   since a reboot, folds into an **Inactive** row at the end of its repo group,
   or of the sidebar, shut by default. **Make inactive** in a session's menu
-  ends its programs (asking first while a command runs) and keeps its tabs.
+  ends its programs (asking first while a command runs) and keeps its tabs;
+  **Make all inactive** in a repo group's menu does it for the whole group.
   Showing it again starts them, and agents resume their conversations.
 - **Session notes.** A markdown scratchpad docked beside each session, with
   tickable checklists. Notes live with the session and go when it does.

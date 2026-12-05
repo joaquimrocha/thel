@@ -159,20 +159,28 @@ export async function closeTerminalConfirmed(terminalId: string) {
   }
 }
 
-/** Make a session inactive: end its programs and keep its tabs, to start
- * again when shown. Confirms first if a command is running. */
-export async function makeSessionInactive(sessionId: string) {
-  const { sessions, sleepSession } = useSessions.getState();
-  const session = sessions.find((s) => s.id === sessionId);
-  if (!session) return;
-  const live = sessionTerminals(session).filter((t) => !t.exited && !t.dormant);
+/** Make sessions inactive: end their programs and keep their tabs, to
+ * start again when shown. Confirms first if a command is running. `name`
+ * is the session's name, or the group's when there are several. */
+export async function makeSessionsInactive(sessionIds: string[], name: string) {
+  const { sessions, sleepSession, activeSessionId } = useSessions.getState();
+  const picked = sessions.filter((s) => sessionIds.includes(s.id));
+  if (picked.length === 0) return;
+  const live = picked.flatMap(sessionTerminals).filter((t) => !t.exited && !t.dormant);
   const busy = (await Promise.all(live.map((t) => terminalBusy(t.id).catch(() => false)))).some(Boolean);
-  if (!busy) return sleepSession(sessionId);
+  // The active one goes last, so the window never switches to a session
+  // that is about to stop.
+  const ids = picked.map((s) => s.id).sort((a, b) => Number(a === activeSessionId) - Number(b === activeSessionId));
+  const sleep = () => ids.forEach(sleepSession);
+  if (!busy) return sleep();
+  const one = picked.length === 1;
   useUI.getState().requestConfirm({
-    title: `Make “${session.name}” inactive?`,
-    description: "A command is still running in this session. Making it inactive ends it.",
+    title: one ? `Make “${name}” inactive?` : `Make all sessions in “${name}” inactive?`,
+    description: one
+      ? "A command is still running in this session. Making it inactive ends it."
+      : "A command is still running in one of these sessions. Making them inactive ends it.",
     confirmLabel: "Make inactive",
-    onConfirm: () => sleepSession(sessionId),
+    onConfirm: sleep,
   });
 }
 

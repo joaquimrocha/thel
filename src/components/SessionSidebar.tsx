@@ -24,7 +24,7 @@ import { useNotifications } from "@/store/notifications";
 import { useUI, SIDEBAR_MIN, SIDEBAR_MAX } from "@/store/ui";
 import {
   closeSessionConfirmed,
-  makeSessionInactive,
+  makeSessionsInactive,
   closeSessionsConfirmed,
   copyFolderPath,
   copySessionPort,
@@ -892,6 +892,7 @@ function RepoGroupRows({
   const [menuOpen, setMenuOpen] = useState(false);
   const ids = group.sessions.map((s) => s.id);
   const n = ids.length;
+  const running = group.sessions.some((s) => sessionTerminals(s).some((t) => !t.exited && !t.dormant));
   // An item that opens a dialog keeps the menu's focus restore off it, as
   // the session row's menu does.
   const opened = useRef(false);
@@ -919,6 +920,16 @@ function RepoGroupRows({
           )
         }
       />
+      {running && (
+        <kit.Item
+          onSelect={() => {
+            opened.current = true;
+            setTimeout(() => void makeSessionsInactive(ids, group.name), 0);
+          }}
+        >
+          Make all inactive
+        </kit.Item>
+      )}
       <kit.Separator />
       <kit.Item
         className="focus:bg-destructive focus:text-destructive-foreground"
@@ -1193,7 +1204,7 @@ function SessionRow({
   ];
   const close = [
     ...(sessionTerminals(session).some((t) => !t.exited && !t.dormant)
-      ? [{ label: "Make inactive", run: () => makeSessionInactive(session.id) }]
+      ? [{ label: "Make inactive", run: () => void makeSessionsInactive([session.id], session.name) }]
       : []),
     { label: "Close", shortcut: "close-session", run: onClose, destructive: true },
   ];
