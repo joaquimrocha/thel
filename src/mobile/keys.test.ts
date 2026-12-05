@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { arrow, bufferText, ctrlSequence, homeEnd, reconnectBudget, withCtrl } from "./keys";
+import { arrow, bufferText, ctrlSequence, homeEnd, reconnectBudget, textEdit, withCtrl } from "./keys";
 
 describe("withCtrl", () => {
   it("maps letters and the @[\\]^_ range to control codes", () => {
@@ -56,5 +56,16 @@ describe("ctrlSequence", () => {
     expect(ctrlSequence("\x1b[5~")).toBe("\x1b[5;5~");
     expect(ctrlSequence("\r")).toBe("\r");
     expect(ctrlSequence("\x1b")).toBe("\x1b");
+  });
+});
+
+describe("textEdit", () => {
+  it("sends only what changed, deleting what a suggestion replaced", () => {
+    expect(textEdit("", "echo")).toBe("echo");
+    expect(textEdit("echo ", "echo helo")).toBe("helo");
+    expect(textEdit("echo helo", "echo hello ")).toBe("\x7flo ");
+    expect(textEdit("echo agan wrld", "echo again wrld")).toBe("\x7f".repeat(6) + "in wrld");
+    expect(textEdit("abc", "abc")).toBe("");
+    expect(textEdit("a😀b", "a😀")).toBe("\x7f");
   });
 });
