@@ -34,6 +34,7 @@ async function open(
   grouping?: boolean,
   l: typeof layout = layout,
   branch?: string,
+  git: Record<string, unknown> = {},
 ) {
   await page.addInitScript(
     ([l, g]) => {
@@ -42,7 +43,7 @@ async function open(
     },
     [l, grouping] as const,
   );
-  await gotoApp(page, { git: { root: "/work/thel", branch } });
+  await gotoApp(page, { git: { root: "/work/thel", branch, ...git } });
 }
 
 const rows = (page: Page) => page.locator("[data-session-list] [data-row-id]");
@@ -535,4 +536,14 @@ test("a group's menu makes all its sessions inactive", async ({ page }) => {
   await header(page).click({ button: "right" });
   await expect(page.getByRole("menuitem", { name: "Close all sessions" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Make all inactive" })).toHaveCount(0);
+});
+
+test("a session whose branch is merged shows a merge mark", async ({ page }) => {
+  await open(page, false, layout, "feature", {
+    states: { feature: { merged: true, ahead: 0, behind: 3 } },
+  });
+  const feature = page.locator("[data-row-id='s1']");
+  await expect(feature.getByLabel("Merged")).toBeVisible();
+  await expect(feature.locator("[data-branch-icon]")).toHaveAttribute("aria-label", "Merged");
+  await expect(rows(page).filter({ hasText: "notes" }).getByLabel("Merged")).toHaveCount(0);
 });
