@@ -3,6 +3,7 @@ import {
   Plus,
   Bell,
   GitBranch,
+  GitMerge,
   PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
@@ -1361,7 +1362,13 @@ function SessionRow({
         </div>
         {session.branch && (
           <span className="flex items-center gap-1 text-xs text-muted-foreground/80">
-            <GitBranch data-branch-icon className="size-3 shrink-0" />
+            {session.merged ? (
+              <span title="Merged into the default branch" className="flex shrink-0 items-center">
+                <GitMerge data-branch-icon aria-label="Merged" className="size-3 text-purple-500" />
+              </span>
+            ) : (
+              <GitBranch data-branch-icon className="size-3 shrink-0" />
+            )}
             {/* The name above already says the branch when they match (a
                 worktree named after its own branch), so only the icon
                 needs to show; naming it again would be noise. */}

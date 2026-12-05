@@ -41,7 +41,7 @@ import { hydrateLaunchers, startLauncherPersistence, flushLaunchers } from "@/st
 import { hydrateKeybindings, startKeybindingPersistence, flushKeybindings } from "@/store/keybindings";
 import { flushNotes } from "@/store/notes";
 import { startIconSync } from "@/store/icons";
-import { refreshSessionGit } from "@/lib/launch";
+import { refreshMerged, refreshSessionGit } from "@/lib/launch";
 import { useGlobalShortcuts } from "@/lib/useGlobalShortcuts";
 import { initFocusTracking, appFocused } from "@/lib/focus";
 import { useSessions, sessionTerminals } from "@/store/sessions";
@@ -213,7 +213,7 @@ export default function App() {
       // Cleaned up meanwhile, as StrictMode's second mount in dev does: the
       // mount that follows starts its own.
       if (stopped) unsubscribe();
-      for (const s of useSessions.getState().sessions) void refreshSessionGit(s.id);
+      void Promise.all(useSessions.getState().sessions.map((s) => refreshSessionGit(s.id))).then(refreshMerged);
     })();
     return () => {
       stopped = true;
@@ -261,10 +261,11 @@ export default function App() {
   // changes, and on a light interval to catch edits made in its terminals.
   useEffect(() => {
     let prev = useSessions.getState().activeSessionId;
+    let ticks = 0;
     const unsub = useSessions.subscribe((s) => {
       if (s.activeSessionId && s.activeSessionId !== prev) {
         prev = s.activeSessionId;
-        void refreshSessionGit(s.activeSessionId);
+        void refreshSessionGit(s.activeSessionId).then(refreshMerged);
       }
     });
     const interval = setInterval(() => {
@@ -272,7 +273,8 @@ export default function App() {
       // on the next tick after they return.
       if (!appFocused()) return;
       const id = useSessions.getState().activeSessionId;
-      if (id) void refreshSessionGit(id);
+      // A merge is noticed after a fetch or pull, so a minute is soon enough.
+      if (id) void refreshSessionGit(id).then(++ticks % 12 === 0 ? refreshMerged : undefined);
     }, 5000);
     return () => {
       unsub();

@@ -212,6 +212,8 @@ export interface Session {
   // Runtime-only (refreshed from git, not persisted).
   branch?: string;
   dirty?: boolean;
+  // The branch's work is in the repo's default branch.
+  merged?: boolean;
   // Panes (flat) and the split tree that arranges them. activeGroupId is the
   // focused pane.
   groups: PaneGroup[];
@@ -407,6 +409,8 @@ export interface SessionState {
     dirty: boolean,
     repoMain: string | undefined,
   ) => void;
+  // Set `merged` on the sessions listed, by id.
+  setSessionsMerged: (merged: Record<string, boolean>) => void;
 
   // groupId defaults to the session's active group.
   // Replace a session's panes and split tree, as a saved layout opens them.
@@ -659,6 +663,16 @@ export const useSessions = create<SessionState>((set, get) => ({
       return {
         sessions: s.sessions.map((ss) =>
           ss.id === id ? { ...ss, branch, dirty, repoMain } : ss,
+        ),
+      };
+    }),
+
+  setSessionsMerged: (merged) =>
+    set((s) => {
+      if (s.sessions.every((ss) => !(ss.id in merged) || !!ss.merged === merged[ss.id])) return s;
+      return {
+        sessions: s.sessions.map((ss) =>
+          ss.id in merged && !!ss.merged !== merged[ss.id] ? { ...ss, merged: merged[ss.id] } : ss,
         ),
       };
     }),
