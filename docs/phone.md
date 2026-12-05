@@ -6,7 +6,9 @@ browser: on your phone or another computer on your
 computer. Turn it on in **Settings > Remote**. The terminals keep running
 in thel's window while you use them from the page.
 
-The page shows one profile at a time; pick it at the top. Its sessions
+The page shows one profile at a time; pick it at the top. On a phone, the
+other screens have the profile's thel mark next to Back, to pick another
+one and go to its list. Its sessions
 are grouped by repo, as in thel's sidebar with grouping on. It lists the
 sessions with a running terminal; **Show inactive** adds the others, such as
 sessions not shown since thel restarted, whose terminals start only when
