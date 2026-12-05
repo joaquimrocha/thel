@@ -211,9 +211,13 @@ export async function closeSessionConfirmed(sessionId: string) {
 
   useUI.getState().requestConfirm({
     title: `Close “${session.name}”?`,
-    description: busy
-      ? "A command is still running in this session. Closing it ends it."
-      : undefined,
+    description:
+      [
+        busy && "A command is still running in this session. Closing it ends it.",
+        wt && session.merged && "Its branch is merged into the default branch.",
+      ]
+        .filter(Boolean)
+        .join(" ") || undefined,
     confirmLabel: "Close session",
     checkbox: wt
       ? {
