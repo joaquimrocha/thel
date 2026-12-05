@@ -39,13 +39,18 @@ or a tab's name matches.
   goes back to the terminal. **Cmds** lists thel's launchers that have a
   command, such as a `git status` launcher, to type into this terminal:
   **Run** types it and presses Enter, **Paste** only types it. Launchers
-  whose command uses `__SESSION_DIR__` and the like are left out. While the page is open, a banner says when another tab finishes a
-  command or needs attention; tap it to open that tab. The page sends no
-  notification while it is closed. The terminal's name at the top lists the
-  session's other running tabs, to switch to one. **A−** and **A+** change
-  the text size, kept by that browser. A tab's **⋯** renames or closes it.
-  **New tab**, under a session's tabs, opens a tab that runs one of thel's
-  launchers, and shows it.
+  whose command uses `__SESSION_DIR__` and the like are left out. While the
+  page is open, a banner says when another tab finishes a command or needs
+  attention; tap it to open that tab. The page sends no notification while
+  it is closed. The terminal's name at the top lists the session's other
+  running tabs, to switch to one. **A−** and **A+** change the text size,
+  kept by that browser. A tab's **⋯** renames or closes it. **New tab**,
+  under a session's tabs, opens a tab that runs one of thel's launchers, and
+  shows it. **+** at the top starts a new session beside the profile's
+  others: in a repo, on a new branch in its own worktree as thel's New
+  Session makes it, or in the repo's main checkout with no branch; or in the
+  folder of a session in no repo. It runs the launcher you pick, and opens.
+  thel's window keeps showing its own session.
 
 ## On the home screen
 
@@ -166,10 +171,10 @@ program's terminal queries.
 
 ## What does not work from the page
 
-- **Moving or resizing panes and tabs**, a new session, and the menus of
-  thel's window. A split runs the session's default launcher. Launchers
-  that start a program outside thel, with "Run in a login shell" off,
-  can't be started from the page.
+- **Moving or resizing panes and tabs**, the menus of thel's window, and a
+  new session in a folder no session of the profile uses. A split runs the
+  session's default launcher. Launchers that start a program outside thel,
+  with "Run in a login shell" off, can't be started from the page.
 - **Questions thel asks in its window.** A sandboxed program's request to use
   `thel session`, and a request to close a terminal or a session, wait for an
   answer in a thel window and are refused after two minutes.
