@@ -237,12 +237,37 @@ export function shares(node: Extract<LayoutNode, { t: "split" }>): number[] {
 
 /** A change to the window's sessions, asked by the browser page (web.rs
  * PageAction), made by doPageAction in src/lib/phone.ts. Names only ids, a
- * split direction and a name, never what to run: a new terminal runs one of
- * the window's terminal launchers, thel's default unless the page names
- * another. */
+ * split direction, a name and a branch name, never what to run or where: a
+ * new terminal runs one of the window's terminal launchers, thel's default
+ * unless the page names another, and a new session starts beside `session`,
+ * on a new worktree when it names a `branch`. */
 export type PageAction =
   | { action: "new-tab"; session: string; group: string; launcher?: string }
+  | { action: "new-session"; session: string; branch?: string; launcher?: string }
   | { action: "split"; session: string; group: string; dir: "row" | "col"; launcher?: string }
   | { action: "close-tab"; session: string; terminal: string }
   | { action: "rename-tab"; session: string; terminal: string; name: string }
   | { action: "rename-session"; session: string; name: string };
+
+/** Somewhere a new session can start: a repo, named by its group, or the
+ * folder of a session in no repo. `anchor` is a session there, which the
+ * window starts the new one beside. */
+export interface Place {
+  key: string;
+  name: string;
+  anchor: string;
+  repo: boolean;
+}
+
+/** The places of a profile's sessions, repos first, each once. */
+export function newSessionPlaces(sessions: PageSession[]): Place[] {
+  const repos = new Map<string, Place>();
+  const folders: Place[] = [];
+  for (const s of sessions) {
+    if (s.id === LOOSE) continue;
+    if (s.group) {
+      if (!repos.has(s.group.key)) repos.set(s.group.key, { key: s.group.key, name: s.group.name, anchor: s.id, repo: true });
+    } else folders.push({ key: `s:${s.id}`, name: s.name, anchor: s.id, repo: false });
+  }
+  return [...repos.values(), ...folders];
+}

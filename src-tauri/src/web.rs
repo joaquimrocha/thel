@@ -1195,9 +1195,10 @@ async fn start_terminals(
 }
 
 /// A change the page asks of the window that has the session
-/// (src/mobile/sessions.ts PageAction). Only ids, a split direction and a
-/// name: a new terminal runs one of the window's launchers, by id, so the
-/// page can't name a program.
+/// (src/mobile/sessions.ts PageAction). Only ids, a split direction, a name
+/// and a branch name: a new terminal runs one of the window's launchers, by
+/// id, and a new session starts beside one that exists, so the page can't
+/// name a program or a folder.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 enum PageAction {
@@ -1211,6 +1212,15 @@ enum PageAction {
         session: String,
         group: String,
         dir: SplitDir,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launcher: Option<String>,
+    },
+    /// A new session beside `session`: in its repo's main checkout, or in a
+    /// new worktree on `branch`, or in its folder when it is in no repo.
+    NewSession {
+        session: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        branch: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launcher: Option<String>,
     },
@@ -1876,6 +1886,8 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
         for named in [
             r#"{"action":"new-tab","session":"s","group":"g","launcher":"l1"}"#,
             r#"{"action":"split","session":"s","group":"g","dir":"row","launcher":"l1"}"#,
+            r#"{"action":"new-session","session":"s"}"#,
+            r#"{"action":"new-session","session":"s","branch":"fix-login","launcher":"l1"}"#,
         ] {
             let a: PageAction = serde_json::from_str(named).unwrap();
             assert_eq!(serde_json::to_string(&a).unwrap(), named);
@@ -1888,6 +1900,7 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
             r#"{"action":"new-tab","session":"s","group":"g","command":"rm"}"#,
             r#"{"action":"split","session":"s","group":"g","dir":"up"}"#,
             r#"{"action":"run","session":"s"}"#,
+            r#"{"action":"new-session","session":"s","cwd":"/etc"}"#,
         ] {
             assert!(serde_json::from_str::<PageAction>(bad).is_err(), "{bad}");
         }
