@@ -114,6 +114,7 @@ export function windowReport(): WindowReport {
       dot: shownDot(sessionDotState(s)),
       branch: s.branch ?? null,
       dirty: !!s.dirty,
+      merged: !!s.merged,
       group: item.t === "group" ? { key: item.group.key, name: item.group.name } : null,
       layout: s.layout,
       groups: s.groups.map((g) => ({

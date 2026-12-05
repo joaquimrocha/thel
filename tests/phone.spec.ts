@@ -79,7 +79,7 @@ test("without Tailscale, the dialog links a browser on this computer", async ({ 
   await expect(page.getByRole("listitem").filter({ hasText: "Firefox on this computer" })).toBeVisible();
 });
 
-type Report = { profile: { id: string }; sessions: { groups: { tabs: { state: string }[] }[]; layout: { t: string } }[] };
+type Report = { profile: { id: string }; sessions: { merged?: boolean; groups: { tabs: { state: string }[] }[]; layout: { t: string } }[] };
 const report = (page: Page) =>
   page.evaluate(() => (window as unknown as { __MOCK__: { windowReport?: Report } }).__MOCK__.windowReport ?? null);
 
@@ -92,6 +92,24 @@ test("the window reports its profile, sessions, tabs and splits for the page", a
       return r?.sessions[0] ? { profile: r.profile.id, tabs: r.sessions[0].groups[0].tabs.length, leaf: r.sessions[0].layout.t, state: r.sessions[0].groups[0].tabs[0].state } : null;
     })
     .toEqual({ profile: "default", tabs: 1, leaf: "leaf", state: "live" });
+});
+
+test("the report says when a session's branch is merged", async ({ page }) => {
+  const session = {
+    id: "s0",
+    name: "feature",
+    cwd: "/repo.feature",
+    groups: [{ id: "g0", activeTerminalId: "t0", terminals: [{ id: "t0", title: "shell", command: "bash", args: [] }] }],
+    layout: { t: "leaf", group: "g0" },
+    activeGroupId: "g0",
+  };
+  await page.addInitScript((l) => {
+    localStorage.setItem("__store__thel-layout.json", JSON.stringify({ layout: l }));
+  }, { activeSessionId: "s0", sessions: [session] });
+  await gotoApp(page, {
+    git: { root: "/repo", branch: "feature", states: { feature: { merged: true, ahead: 0, behind: 1 } } },
+  });
+  await expect.poll(async () => (await report(page))?.sessions.at(-1)?.merged).toBe(true);
 });
 
 test("the window reports its terminal launchers and runs the one the page names", async ({ page }) => {
