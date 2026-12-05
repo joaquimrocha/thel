@@ -294,35 +294,65 @@ pub struct BranchStates {
 /// merged.
 #[tauri::command]
 pub async fn branch_states(cwd: String, branches: Vec<String>) -> BranchStates {
+    crate::blocking(move || branch_states_sync(&cwd, branches)).await
+}
+
+fn branch_states_sync(cwd: &str, branches: Vec<String>) -> BranchStates {
+    let local = ref_names(cwd, "refs/heads");
+    let Some(default) = detect_default_branch(cwd, &local) else {
+        return BranchStates { target: None, states: HashMap::new() };
+    };
+    let remote = format!("origin/{default}");
+    let target = if rev(cwd, &format!("refs/remotes/{remote}")).is_some() {
+        remote
+    } else {
+        default.clone()
+    };
+    let Some(target_oid) = rev(cwd, &target) else {
+        return BranchStates { target: None, states: HashMap::new() };
+    };
+    // A merge into the local default branch counts before it is pushed.
+    let local_oid = rev(cwd, &format!("refs/heads/{default}")).filter(|o| *o != target_oid);
+    let states = branches
+        .into_iter()
+        .filter(|b| *b != default)
+        .filter_map(|b| {
+            let tip = rev(cwd, &format!("refs/heads/{b}"))?;
+            let mut state = cached_state(cwd, &target_oid, &b, &tip)?;
+            if let Some(local) = local_oid.as_deref().filter(|_| !state.merged) {
+                state.merged = cached_state(cwd, local, &b, &tip).is_some_and(|s| s.merged);
+            }
+            Some((b, state))
+        })
+        .collect();
+    BranchStates { target: Some(target), states }
+}
+
+/// Delete the local `branch` of the repo at `repo_root`, only when
+/// branch_states says it is merged. Its commits may be gone from every
+/// branch after a squash merge, which is why this checks first instead of
+/// leaving it to the caller. Fails while a worktree has it checked out.
+#[tauri::command]
+pub async fn delete_merged_branch(repo_root: String, branch: String) -> Result<(), String> {
     crate::blocking(move || {
-        let local = ref_names(&cwd, "refs/heads");
-        let Some(default) = detect_default_branch(&cwd, &local) else {
-            return BranchStates { target: None, states: HashMap::new() };
-        };
-        let remote = format!("origin/{default}");
-        let target = if rev(&cwd, &format!("refs/remotes/{remote}")).is_some() {
-            remote
-        } else {
-            default.clone()
-        };
-        let Some(target_oid) = rev(&cwd, &target) else {
-            return BranchStates { target: None, states: HashMap::new() };
-        };
-        // A merge into the local default branch counts before it is pushed.
-        let local_oid = rev(&cwd, &format!("refs/heads/{default}")).filter(|o| *o != target_oid);
-        let states = branches
-            .into_iter()
-            .filter(|b| *b != default)
-            .filter_map(|b| {
-                let tip = rev(&cwd, &format!("refs/heads/{b}"))?;
-                let mut state = cached_state(&cwd, &target_oid, &b, &tip)?;
-                if let Some(local) = local_oid.as_deref().filter(|_| !state.merged) {
-                    state.merged = cached_state(&cwd, local, &b, &tip).is_some_and(|s| s.merged);
-                }
-                Some((b, state))
-            })
-            .collect();
-        BranchStates { target: Some(target), states }
+        let merged = branch_states_sync(&repo_root, vec![branch.clone()])
+            .states
+            .get(&branch)
+            .is_some_and(|s| s.merged);
+        if !merged {
+            return Err(format!("{branch} is not merged."));
+        }
+        // -D, since a squashed or rebased branch is not merged as git counts.
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo_root)
+            .args(["branch", "-D", &branch])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
     })
     .await
 }
@@ -924,6 +954,30 @@ mod tests {
         assert_eq!(count(), before);
         // A second look comes from the cache and agrees.
         assert!(states(d, &["squashed"]).states["squashed"].merged);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_merged_branch_is_deleted() {
+        if !git_available() {
+            return;
+        }
+        let dir = setup_repo();
+        let d = dir.to_string_lossy().to_string();
+        for b in ["squashed", "open"] {
+            run(&dir, &["branch", b]);
+            run(&dir, &["checkout", "-q", b]);
+            commit(&dir, &format!("{b}.txt"), b);
+        }
+        run(&dir, &["checkout", "-q", "main"]);
+        run(&dir, &["merge", "-q", "--squash", "squashed"]);
+        run(&dir, &["commit", "-qm", "squash"]);
+        let del = |b: &str| block_on(delete_merged_branch(d.clone(), b.into()));
+        assert!(del("open").unwrap_err().contains("not merged"));
+        assert!(del("main").is_err());
+        del("squashed").unwrap();
+        assert!(rev(&d, "refs/heads/squashed").is_none());
+        assert!(rev(&d, "refs/heads/open").is_some());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

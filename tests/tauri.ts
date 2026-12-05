@@ -516,6 +516,11 @@ function install(config: MockConfig) {
       case "test_notify_command":
         if (m.notifyTestError) throw m.notifyTestError;
         return null;
+      case "delete_merged_branch": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        store.deletedBranches = [...((store.deletedBranches as unknown[]) || []), args.branch];
+        return null;
+      }
       case "remove_worktree": {
         const store = w.__MOCK__ as Record<string, unknown>;
         const list = (store.removed as unknown[]) || [];

@@ -41,8 +41,12 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   create a new worktree right from the New Session dialog.
 - **Worktree cleanup.** Worktrees… in a session's menu lists the repo's
   linked worktrees and says which have a session, which have uncommitted
-  changes and which are unused. One button removes every unused one. A
-  worktree with changes asks first, and branches are always kept.
+  changes and which are unused, and whether each branch is merged into the
+  default branch (merge, squash or rebase) or how far ahead and behind it is.
+  The sidebar marks a session whose branch is merged. One button removes
+  every unused worktree, another the merged ones with their branches,
+  after asking. A worktree with changes asks first. Other removals keep
+  the branch.
 - **Worktree setup command.** Give a repo a setup command under Options in
   New Session, like `pnpm install && cp $THEL_REPO_DIR/.env .`, and every
   new worktree of that repo runs it in a Setup tab beside its first
