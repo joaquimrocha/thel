@@ -110,3 +110,18 @@ test("plain (non-worktree) session: confirms with no checkbox", async ({
   await expect(page.getByText("No sessions open.")).toBeVisible();
   await expect.poll(() => removed(page)).toBeFalsy();
 });
+
+test("closing a session on a merged branch says it is merged", async ({ page }) => {
+  await page.addInitScript((l) => {
+    localStorage.setItem("__store__thel-layout.json", JSON.stringify({ layout: l }));
+  }, layout);
+  await gotoApp(page, {
+    worktreeInfo: linked,
+    git: { root: "/repo", branch: "feature", states: { feature: { merged: true, ahead: 0, behind: 1 } } },
+  });
+  const row = page.locator("[data-session-list] [data-row-id]");
+  await expect(row.getByLabel("Merged")).toBeVisible();
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Its branch is merged into the default branch.");
+});
