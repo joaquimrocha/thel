@@ -29,6 +29,9 @@ import {
   fetchRemote,
   createWorktree,
   createFolder,
+  updateBase,
+  branchStates,
+  type BranchState,
   worktreeInfo,
   type Worktree,
 } from "@/lib/git";
@@ -53,6 +56,8 @@ import {
 import { ActionTooltip } from "./ActionTooltip";
 import { PathInput } from "./PathInput";
 import { BranchInput } from "./BranchInput";
+import { StateLabel } from "./WorktreesDialog";
+import { toast } from "sonner";
 
 // Branches Use Worktree lists before it asks for a search, to keep a repo
 // with thousands of them quick to open.
@@ -94,6 +99,10 @@ export function NewSessionDialog() {
   const [wtPath, setWtPath] = useState("");
   const [wtPathEdited, setWtPathEdited] = useState(false);
   const [creating, setCreating] = useState(false);
+  // What a slow create is doing, for the button.
+  const [stage, setStage] = useState<string | null>(null);
+  const updateFirst = usePrefs((s) => s.updateBaseFirst);
+  const [states, setStates] = useState<Record<string, BranchState>>({});
   const [error, setError] = useState<string | null>(null);
   const layouts = usePrefs((s) => s.sessionLayouts);
   // Starts from the starred layout, else the one the last session used.
@@ -181,6 +190,9 @@ export function NewSessionDialog() {
         loadBranches(info.repo_root),
       ]);
       setWorktrees(wts);
+      void branchStates(info.repo_root, wts.flatMap((w) => (w.branch ? [w.branch] : [])))
+        .then((r) => req === loadReq.current && setStates(r?.states ?? {}))
+        .catch(() => {});
       // Default the base to the repo's main branch (falls back to HEAD on use).
       setBase(b?.default_branch ?? "");
     } else {
@@ -200,6 +212,7 @@ export function NewSessionDialog() {
     setCwd(null);
     setRepoRoot(null);
     setWorktrees([]);
+    setStates({});
     clearBranches();
     setSelected(null);
     setTab("create");
@@ -283,6 +296,12 @@ export function NewSessionDialog() {
   const derivedPath = repoRoot ? branchPath(newBranch.trim()) : "";
   const shownPath = wtPathEdited ? wtPath : abbreviatePath(derivedPath);
 
+  // Only a local branch can be brought up to date; a remote one or a commit
+  // is used as typed.
+  const baseBranch = base.trim();
+  const canUpdate = hasRemote && branchList.includes(baseBranch);
+  const willUpdate = canUpdate && updateFirst;
+
   // Creating a session also creates the worktree when the Create Worktree tab
   // is active. If the user filled the create fields but switched back to Use
   // Worktree, we honor the selection instead and create nothing.
@@ -345,7 +364,7 @@ export function NewSessionDialog() {
     }
     if (creatingWorktree) {
       if (!trimmedBranch || creating || blockReason) return;
-      await inNewWorktree(targetWtPath, trimmedBranch, base.trim() || "HEAD");
+      await inNewWorktree(targetWtPath, trimmedBranch, base.trim() || "HEAD", willUpdate);
       return;
     }
     if (pickedBranch && !selected) {
@@ -365,10 +384,17 @@ export function NewSessionDialog() {
 
   // A session in a worktree made at `path` for `branch`, a new one started
   // from `base`, or with no base, the existing one.
-  const inNewWorktree = async (path: string, branch: string, base?: string) => {
+  const inNewWorktree = async (path: string, branch: string, base?: string, update = false) => {
     setCreating(true);
     setError(null);
     try {
+      if (update && base) {
+        setStage(`Updating ${base}…`);
+        const r = await updateBase(repoRoot!, base);
+        if (r.note) toast.warning(r.note);
+        base = r.base;
+      }
+      setStage(null);
       const created = await createWorktree(repoRoot!, path, branch, base);
       if (repoMain) usePrefs.getState().setWorktreeSetup(repoMain, setup);
       await createSessionInDir({
@@ -383,6 +409,7 @@ export function NewSessionDialog() {
       setError(String(e));
     } finally {
       setCreating(false);
+      setStage(null);
     }
   };
 
@@ -493,6 +520,18 @@ export function NewSessionDialog() {
                       className={inputClass}
                     />
                   </Field>
+
+                  {canUpdate && (
+                    <label className="flex items-center gap-2 text-sm">
+                      <Checkbox
+                        checked={updateFirst}
+                        onCheckedChange={(v) => usePrefs.getState().setUpdateBaseFirst(v === true)}
+                      />
+                      <span>
+                        Update <code className="font-mono text-xs">{baseBranch}</code> from the remote first
+                      </span>
+                    </label>
+                  )}
 
                   <div>
                     <button
@@ -620,6 +659,7 @@ export function NewSessionDialog() {
                         primary={w.branch ?? "(detached)"}
                         secondary={abbreviatePath(w.path)}
                         badge={w.is_main ? "main" : undefined}
+                        state={w.branch ? states[w.branch] : undefined}
                       />
                     ))}
                     {freeBranches.length > 0 && (
@@ -721,7 +761,7 @@ export function NewSessionDialog() {
           </DialogClose>
           <Button onClick={confirm} disabled={!canConfirm}>
             {creating
-              ? "Creating…"
+              ? (stage ?? "Creating…")
               : notFound
                 ? "Create folder and session"
                 : "Create session"}
@@ -747,12 +787,14 @@ function SelectRow({
   primary,
   secondary,
   badge,
+  state,
 }: {
   selected: boolean;
   onSelect: () => void;
   primary: string;
   secondary: string;
   badge?: string;
+  state?: BranchState;
 }) {
   return (
     <button
@@ -771,6 +813,7 @@ function SelectRow({
           {badge}
         </span>
       )}
+      {state && <StateLabel state={state} />}
       <span
         title={secondary}
         className="min-w-0 flex-1 truncate text-right font-mono text-xs text-muted-foreground"

@@ -29,6 +29,7 @@ const RAISE_KEY = "thel.raiseOnAttention";
 const NOTIFY_WAITING_KEY = "thel.notifyAgentWaiting";
 const NOTIFY_FINISHED_KEY = "thel.notifyCommandFinished";
 const GROUP_BY_REPO_KEY = "thel.groupSessionsByRepo";
+const UPDATE_BASE_KEY = "thel.updateBaseFirst";
 const MARK_IDLE_KEY = "thel.markIdle";
 const SESSION_CLI_KEY = "thel.sessionCli";
 const PHONE_ACCESS_KEY = "thel.phoneAccess";
@@ -219,6 +220,10 @@ interface PrefsState {
   // Notify when a foreground command finishes in a background terminal.
   notifyCommandFinished: boolean;
   setNotifyCommandFinished: (value: boolean) => void;
+  // New Session brings a worktree's base branch up to date from its remote
+  // before starting the new branch from it.
+  updateBaseFirst: boolean;
+  setUpdateBaseFirst: (value: boolean) => void;
   // Group the sidebar's sessions under their repo (one header per repo, all of
   // its worktrees beneath). Default off: a flat list in the user's order.
   groupSessionsByRepo: boolean;
@@ -380,6 +385,11 @@ export const usePrefs = create<PrefsState>((set) => ({
     persistBool(NOTIFY_FINISHED_KEY, notifyCommandFinished);
     set({ notifyCommandFinished });
   },
+  updateBaseFirst: readBool(UPDATE_BASE_KEY, true),
+  setUpdateBaseFirst: (updateBaseFirst) => {
+    persistBool(UPDATE_BASE_KEY, updateBaseFirst);
+    set({ updateBaseFirst });
+  },
   groupSessionsByRepo: readBool(GROUP_BY_REPO_KEY, false),
   setGroupSessionsByRepo: (groupSessionsByRepo) => {
     persistBool(GROUP_BY_REPO_KEY, groupSessionsByRepo);
@@ -425,6 +435,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [GROUP_BY_REPO_KEY]: (v) =>
     usePrefs.getState().setGroupSessionsByRepo(Boolean(v)),
   [MARK_IDLE_KEY]: (v) => usePrefs.getState().setMarkIdle(Boolean(v)),
+  [UPDATE_BASE_KEY]: (v) => usePrefs.getState().setUpdateBaseFirst(Boolean(v)),
   [SESSION_CLI_KEY]: (v) => usePrefs.getState().setSessionCli(Boolean(v)),
   [PHONE_ACCESS_KEY]: (v) => usePrefs.getState().setPhoneAccess(Boolean(v)),
   [DIM_PANES_KEY]: (v) => usePrefs.getState().setDimInactivePanes(Boolean(v)),

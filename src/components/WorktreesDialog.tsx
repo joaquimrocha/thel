@@ -204,7 +204,8 @@ export function WorktreesDialog() {
   );
 }
 
-function StateLabel({ state }: { state: BranchState }) {
+/** A branch's state against the default branch, in a few words. */
+export function StateLabel({ state }: { state: BranchState }) {
   if (state.merged)
     return (
       <span className="flex shrink-0 items-center gap-0.5 text-xs text-purple-500">

@@ -229,6 +229,14 @@ fn fetch(cwd: &str, timeout: Option<Duration>) -> Result<(), String> {
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
+    // Read stderr meanwhile, so a fetch that says a lot doesn't stall on a
+    // full pipe.
+    let mut stderr = child.stderr.take().expect("piped");
+    let reader = std::thread::spawn(move || {
+        let mut s = String::new();
+        let _ = std::io::Read::read_to_string(&mut stderr, &mut s);
+        s
+    });
     if let Some(timeout) = timeout {
         let end = Instant::now() + timeout;
         while child.try_wait().map_err(|e| e.to_string())?.is_none() {
@@ -240,11 +248,11 @@ fn fetch(cwd: &str, timeout: Option<Duration>) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
-    if out.status.success() {
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let err = reader.join().unwrap_or_default().trim().to_string();
+    if status.success() {
         return Ok(());
     }
-    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
     Err(if err.is_empty() {
         "git fetch failed.".into()
     } else {
@@ -443,6 +451,92 @@ fn squashed_in(cwd: &str, target: &str, tip: &str) -> bool {
     };
     let squash = String::from_utf8_lossy(&squash.stdout).trim().to_string();
     git(cwd, &["cherry", target, &squash]).is_some_and(|out| out.starts_with('-'))
+}
+
+/// The base update_base settled on.
+#[derive(Serialize, Debug, PartialEq)]
+pub struct UpdatedBase {
+    /// What to start the new branch from: `branch`, or the commit its remote
+    /// copy is at when `branch` could not be brought up to it. A commit, not
+    /// the remote ref, so the new branch doesn't track the remote branch.
+    base: String,
+    /// Why it isn't plain `branch` brought up to date, to tell the user.
+    note: Option<String>,
+}
+
+// Long enough for a slow remote, short enough that creating a session
+// offline doesn't seem stuck.
+const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Fetch, then fast-forward the local `branch` to its remote copy, to start
+/// a new worktree from it. A branch checked out in a worktree is merged
+/// there, only when that worktree has no changes. Never fails: when the
+/// fetch or the update can't happen, the note says what was used instead.
+#[tauri::command]
+pub async fn update_base(repo_root: String, branch: String) -> UpdatedBase {
+    crate::blocking(move || update_base_sync(&repo_root, &branch, FETCH_TIMEOUT)).await
+}
+
+fn update_base_sync(repo: &str, branch: &str, timeout: Duration) -> UpdatedBase {
+    let keep = |note: Option<String>| UpdatedBase { base: branch.to_string(), note };
+    let Some(local) = rev(repo, &format!("refs/heads/{branch}")) else {
+        return keep(None);
+    };
+    if let Err(e) = fetch(repo, Some(timeout)) {
+        let last = e.lines().last().unwrap_or("").to_string();
+        return keep(Some(format!("Could not fetch ({last}). Started from {branch} as it was.")));
+    }
+    let upstream = git(repo, &["rev-parse", "--symbolic-full-name", &format!("{branch}@{{upstream}}")])
+        .filter(|r| r.starts_with("refs/remotes/"))
+        .or_else(|| {
+            let r = format!("refs/remotes/origin/{branch}");
+            rev(repo, &r).map(|_| r)
+        });
+    let Some(upstream_ref) = upstream else {
+        return keep(None);
+    };
+    let upstream = upstream_ref.trim_start_matches("refs/remotes/");
+    let Some(up) = rev(repo, &upstream_ref) else {
+        return keep(None);
+    };
+    let is_ancestor = |a: &str, b: &str| git(repo, &["merge-base", "--is-ancestor", a, b]).is_some();
+    if local == up || is_ancestor(&up, &local) {
+        return keep(None);
+    }
+    if !is_ancestor(&local, &up) {
+        return keep(Some(format!("{branch} and {upstream} have diverged. Started from {branch}.")));
+    }
+    let remote = |why: String| UpdatedBase { base: up.clone(), note: Some(format!("{why} Started from {upstream}.")) };
+    let Some(wt) = checked_out_at(repo, branch) else {
+        // A fetch from the repo itself refuses to move a branch that a
+        // worktree is rebasing or bisecting, which update-ref would not.
+        let refspec = format!("{upstream_ref}:refs/heads/{branch}");
+        return match git(repo, &["fetch", "--quiet", ".", &refspec]) {
+            Some(_) => keep(None),
+            None => remote(format!("Could not update {branch}.")),
+        };
+    };
+    if git(&wt, &["status", "--porcelain", "--untracked-files=no"]).is_none_or(|s| !s.is_empty()) {
+        return remote(format!("{branch} has uncommitted changes in {wt}."));
+    }
+    // A hook can fail after the merge has moved the branch, so the branch
+    // itself says whether it worked.
+    let _ = git(&wt, &["merge", "--ff-only", "--quiet", &up]);
+    if rev(repo, &format!("refs/heads/{branch}")).as_deref() == Some(up.as_str()) {
+        keep(None)
+    } else {
+        remote(format!("Could not update {branch} in {wt}."))
+    }
+}
+
+/// The worktree that has `branch` checked out.
+fn checked_out_at(repo: &str, branch: &str) -> Option<String> {
+    let out = git(repo, &["worktree", "list", "--porcelain"])?;
+    let want = format!("branch refs/heads/{branch}");
+    out.split("\n\n").find_map(|block| {
+        let path = block.lines().find_map(|l| l.strip_prefix("worktree "))?;
+        block.lines().any(|l| l == want).then(|| path.to_string())
+    })
 }
 
 /// Create a worktree at `path` on a new `branch` started from `base`, or with
@@ -1033,6 +1127,98 @@ mod tests {
         assert_eq!(got.states["local"].ahead, 1);
         let _ = std::fs::remove_dir_all(&upstream);
         let _ = std::fs::remove_dir_all(&clone);
+    }
+
+    fn update(dir: &Path, branch: &str) -> UpdatedBase {
+        update_base_sync(&dir.to_string_lossy(), branch, Duration::from_secs(20))
+    }
+
+    fn head(dir: &Path, r: &str) -> String {
+        rev(&dir.to_string_lossy(), r).unwrap()
+    }
+
+    #[test]
+    fn update_base_fast_forwards_a_clean_or_unchecked_out_branch() {
+        if !git_available() {
+            return;
+        }
+        let upstream = setup_repo();
+        let clone = clone_of(&upstream);
+        commit(&upstream, "new.txt", "new");
+        let new = head(&upstream, "main");
+
+        // Checked out and clean: merged in that worktree, files included.
+        assert_eq!(update(&clone, "main"), UpdatedBase { base: "main".into(), note: None });
+        assert_eq!(head(&clone, "main"), new);
+        assert!(clone.join("new.txt").exists());
+
+        // Not checked out: the ref moves.
+        run(&clone, &["checkout", "-qb", "side"]);
+        commit(&upstream, "newer.txt", "newer");
+        assert_eq!(update(&clone, "main"), UpdatedBase { base: "main".into(), note: None });
+        assert_eq!(head(&clone, "main"), head(&upstream, "main"));
+
+        // Up to date, and a branch with no remote copy: kept as is.
+        assert_eq!(update(&clone, "main").note, None);
+        assert_eq!(update(&clone, "side"), UpdatedBase { base: "side".into(), note: None });
+        let _ = std::fs::remove_dir_all(&upstream);
+        let _ = std::fs::remove_dir_all(&clone);
+    }
+
+    #[test]
+    fn update_base_leaves_a_dirty_or_diverged_branch_alone() {
+        if !git_available() {
+            return;
+        }
+        let upstream = setup_repo();
+        let clone = clone_of(&upstream);
+        let old = head(&clone, "main");
+        commit(&upstream, "new.txt", "new");
+        let new = head(&upstream, "main");
+
+        std::fs::write(clone.join("a.txt"), "edited").unwrap();
+        let got = update(&clone, "main");
+        assert_eq!(got.base, new);
+        assert!(got.note.unwrap().contains("uncommitted changes"));
+        assert_eq!(head(&clone, "main"), old);
+        run(&clone, &["checkout", "-q", "--", "a.txt"]);
+
+        commit(&clone, "local.txt", "local");
+        let got = update(&clone, "main");
+        assert_eq!(got.base, "main");
+        assert!(got.note.unwrap().contains("diverged"));
+
+        // A remote that can't be reached: the branch as it was, and why.
+        std::fs::remove_dir_all(&upstream).unwrap();
+        let got = update(&clone, "main");
+        assert_eq!(got.base, "main");
+        assert!(got.note.unwrap().starts_with("Could not fetch"));
+        let _ = std::fs::remove_dir_all(&clone);
+    }
+
+    #[test]
+    fn update_base_leaves_a_branch_being_bisected_alone() {
+        if !git_available() {
+            return;
+        }
+        let upstream = setup_repo();
+        commit(&upstream, "b.txt", "b");
+        commit(&upstream, "c.txt", "c");
+        let clone = clone_of(&upstream);
+        let old = head(&clone, "main");
+        commit(&upstream, "new.txt", "new");
+        run(&clone, &["checkout", "-q", "--detach"]);
+        let wt = clone.with_extension("bisect");
+        let _ = std::fs::remove_dir_all(&wt);
+        run(&clone, &["worktree", "add", "-q", wt.to_str().unwrap(), "main"]);
+        // Bisecting leaves the worktree detached, with main still its branch.
+        run(&wt, &["bisect", "start", "main", "main~2"]);
+        let got = update(&clone, "main");
+        assert_ne!(got.base, "main");
+        assert_eq!(head(&clone, "main"), old);
+        let _ = std::fs::remove_dir_all(&upstream);
+        let _ = std::fs::remove_dir_all(&clone);
+        let _ = std::fs::remove_dir_all(&wt);
     }
 
     #[test]

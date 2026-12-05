@@ -60,6 +60,18 @@ export interface BranchStates {
 export const branchStates = (cwd: string, names: string[]) =>
   invoke<BranchStates>("branch_states", { cwd, branches: names });
 
+/** What update_base settled on: the base to start a new branch from, and
+ * why it isn't the branch brought up to date, when it isn't. */
+export interface UpdatedBase {
+  base: string;
+  note: string | null;
+}
+
+/** Fetch, then fast-forward `branch` to its remote copy. Never rejects for a
+ * git failure: the note says what was used instead. */
+export const updateBase = (repoRoot: string, branch: string) =>
+  invoke<UpdatedBase>("update_base", { repoRoot, branch });
+
 export const fetchRemote = (cwd: string) =>
   invoke<void>("fetch_remote", { cwd });
 
