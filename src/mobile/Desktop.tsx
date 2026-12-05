@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronRight, GitBranch, Plus, SplitSquareHorizontal, SplitSquareVertical, X } from "lucide-react";
+import { ChevronDown, ChevronRight, GitBranch, GitMerge, Plus, SplitSquareHorizontal, SplitSquareVertical, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
@@ -213,6 +213,10 @@ function SessionRow({ session, current, onList }: { session: PageSession; curren
                 ✱
               </span>
             )}
+            {session.merged && (
+              <GitMerge role="img" aria-label="merged" className="size-3 shrink-0 text-purple-500" />
+            )}
+
           </span>
         )}
       </span>

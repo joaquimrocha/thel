@@ -40,6 +40,7 @@ export interface WindowReport {
     dot?: DotState;
     branch?: string | null;
     dirty?: boolean;
+    merged?: boolean;
     group: { key: string; name: string } | null;
     layout: LayoutNode;
     groups: { id: string; active: string | null; tabs: { id: string; name: string; state: TabState; dot?: DotState }[] }[];
@@ -83,6 +84,8 @@ export interface PageSession {
   dot: DotState;
   branch: string | null;
   dirty: boolean;
+  /** The branch is in the repo's default branch. */
+  merged: boolean;
   /** Its repo group, or null for a session in no repo. */
   group: { key: string; name: string } | null;
   layout: LayoutNode;
@@ -124,6 +127,7 @@ export function buildProfiles(o: Overview): PageProfile[] {
         dot: s.dot ?? "running",
         branch: s.branch ?? null,
         dirty: !!s.dirty,
+        merged: !!s.merged,
         group: s.group,
         layout: s.layout,
         groups: s.groups.map((g) => ({
@@ -158,6 +162,7 @@ export function buildProfiles(o: Overview): PageProfile[] {
       dot: tabs.some((t) => t.busy) ? "busy" : "running",
       branch: null,
       dirty: false,
+      merged: false,
       group: null,
       layout: { t: "leaf", group: LOOSE },
       groups: [{ id: LOOSE, active: null, tabs }],

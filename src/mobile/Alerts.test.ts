@@ -18,6 +18,7 @@ const listing = (busy: boolean, dot: DotState, running = true): PageProfile[] =>
         dot,
         branch: null,
         dirty: false,
+        merged: false,
         group: null,
         layout: { t: "leaf", group: "g" },
         groups: [{ id: "g", active: "t", tabs: [{ id: "t", name: "tests", busy, running, ended: false, dot }] }],
