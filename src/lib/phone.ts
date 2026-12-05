@@ -7,7 +7,10 @@ import { usePrefs } from "@/store/prefs";
 import { useTheme } from "@/store/theme";
 import { sessionDotState, terminalDotState, type DotState } from "@/components/StatusDot";
 import { terminalFontFamily, zoomedFontSize } from "@/lib/theme";
-import { addTerminal, isAppLauncher, splitPane } from "@/lib/launch";
+import { toast } from "sonner";
+import { addTerminal, basename, createSessionInDir, isAppLauncher, sessionNameForDir, splitPane } from "@/lib/launch";
+import { branches, createWorktree, updateBase } from "@/lib/git";
+import type { Session } from "@/store/sessions";
 import { getDefaultLauncher, SHELL_LAUNCHER, useLaunchers, type Launcher } from "@/store/launchers";
 import { closeTerminal } from "@/lib/actions";
 import { useProfiles } from "@/store/profiles";
@@ -170,6 +173,11 @@ export function doPageAction(a: PageAction) {
       if (hasGroup(a.group) && l !== null) void splitPane(a.group, a.dir === "col" ? "col" : "row", l, session.id);
       break;
     }
+    case "new-session": {
+      const l = launcher(a.launcher);
+      if (l !== null) void newSessionBeside(session, a.branch?.trim() || undefined, l);
+      break;
+    }
     case "close-tab":
       if (owns(a.terminal)) void closeTerminal(a.terminal);
       break;
@@ -180,6 +188,43 @@ export function doPageAction(a: PageAction) {
       store.renameSession(session.id, a.name);
       break;
   }
+}
+
+/** A session the page asked for, beside `anchor`: in a new worktree on
+ * `branch`, started from the default branch as New Session starts it, or
+ * in the repo's main checkout, or in `anchor`'s folder when it is in no
+ * repo. The window keeps showing the session it shows. A failure shows in
+ * the window, which the page tells to look at. */
+async function newSessionBeside(anchor: Session, branch: string | undefined, launcher: Launcher) {
+  const shown = useSessions.getState().activeSessionId;
+  const repo = anchor.repoMain;
+  try {
+    if (repo && branch) {
+      const b = await branches(repo);
+      let base = b.default_branch ?? "HEAD";
+      if (usePrefs.getState().updateBaseFirst && b.has_remote && b.branches.includes(base)) {
+        const r = await updateBase(repo, base);
+        if (r.note) toast.warning(r.note);
+        base = r.base;
+      }
+      const created = await createWorktree(repo, `${repo}.${branch.replace(/\//g, "-")}`, branch, base);
+      const setup = usePrefs.getState().worktreeSetup[repo]?.trim();
+      await createSessionInDir({
+        cwd: created,
+        repoRoot: repo,
+        name: basename(created),
+        launcher,
+        setup: setup ? { command: setup, repo } : undefined,
+      });
+    } else {
+      const cwd = repo ?? anchor.cwd;
+      if (!cwd) return;
+      await createSessionInDir({ cwd, repoRoot: repo ?? anchor.repoRoot, name: sessionNameForDir(cwd), launcher });
+    }
+  } catch (e) {
+    toast.error(`Couldn't make the session the browser page asked for: ${e}`);
+  }
+  if (shown) useSessions.getState().setActiveSession(shown);
 }
 
 // Coalesces a burst of store changes (a drag, typing that renames a tab).

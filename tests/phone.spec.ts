@@ -383,3 +383,39 @@ test("a browser that asks to link opens the dialog without Settings", async ({ p
   await dialog.getByRole("button", { name: "Refuse" }).click();
   await expect(dialog).toHaveCount(0);
 });
+
+test("the page's new session starts beside one, on a new worktree when it names a branch", async ({ page }) => {
+  const session = {
+    id: "s0",
+    name: "repo",
+    cwd: "/repo",
+    groups: [{ id: "g0", activeTerminalId: "t0", terminals: [{ id: "t0", title: "shell", command: "bash", args: [] }] }],
+    layout: { t: "leaf", group: "g0" },
+    activeGroupId: "g0",
+  };
+  await page.addInitScript((l) => {
+    localStorage.setItem("__store__thel-layout.json", JSON.stringify({ layout: l }));
+  }, { activeSessionId: "s0", sessions: [session] });
+  await gotoApp(page, { git: { root: "/repo", branches: ["main"], worktrees: [{ path: "/repo", branch: "main", is_main: true }] } });
+  type Full = { sessions: { id: string; name: string }[] };
+  const full = async () => (await report(page)) as unknown as Full | null;
+  await expect.poll(async () => (await full())?.sessions.length).toBe(1);
+  // repoMain comes from git, a moment after the window opens.
+  await page.waitForTimeout(500);
+  const emit = (payload: unknown) =>
+    page.evaluate(
+      (p) => (window as never as { __TAURI_INTERNALS__: { __emitEvent(e: string, p: unknown): number } }).__TAURI_INTERNALS__.__emitEvent("phone-action", p),
+      payload,
+    );
+  await emit({ action: "new-session", session: "s0", branch: "fix-x" });
+  await expect.poll(async () => (await full())?.sessions.map((s) => s.name)).toEqual(["repo", "repo.fix-x"]);
+  const created = await page.evaluate(() => (window as never as { __MOCK__: { created?: unknown[] } }).__MOCK__.created);
+  expect(created).toEqual([{ repoRoot: "/repo", path: "/repo.fix-x", branch: "fix-x", base: "main" }]);
+  await emit({ action: "new-session", session: "s0" });
+  await expect.poll(async () => (await full())?.sessions.length).toBe(3);
+  // The window keeps showing its own session.
+  await expect(page.locator("[data-row-id][class*='bg-secondary ']")).toHaveAttribute("data-row-id", "s0");
+  await emit({ action: "new-session", session: "s0", launcher: "nope" });
+  await page.waitForTimeout(500);
+  expect((await full())?.sessions.length).toBe(3);
+});

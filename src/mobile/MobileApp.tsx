@@ -26,6 +26,7 @@ import { DesktopApp } from "./Desktop";
 import { AlertBanner, useTabAlert } from "./Alerts";
 import { Dot } from "./Dot";
 import { InstallHint } from "./Install";
+import { NewSessionSheet } from "./NewSession";
 import {
   groupDot,
   isActive,
@@ -355,6 +356,8 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
   const group = where.t === "group" ? sessions.filter((s) => s.group?.key === where.id) : [];
   const session = where.t === "session" ? sessions.find((s) => s.id === where.id) : undefined;
   const title = session?.name ?? group[0]?.group?.name ?? "";
+  const [creating, setCreating] = useState(false);
+  const place = where.t === "group" ? where.id : session ? (session.group?.key ?? `s:${session.id}`) : undefined;
 
   return (
     <div className="min-h-dvh bg-background pb-[env(safe-area-inset-bottom)] text-foreground">
@@ -381,6 +384,11 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
               className={`shrink-0 rounded-full border border-border px-3 py-1 text-xs ${showInactive ? "bg-primary text-primary-foreground" : ""}`}
             >
               Show inactive
+            </button>
+          )}
+          {current?.open && (
+            <button aria-label="New session" className="-mr-2 shrink-0 rounded p-2 active:bg-muted" onClick={() => setCreating(true)}>
+              <Plus className="h-5 w-5" />
             </button>
           )}
         </div>
@@ -414,6 +422,14 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
       ) : (
         profiles && <TopLevel sessions={sessions} showInactive={showInactive} />
       )}
+      <NewSessionSheet
+        open={creating}
+        onOpenChange={setCreating}
+        profile={current}
+        place={place}
+        onList={setProfiles}
+        onStarted={(tab) => go("t", tab)}
+      />
     </div>
   );
 }

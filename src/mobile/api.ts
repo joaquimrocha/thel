@@ -81,8 +81,13 @@ const post = (path: string, body: unknown) =>
   api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 /** Polls until `done` holds for the profiles, or rejects with `failure`. */
-async function until(done: (l: PageProfile[]) => boolean, failure: string, onList?: (l: PageProfile[]) => void) {
-  const end = Date.now() + START_WAIT_MS;
+async function until(
+  done: (l: PageProfile[]) => boolean,
+  failure: string,
+  onList?: (l: PageProfile[]) => void,
+  waitMs = START_WAIT_MS,
+) {
+  const end = Date.now() + waitMs;
   while (Date.now() < end) {
     const list = await fetchProfiles();
     onList?.(list);
@@ -119,6 +124,36 @@ export async function act(a: PageAction, onList?: (l: PageProfile[]) => void): P
 }
 
 const LIST_POLL_MS = 3000;
+
+// A new worktree waits on a fetch, up to 20 s (git.rs FETCH_TIMEOUT), then
+// on git and the session's first terminal.
+const NEW_SESSION_WAIT_MS = 40000;
+
+/** Asks thel's window for a new session beside session `anchor` (see
+ * PageAction), and resolves with its first running tab's id. `before`
+ * lists every session id before. */
+export async function newSession(
+  anchor: string,
+  branch: string | undefined,
+  launcher: string | undefined,
+  before: string[],
+  onList?: (l: PageProfile[]) => void,
+): Promise<string> {
+  await post("/api/action", {
+    action: "new-session",
+    session: anchor,
+    ...(branch ? { branch } : {}),
+    ...(launcher ? { launcher } : {}),
+  });
+  let id: string | undefined;
+  const added = (l: PageProfile[]) => {
+    const fresh = l.flatMap((p) => p.sessions).find((s) => !before.includes(s.id));
+    id = fresh && sessionTabs(fresh).find((t) => t.running)?.id;
+    return id !== undefined;
+  };
+  await until(added, "thel did not make the session. Its window says why.", onList, NEW_SESSION_WAIT_MS);
+  return id!;
+}
 
 /** Asks thel's window for a new tab in pane `group` of `session`, running
  * `launcher` (thel's default when undefined), and resolves with the
