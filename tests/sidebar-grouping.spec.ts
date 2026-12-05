@@ -521,3 +521,18 @@ test("a failed copy of a session's path says so", async ({ page }) => {
   await expect(page.getByText("Could not copy the path: clipboard unavailable")).toBeVisible();
   await expect(page.getByText("Copied path")).toBeHidden();
 });
+
+test("a group's menu makes all its sessions inactive", async ({ page }) => {
+  await open(page, true);
+  await expect(group(page).locator("[data-row-id]")).toHaveCount(2);
+  await header(page).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Make all inactive" }).click();
+  await expect(group(page).locator("[data-row-id]")).toHaveCount(0);
+  await expect(group(page).getByRole("button", { name: /^Inactive\s*2$/ })).toBeVisible();
+  const killed = () =>
+    page.evaluate(() => (window as never as { __MOCK__: { killed?: string[] } }).__MOCK__.killed ?? []);
+  await expect.poll(killed).toContain("t-s0");
+  await header(page).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Close all sessions" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Make all inactive" })).toHaveCount(0);
+});
