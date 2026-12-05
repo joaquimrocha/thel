@@ -4,7 +4,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { TERMINAL_SCHEMES, DEFAULT_SCHEME, type TerminalSchemeId } from "@/lib/schemes";
-import { arrow, bufferText, ctrlSequence, homeEnd, PAGE_DOWN, PAGE_UP, reconnectBudget, withCtrl } from "./keys";
+import { arrow, bufferText, ctrlSequence, homeEnd, PAGE_DOWN, PAGE_UP, reconnectBudget, textEdit, withCtrl } from "./keys";
 import { attachUrl } from "./api";
 import { CommandsSheet } from "./Commands";
 import { Dot } from "./Dot";
@@ -41,6 +41,67 @@ function storedFontSize(): number {
   } catch {
     return FONT_SIZE;
   }
+}
+
+/** On a touch screen, takes the on-screen keyboard's typing from `t`.
+ *
+ * xterm.js reads it from a hidden text box that keeps everything typed, and
+ * assumes the keyboard only ever adds at its end. Android keyboards rewrite
+ * words already there, to correct them or put in a suggestion, and xterm
+ * then sends the wrong part of the box, old lines included. Here each change
+ * to the box goes out as the edit that makes it: DELs, then the new text.
+ * `forget` empties the box once something else is sent, such as Enter or a
+ * key bar key, since the box then no longer matches the line. Null on a
+ * screen with a mouse, where xterm's own handling is kept. */
+function touchKeyboard(el: HTMLElement, t: Terminal, type: (data: string) => void) {
+  const box = t.textarea;
+  if (!box || !window.matchMedia("(pointer: coarse)").matches) return null;
+  let sent = "";
+  let composing = false;
+  // A key with a real key code, from a hardware keyboard, is typed by xterm
+  // on its own; the text box only catches up.
+  let keyed = false;
+  const sync = () => {
+    const edit = textEdit(sent, box.value);
+    sent = box.value;
+    if (edit && !keyed) type(edit);
+    keyed = false;
+  };
+  // Capturing on the parent runs before xterm's listeners on the box, and
+  // stops the event before it reaches them.
+  const on: [string, (e: Event) => void][] = [
+    ["compositionstart", () => ((composing = true), (keyed = false))],
+    ["compositionupdate", () => {}],
+    ["compositionend", () => ((composing = false), sync())],
+    ["input", sync],
+  ];
+  const handlers = on.map(([name, f]) => {
+    const h = (e: Event) => {
+      if (e.target !== box) return;
+      e.stopPropagation();
+      f(e);
+    };
+    el.addEventListener(name, h, true);
+    return [name, h] as const;
+  });
+  // 229 is what a keydown carries while a keyboard app composes text.
+  const onKey = (e: KeyboardEvent) => {
+    if (e.target === box) keyed = e.keyCode !== 229 && !e.isComposing;
+  };
+  // Its text, if any, came before its keyup; a key that typed none must not
+  // swallow the keyboard app's next text.
+  const onKeyUp = () => (keyed = false);
+  el.addEventListener("keydown", onKey, true);
+  el.addEventListener("keyup", onKeyUp, true);
+  handlers.push(["keydown", onKey as (e: Event) => void], ["keyup", onKeyUp]);
+  return {
+    forget: () => {
+      if (composing) return;
+      box.value = "";
+      sent = "";
+    },
+    dispose: () => handlers.forEach(([name, h]) => el.removeEventListener(name, h, true)),
+  };
 }
 
 function endMessage(end: End): string {
@@ -163,16 +224,20 @@ export function MobileTerminal({
 
     // Each piece of input goes in its own message: the daemon tells a
     // terminal query's reply from typed keys one message at a time.
-    send.current = (data) => {
+    const raw = (data: string) => {
       if (ws?.readyState === WebSocket.OPEN) ws.send(encoder.encode(data));
     };
-    const onData = t.onData((d) => {
-      if (ctrlRef.current !== "off") {
-        if (ctrlRef.current === "once") toggleCtrl("off");
-        d = withCtrl(d);
-      }
-      send.current(d);
-    });
+    const ctrled = (d: string) => {
+      if (ctrlRef.current === "off") return d;
+      if (ctrlRef.current === "once") toggleCtrl("off");
+      return withCtrl(d);
+    };
+    const keyboard = touchKeyboard(el, t, (d) => raw(ctrled(d)));
+    send.current = (data) => {
+      keyboard?.forget();
+      raw(data);
+    };
+    const onData = t.onData((d) => send.current(ctrled(d)));
     // On a desktop browser Ctrl+Shift+C copies the selection and
     // Ctrl+Shift+V pastes, as in thel's window: the browser's paste event
     // reaches the terminal, and plain Ctrl+C stays an interrupt.
@@ -223,6 +288,7 @@ export function MobileTerminal({
       stopFling();
       onData.dispose();
       onBinary.dispose();
+      keyboard?.dispose();
       ws?.close();
       t.dispose();
       term.current = null;

@@ -70,3 +70,16 @@ export function bufferText(buf: TextBuffer): string {
   while (lines.length && lines[lines.length - 1] === "") lines.pop();
   return lines.join("\n");
 }
+
+/** What turns a line typed as `before` into `after`: a DEL for each
+ * character after their common start, then the rest of `after`. A phone
+ * keyboard edits words already typed, by suggestion or correction, and the
+ * shell sees the same edit this way. Counts code points, as the shell's
+ * backspace does. */
+export function textEdit(before: string, after: string): string {
+  const a = Array.from(before);
+  const b = Array.from(after);
+  let same = 0;
+  while (same < a.length && same < b.length && a[same] === b[same]) same++;
+  return "\x7f".repeat(a.length - same) + b.slice(same).join("");
+}
