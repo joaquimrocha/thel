@@ -288,3 +288,56 @@ test("a branch with no worktree points to Use Worktree", async ({ page }) => {
     page.getByText('A branch named "dev" already exists. Find it under Use Worktree.'),
   ).toBeVisible();
 });
+
+type Mock = { created?: { base: string | null }[]; updated?: { repoRoot: string; branch: string }[] };
+const mock = (page: Page) => page.evaluate(() => (window as never as { __MOCK__: Mock }).__MOCK__);
+
+test("a new worktree starts from its base brought up to date", async ({ page }) => {
+  await gotoApp(page, { git: { ...gitRepo, remotes: ["origin/main"] } });
+  await openNew(page);
+  await page.getByPlaceholder("my-new-branch").fill("my-fix");
+  const update = page.getByRole("checkbox", { name: "Update main from the remote first" });
+  await expect(update).toBeChecked();
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const m = await mock(page);
+  expect(m.updated).toEqual([{ repoRoot: "/home/test", branch: "main" }]);
+  expect(m.created?.[0].base).toBe("main");
+});
+
+test("a base that could not be updated says why and starts from the remote", async ({ page }) => {
+  await gotoApp(page, {
+    git: { ...gitRepo, remotes: ["origin/main"], updateNote: "main has uncommitted changes in /home/test. Started from origin/main." },
+  });
+  await openNew(page);
+  await page.getByPlaceholder("my-new-branch").fill("my-fix");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.getByText("main has uncommitted changes in /home/test.")).toBeVisible();
+  expect((await mock(page)).created?.[0].base).toBe("f00dfeed");
+});
+
+test("turning the update off is remembered, and no remote means no update", async ({ page }) => {
+  await gotoApp(page, { git: { ...gitRepo, remotes: ["origin/main"] } });
+  await openNew(page);
+  await page.getByRole("checkbox", { name: "Update main from the remote first" }).click();
+  await page.getByPlaceholder("my-new-branch").fill("my-fix");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect((await mock(page)).updated).toBeUndefined();
+  await openNew(page);
+  await expect(page.getByRole("checkbox", { name: "Update main from the remote first" })).not.toBeChecked();
+});
+
+test("Use Worktree shows how each worktree's branch stands", async ({ page }) => {
+  await gotoApp(page, {
+    git: {
+      ...gitRepo,
+      worktrees: [...gitRepo.worktrees, { path: "/home/test.done", branch: "done" }, { path: "/home/test.wip", branch: "wip" }],
+      states: { done: { merged: true, ahead: 0, behind: 2 }, wip: { merged: false, ahead: 3, behind: 0 } },
+    },
+  });
+  await openNew(page);
+  await page.getByRole("tab", { name: "Use Worktree" }).click();
+  await expect(page.getByRole("button", { name: /done.*Merged/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: /wip.*3 ahead/ })).toBeVisible();
+});
