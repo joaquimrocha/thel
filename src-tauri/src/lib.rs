@@ -1021,6 +1021,7 @@ pub fn run() {
             git::branches,
             git::fetch_remote,
             git::branch_states,
+            git::delete_merged_branch,
             git::create_worktree,
             git::remove_worktree,
             git::create_folder,

@@ -73,6 +73,10 @@ export const createWorktree = (
   base?: string,
 ) => invoke<string>("create_worktree", { repoRoot, path, branch, base: base ?? null });
 
+/** Delete `branch`, only if branch_states says it is merged. */
+export const deleteMergedBranch = (repoRoot: string, branch: string) =>
+  invoke<void>("delete_merged_branch", { repoRoot, branch });
+
 export const removeWorktree = (repoRoot: string, path: string, force: boolean) =>
   invoke<void>("remove_worktree", { repoRoot, path, force });
 

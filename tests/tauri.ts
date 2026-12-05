@@ -503,6 +503,11 @@ function install(config: MockConfig) {
           return { is_linked: cwd !== g.root, path: cwd, main: g.root };
         return null;
       }
+      case "delete_merged_branch": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        store.deletedBranches = [...((store.deletedBranches as unknown[]) || []), args.branch];
+        return null;
+      }
       case "remove_worktree": {
         const store = w.__MOCK__ as Record<string, unknown>;
         const list = (store.removed as unknown[]) || [];
