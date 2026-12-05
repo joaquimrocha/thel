@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, GitBranch, MoreHorizontal, Plus } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, GitBranch, GitMerge, MoreHorizontal, Plus } from "lucide-react";
 import { Logo } from "@/components/Logo";
 import {
   DropdownMenu,
@@ -467,6 +467,9 @@ function SessionRow({ session }: { session: PageSession }) {
                 <span role="img" className="text-amber-500" aria-label="uncommitted changes">
                   ✱
                 </span>
+              )}
+              {session.merged && (
+                <GitMerge role="img" aria-label="merged" className="size-3 shrink-0 text-purple-500" />
               )}
               <span aria-hidden>·</span>
             </>
