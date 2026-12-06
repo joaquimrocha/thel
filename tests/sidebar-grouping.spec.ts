@@ -528,14 +528,26 @@ test("a group's menu makes all its sessions inactive", async ({ page }) => {
   await expect(group(page).locator("[data-row-id]")).toHaveCount(2);
   await header(page).click({ button: "right" });
   await page.getByRole("menuitem", { name: "Make all inactive" }).click();
-  await expect(group(page).locator("[data-row-id]")).toHaveCount(0);
-  await expect(group(page).getByRole("button", { name: /^Inactive\s*2$/ })).toBeVisible();
+  await expect(group(page)).toHaveCount(0);
   const killed = () =>
     page.evaluate(() => (window as never as { __MOCK__: { killed?: string[] } }).__MOCK__.killed ?? []);
   await expect.poll(killed).toContain("t-s0");
+  await page.getByRole("button", { name: /^Inactive\s*2$/ }).click();
+  const folded = page.locator("[data-inactive-group='/work/thel']");
+  await expect(folded).toContainText("thel");
+  await expect(folded.locator("[data-row-id]")).toHaveCount(2);
+
+  await folded.locator("[data-row-id='s1']").click();
+  await expect(group(page).locator("[data-row-id]")).toHaveCount(1);
+  await expect(folded.locator("[data-row-id='s0']")).toHaveCount(1);
+  const own = group(page).getByRole("button", { name: /^Inactive\s*1$/ });
+  await own.click();
+  await expect(group(page).locator("[data-row-id='s0']")).toHaveCount(1);
+  await expect(folded.getByText("thel", { exact: true })).toHaveCount(2);
+  await expect(page.locator("[data-row-id='s0']")).toHaveCount(1);
+  await own.click();
   await header(page).click({ button: "right" });
-  await expect(page.getByRole("menuitem", { name: "Close all sessions" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "Make all inactive" })).toHaveCount(0);
+  await expect(page.getByRole("menuitem", { name: "Make all inactive" })).toBeVisible();
 });
 
 test("a session whose branch is merged shows a merge mark", async ({ page }) => {

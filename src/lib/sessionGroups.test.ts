@@ -7,6 +7,7 @@ import {
   sessionsInDisplayOrder,
   raisedToTop,
   isInactive,
+  inactiveItems,
   LOOSE_INACTIVE,
 } from "./sessionGroups";
 
@@ -107,7 +108,7 @@ describe("sessionsInDisplayOrder", () => {
     ).toEqual(["a1", "a2", "plain", "b1"]);
   });
 
-  it("puts inactive sessions after their group's others, only while open", () => {
+  it("shows inactive sessions in their group and at the end, only while open", () => {
     const live = (id: string, repoMain?: string): Session => ({
       ...session(id, { repoMain }),
       groups: [{ id: "g", terminals: [{ id: `${id}-t`, title: "", command: "sh", args: [] }] }],
@@ -121,9 +122,17 @@ describe("sessionsInDisplayOrder", () => {
     expect(isInactive({ ...a1, groups: [{ id: "g", terminals: [{ ...ended, attention: true }] }] }, null)).toBe(false);
     expect(order([])).toEqual(["a3", "a2", "p2"]);
     expect(order(["/work/thel"])).toEqual(["a3", "a2", "a1", "p2"]);
-    expect(order([LOOSE_INACTIVE])).toEqual(["a3", "a2", "p2", "plain"]);
+    expect(order(["/work/thel", LOOSE_INACTIVE])).toEqual(["a3", "a2", "a1", "p2", "plain"]);
+    expect(order([LOOSE_INACTIVE])).toEqual(["a3", "a2", "p2", "a1", "plain"]);
     expect(order([], false)).toEqual(["a3", "p2", "a2"]);
     expect(order([LOOSE_INACTIVE], false)).toEqual(["a3", "p2", "a2", "a1", "plain"]);
+    const b2 = session("b2", { repoMain: "/work/other" });
+    const idle = (s: Session) => isInactive(s, "a2");
+    expect(
+      inactiveItems(sidebarItems([...sessions, b2]), idle).map((it) =>
+        it.t === "group" ? `${it.group.name}(${it.group.sessions.map((s) => s.id).join(",")})` : it.session.id,
+      ),
+    ).toEqual(["thel(a1)", "plain", "other(b2)"]);
   });
 
   it("skips a folded group's sessions", () => {
