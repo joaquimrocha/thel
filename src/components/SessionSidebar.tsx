@@ -49,6 +49,7 @@ import {
   sessionsInDisplayOrder,
   sessionNameInGroup,
   isInactive,
+  inactiveItems,
   LOOSE_INACTIVE,
   type RepoGroup,
   type SidebarItem,
@@ -215,12 +216,14 @@ export function SessionSidebar() {
     activeId: activeSessionId,
     open: openInactive,
   });
-  // Inactive sessions in no repo (all of them with grouping off) fold into
-  // one row at the end.
-  const looseIdle = items
-    ? items.flatMap((it) => (it.t === "session" && idle(it.session) ? [it.session] : []))
-    : sessions.filter(idle);
-  const shownItems = items?.filter((it) => it.t === "group" || !idle(it.session)) ?? null;
+  // Inactive sessions fold into a row at the end of their group, and into
+  // the Inactive section at the end, under their group's name. A group with
+  // no active session shows only there.
+  const idleItems = inactiveItems(
+    items ?? sessions.map((session): SidebarItem => ({ t: "session", session })),
+    idle,
+  );
+  const shownItems = items?.filter((it) => itemSessions(it).some((s) => !idle(s))) ?? null;
   // The icon rail shows every session that runs something, folded groups
   // included, but in grouped display order so it matches the expanded list.
   // One chunk per group, and one per run of loose sessions between groups; a
@@ -463,10 +466,11 @@ export function SessionSidebar() {
 
   // Drag indices are positions in the flat session order, whichever way the
   // list is drawn; the keyboard highlight follows the drawn order.
-  const renderRow = (session: Session, groupName?: string) => (
+  const renderRow = (session: Session, groupName?: string, copy = false) => (
     <SessionRow
       key={session.id}
       session={session}
+      copy={copy}
       displayName={
         groupName ? sessionNameInGroup(session.name, groupName) : session.name
       }
@@ -608,10 +612,15 @@ export function SessionSidebar() {
           sessions.filter((s) => !idle(s)).map((s) => renderRow(s))
         )}
         <InactiveRows
-          sessions={looseIdle}
+          items={idleItems}
           open={openInactive.includes(LOOSE_INACTIVE)}
           onToggle={() => toggleInactive(LOOSE_INACTIVE)}
           renderRow={renderRow}
+          copy={(key) =>
+            openInactive.includes(key) &&
+            !collapsedRepos.includes(key) &&
+            !!shownItems?.some((it) => it.t === "group" && it.group.key === key)
+          }
         />
       </div>
 
@@ -1032,7 +1041,7 @@ function RepoGroupRows({
         <div className="space-y-0.5 pl-2">
           {group.sessions.filter((s) => !idle(s)).map((s) => renderRow(s, group.name))}
           <InactiveRows
-            sessions={group.sessions.filter(idle)}
+            items={group.sessions.filter(idle).map((session): SidebarItem => ({ t: "session", session }))}
             open={inactiveOpen}
             onToggle={onToggleInactive}
             renderRow={renderRow}
@@ -1045,21 +1054,27 @@ function RepoGroupRows({
 }
 
 /** A folded row of sessions that run nothing (isInactive), with their count,
- * that opens to list them. Nothing when there are none. */
+ * that opens to list them, a group's under its name. Nothing when there
+ * are none. `groupName` is the group the row sits in, if any. `copy` says
+ * whether a group's sessions show open in its own row too, which keeps
+ * their row id. */
 function InactiveRows({
-  sessions,
+  items,
   open,
   onToggle,
   renderRow,
   groupName,
+  copy,
 }: {
-  sessions: Session[];
+  items: SidebarItem[];
   open: boolean;
   onToggle: () => void;
-  renderRow: (session: Session, groupName?: string) => React.ReactNode;
+  renderRow: (session: Session, groupName?: string, copy?: boolean) => React.ReactNode;
   groupName?: string;
+  copy?: (groupKey: string) => boolean;
 }) {
-  if (sessions.length === 0) return null;
+  const count = items.reduce((n, it) => n + itemSessions(it).length, 0);
+  if (count === 0) return null;
   const Chevron = open ? ChevronDown : ChevronRight;
   return (
     <div data-inactive-rows className="space-y-0.5">
@@ -1070,9 +1085,24 @@ function InactiveRows({
       >
         <Chevron className="size-3.5 shrink-0" />
         <span>Inactive</span>
-        <span className="tabular-nums">{sessions.length}</span>
+        <span className="tabular-nums">{count}</span>
       </button>
-      {open && <div className="space-y-0.5 pl-2">{sessions.map((s) => renderRow(s, groupName))}</div>}
+      {open && (
+        <div className="space-y-0.5 pl-2">
+          {items.map((it) =>
+            it.t === "session" ? (
+              renderRow(it.session, groupName)
+            ) : (
+              <div key={it.group.key} data-inactive-group={it.group.key} className="space-y-0.5">
+                <div className="truncate px-1 pt-1 text-xs text-muted-foreground/70">{it.group.name}</div>
+                <div className="space-y-0.5 pl-2">
+                  {it.group.sessions.map((s) => renderRow(s, it.group.name, copy?.(it.group.key)))}
+                </div>
+              </div>
+            ),
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1118,6 +1148,7 @@ function SessionRow({
   onDragStart,
   onDragOver,
   onMenuOpenChange,
+  copy,
 }: {
   session: Session;
   displayName: string;
@@ -1130,6 +1161,8 @@ function SessionRow({
   onDragStart: (e: React.DragEvent) => void;
   onDragOver: (e: React.DragEvent) => void;
   onMenuOpenChange: (open: boolean) => void;
+  /** A second row for the session, which the drag animation leaves out. */
+  copy?: boolean;
 }) {
   const openSessionSettings = useUI((s) => s.openSessionSettings);
   const openSessionUsage = useUI((s) => s.openSessionUsage);
@@ -1264,7 +1297,7 @@ function SessionRow({
       <ContextMenuTrigger asChild>
     <div
       ref={rowRef}
-      data-row-id={session.id}
+      data-row-id={copy ? undefined : session.id}
       onClick={onSelect}
       onDoubleClick={() => openSessionSettings(session.id)}
       draggable

@@ -497,7 +497,7 @@ export function resetActiveTerminalZoom() {
 }
 
 /** Cycle the active session (+1 next, -1 prev), in sidebar order. Folded
- * repo groups and inactive rows are skipped, so cycling doesn't spring one
+ * repo groups and the shut Inactive section are skipped, so cycling doesn't spring one
  * open or start an inactive session; if every
  * session is hidden that way, falls back to the full order. */
 export function cycleSession(dir: 1 | -1) {
