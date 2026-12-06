@@ -127,7 +127,8 @@ interface UIState {
   collapsedRepos: string[];
   toggleRepoCollapsed: (repo: string) => void;
   expandRepo: (repo: string) => void;
-  // The sidebar's inactive rows the user opened (see InactiveFold). Shut on
+  // The sidebar's inactive rows the user opened: group keys, and
+  // LOOSE_INACTIVE for the Inactive section at the end. Shut on
   // each start, so dozens of restored sessions stay out of the way.
   openInactive: string[];
   toggleInactive: (key: string) => void;

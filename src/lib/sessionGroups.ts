@@ -51,8 +51,8 @@ export function isInactive(s: Session, activeId: string | null | undefined): boo
   );
 }
 
-/** The key of the folded inactive row of sessions in no repo, or of all
- * sessions with grouping off. Group keys are paths, so never empty. */
+/** The key of the Inactive section at the end of the sidebar. Group keys
+ * are paths, so never empty. */
 export const LOOSE_INACTIVE = "";
 
 /** What the sidebar folds away as inactive: which session is on screen, and
@@ -60,6 +60,17 @@ export const LOOSE_INACTIVE = "";
 export interface InactiveFold {
   activeId: string | null | undefined;
   open: string[];
+}
+
+/** The items' inactive sessions, for the sidebar's Inactive section: each
+ * group cut down to its inactive sessions, and each inactive loose session,
+ * in sidebar order. Items with none are dropped. */
+export function inactiveItems(items: SidebarItem[], idle: (s: Session) => boolean): SidebarItem[] {
+  return items.flatMap((it): SidebarItem[] => {
+    if (it.t === "session") return idle(it.session) ? [it] : [];
+    const sessions = it.group.sessions.filter(idle);
+    return sessions.length > 0 ? [{ t: "group", group: { ...it.group, sessions } }] : [];
+  });
 }
 
 /** The sessions an item covers, in order. */
@@ -83,10 +94,10 @@ export function itemEdgeId(item: SidebarItem, after: boolean): string {
  * grouping is on, otherwise the plain order. `collapsedRepos` (group keys)
  * hides folded groups' sessions, so keyboard navigation only visits what's
  * on screen and a folded group doesn't spring open as you pass through it.
- * With `fold`, inactive sessions go after the others of their group, or at
- * the end when in no repo, and only while their row is open. If every
- * session would be hidden, falls back to the full list so navigation is
- * never a no-op.
+ * With `fold`, inactive sessions show only while a row of them is open: a
+ * group's own, after its others, or the Inactive section at the end. A
+ * session in both comes once, at the first. If every session would be
+ * hidden, falls back to the full list so navigation is never a no-op.
  */
 export function sessionsInDisplayOrder(
   sessions: Session[],
@@ -95,27 +106,28 @@ export function sessionsInDisplayOrder(
   fold?: InactiveFold,
 ): Session[] {
   const idle = (s: Session) => !!fold && isInactive(s, fold.activeId);
-  const ordered = (list: Session[], key: string) => [
-    ...list.filter((s) => !idle(s)),
-    ...(fold?.open.includes(key) ? list.filter(idle) : []),
-  ];
+  const open = (key: string) => !!fold?.open.includes(key);
   if (!grouping) {
-    const visible = ordered(sessions, LOOSE_INACTIVE);
+    const visible = [...sessions.filter((s) => !idle(s)), ...(open(LOOSE_INACTIVE) ? sessions.filter(idle) : [])];
     return visible.length > 0 ? visible : sessions;
   }
   const items = sidebarItems(sessions);
-  const loose = items.flatMap((it) => (it.t === "session" && idle(it.session) ? [it.session] : []));
   const visible = [
-    ...items.flatMap((it) =>
-      it.t === "session"
-        ? idle(it.session)
-          ? []
-          : [it.session]
-        : collapsedRepos.includes(it.group.key)
-          ? []
-          : ordered(it.group.sessions, it.group.key),
-    ),
-    ...(fold?.open.includes(LOOSE_INACTIVE) ? loose : []),
+    ...new Set([
+      ...items.flatMap((it) =>
+        it.t === "session"
+          ? idle(it.session)
+            ? []
+            : [it.session]
+          : collapsedRepos.includes(it.group.key) || it.group.sessions.every(idle)
+            ? []
+            : [
+                ...it.group.sessions.filter((s) => !idle(s)),
+                ...(open(it.group.key) ? it.group.sessions.filter(idle) : []),
+              ],
+      ),
+      ...(open(LOOSE_INACTIVE) ? inactiveItems(items, idle).flatMap(itemSessions) : []),
+    ]),
   ];
   return visible.length > 0 ? visible : items.flatMap(itemSessions);
 }
