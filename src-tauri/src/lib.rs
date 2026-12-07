@@ -104,11 +104,11 @@ async fn live_terminals(ids: Vec<String>) -> Vec<String> {
     }
 }
 
-/// CPU time and memory of each terminal's process tree. Sampled only while the
-/// session usage dialog is open; the /proc walk runs off the main thread, where
-/// it would compete with terminal input.
+/// CPU time, memory and listening ports of each terminal's process tree.
+/// Sampled only while the usage panel is open; the /proc walk runs off the
+/// main thread, where it would compete with terminal input.
 #[tauri::command]
-async fn session_usage(ids: Vec<String>) -> std::collections::HashMap<String, pty::Usage> {
+async fn session_usage(ids: Vec<String>) -> std::collections::HashMap<String, pty::TabUsage> {
     blocking(move || pty::usage(&ids)).await
 }
 

@@ -66,7 +66,7 @@ test("palette runs actions once you search, and a: lists only them", async ({ pa
   await page.keyboard.press("Control+Shift+P");
   await expect(page.getByText("Actions")).toHaveCount(0);
   await input.fill("a:");
-  await expect(page.getByText("Sessions")).toHaveCount(0);
+  await expect(page.getByText("Sessions", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("option", { name: /Toggle sidebar/ })).toBeVisible();
 
   await input.fill("session settings");
@@ -113,7 +113,7 @@ test("palette finds a terminal by its tab name, and t: lists only terminals", as
   await page.keyboard.press("Control+Shift+P");
   await expect(page.getByText("Terminals")).toHaveCount(0);
   await input.fill("t:");
-  await expect(page.getByText("Sessions")).toHaveCount(0);
+  await expect(page.getByText("Sessions", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("option")).toHaveCount(3);
 
   await input.fill("t:watcher");
