@@ -331,6 +331,7 @@ export const TerminalPane = memo(function TerminalPane({
   } | null>(null);
   // The line right-clicked, and whether it has a bookmark, for the menu.
   const [menuLine, setMenuLine] = useState<{ line: number; marked: boolean } | null>(null);
+  const bellFlashRef = useRef<HTMLDivElement>(null);
   // The prompt of the command whose output fills the top of a scrolled-up pane.
   const [sticky, setSticky] = useState<{ line: number; text: string } | null>(null);
   const stickyJumpRef = useRef<(line: number) => void>(() => {});
@@ -1090,7 +1091,15 @@ export const TerminalPane = memo(function TerminalPane({
     // terminal to fall quiet; if fresh output follows first, the data handler
     // cancels this. Skip when focused, or when the BEL is just a byte in the
     // reattach replay burst (historical, not a live request).
-    const onBellDisp = term.onBell(() => activity.noteBell());
+    const onBellDisp = term.onBell(() => {
+      activity.noteBell();
+      if (usePrefs.getState().visualBell && activity.isReplaySettled()) {
+        bellFlashRef.current?.animate([{ opacity: 0.2 }, { opacity: 0 }], {
+          duration: 200,
+          easing: "ease-out",
+        });
+      }
+    });
 
     // Programs can request a desktop notification directly: OSC 9 (iTerm2,
     // what Claude Code's iterm2/auto channel emits), OSC 777;notify (rxvt),
@@ -1524,6 +1533,11 @@ export const TerminalPane = memo(function TerminalPane({
                 ))}
             </div>
           )}
+          <div
+            ref={bellFlashRef}
+            data-bell-flash
+            className="pointer-events-none absolute inset-0 z-10 bg-foreground opacity-0"
+          />
           {!attached && !tab.exited && (
             <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-background/80 text-muted-foreground backdrop-blur-sm">
               <Loader2 className="size-6 animate-spin text-muted-foreground/80" />

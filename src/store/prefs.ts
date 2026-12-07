@@ -39,6 +39,7 @@ const CURSOR_STYLE_KEY = "thel.cursorStyle";
 const CURSOR_BLINK_KEY = "thel.cursorBlink";
 const DIM_PANES_KEY = "thel.dimInactivePanes";
 const GROW_PANE_KEY = "thel.growActivePane";
+const VISUAL_BELL_KEY = "thel.visualBell";
 const OPTION_META_KEY = "thel.optionAsMeta";
 const MIN_CONTRAST_KEY = "thel.minimumContrast";
 const FONT_FAMILY_KEY = "thel.fontFamily";
@@ -180,6 +181,9 @@ interface PrefsState {
   // Fade the split panes that do not have focus.
   dimInactivePanes: boolean;
   setDimInactivePanes: (value: boolean) => void;
+  // Flash the terminal when its program rings the bell.
+  visualBell: boolean;
+  setVisualBell: (value: boolean) => void;
   // macOS: Option sends Meta (ESC prefix) instead of typing its special
   // characters.
   optionAsMeta: boolean;
@@ -313,6 +317,11 @@ export const usePrefs = create<PrefsState>((set) => ({
   setGrowActivePane: (growActivePane) => {
     persistBool(GROW_PANE_KEY, growActivePane);
     set({ growActivePane });
+  },
+  visualBell: readBool(VISUAL_BELL_KEY, false),
+  setVisualBell: (visualBell) => {
+    persistBool(VISUAL_BELL_KEY, visualBell);
+    set({ visualBell });
   },
   dimInactivePanes: readBool(DIM_PANES_KEY, true),
   setDimInactivePanes: (dimInactivePanes) => {
@@ -534,6 +543,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [CURSOR_BLINK_KEY]: (v) => usePrefs.getState().setCursorBlink(Boolean(v)),
   [DIM_PANES_KEY]: (v) => usePrefs.getState().setDimInactivePanes(Boolean(v)),
   [GROW_PANE_KEY]: (v) => usePrefs.getState().setGrowActivePane(Boolean(v)),
+  [VISUAL_BELL_KEY]: (v) => usePrefs.getState().setVisualBell(Boolean(v)),
   [OPTION_META_KEY]: (v) => usePrefs.getState().setOptionAsMeta(Boolean(v)),
   [MIN_CONTRAST_KEY]: (v) => usePrefs.getState().setMinimumContrast(Boolean(v)),
   [SCHEME_KEY]: (v) => usePrefs.getState().setTerminalScheme(toScheme(v)),

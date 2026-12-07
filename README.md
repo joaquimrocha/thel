@@ -84,10 +84,11 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   to go to that terminal.
 - **Status and notifications.** A live "working" dot while a command runs, and
   auto-detected attention: a finished command (with how long it ran), a bell, a
-  coding agent that's done and waiting, or an exit. Raises an in-app dot plus an OS banner when the
-  window is unfocused; tune which events notify in settings, or mute a noisy
-  terminal from its tab. An opt-in setting moves a session that notifies to the
-  top of the list. Programs reporting OSC progress get a bar on their tab.
+  coding agent that's done and waiting, or an exit. Raises an in-app dot plus an
+  OS banner when the window is unfocused; tune which events notify in settings,
+  or mute a noisy terminal from its tab. Opt-in settings flash the terminal on
+  a bell and move a session that notifies to the top of the list. Programs
+  reporting OSC progress get a bar on their tab.
 - **Queued input.** Line up input for a terminal from its tab menu or with
   Ctrl+Alt+Enter (⌘⌥Enter): each line is typed in, with Enter, the next
   time the terminal prints nothing for 3 seconds. One line per quiet spell, so
