@@ -1,6 +1,7 @@
 import { test, expect, describe, beforeEach, vi } from "vitest";
 import {
   broadcastPeers,
+  flipSplitAround,
   resizeSplitAt,
   evenLayout,
   splitShares,
@@ -268,6 +269,31 @@ describe("broadcastPeers", () => {
 
   test("is null for a terminal not on screen", () => {
     expect(broadcastPeers([session], "s", "background")).toBeNull();
+  });
+});
+
+describe("flipSplitAround", () => {
+  const leaf = (group: string) => ({ t: "leaf" as const, group });
+  const tree = {
+    t: "split" as const,
+    dir: "row" as const,
+    children: [
+      leaf("a"),
+      { t: "split" as const, dir: "col" as const, children: [leaf("b"), leaf("c")] },
+    ],
+  };
+
+  test("flips only the split that holds the pane", () => {
+    expect(flipSplitAround(tree, "b")).toEqual({
+      ...tree,
+      children: [leaf("a"), { t: "split", dir: "row", children: [leaf("b"), leaf("c")] }],
+    });
+    expect(flipSplitAround(tree, "a").dir).toBe("col");
+  });
+
+  test("leaves a lone pane alone", () => {
+    const lone = leaf("a");
+    expect(flipSplitAround(lone, "a")).toBe(lone);
   });
 });
 
