@@ -458,6 +458,17 @@ test("a group's menu closes all its sessions after one confirmation", async ({ p
   await expect(rows(page)).toHaveText(/notes/);
 });
 
+test("a session's menu duplicates it into a new session in the same folder", async ({
+  page,
+}) => {
+  await open(page);
+  await rows(page).filter({ hasText: "notes" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Duplicate" }).click();
+
+  await expect(rows(page)).toHaveCount(4);
+  await expect(rows(page).filter({ hasText: "notes" })).toHaveCount(2);
+});
+
 test("a session's menu copies its path and opens its folder", async ({ page }) => {
   await open(page);
   const notes = rows(page).filter({ hasText: "notes" });

@@ -34,6 +34,7 @@ import {
 } from "@/lib/actions";
 import { useProfiles, type Profile } from "@/store/profiles";
 import { abbreviatePath } from "@/lib/paths";
+import { createSessionInDir } from "@/lib/launch";
 import { shortcutLabel, useKeybindings } from "@/store/keybindings";
 import {
   dropAnchor,
@@ -1290,6 +1291,14 @@ function SessionRow({
   const port = session.port;
   if (port) folder.push({ label: `Copy port ${port}`, run: () => copySessionPort(port) });
   const repo = session.repoMain;
+  const duplicate = session.cwd
+    ? [
+        {
+          label: "Duplicate",
+          run: () => void createSessionInDir({ cwd: session.cwd!, repoRoot: session.repoRoot }),
+        },
+      ]
+    : [];
   const settings = [
     ...(repo
       ? [{ label: "Worktrees…", run: () => useUI.getState().setWorktreesFor(repo) }]
@@ -1334,6 +1343,7 @@ function SessionRow({
       {folder.length > 0 && <kit.Separator />}
       {renderItems(kit.Item, folder)}
       <kit.Separator />
+      {renderItems(kit.Item, duplicate)}
       <MoveToProfileSub
         kit={kit}
         onMove={(p) => moveSessionsToProfileToasted([session.id], session.name, p)}
