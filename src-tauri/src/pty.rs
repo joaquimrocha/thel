@@ -232,10 +232,10 @@ pub fn status(id: &str) -> TermStatus {
     }
 }
 
-/// Resource use of the given terminals, keyed by id. The daemon owns those
-/// processes, so it does the sampling; ids with no live process are simply
-/// absent from the result.
-pub fn usage(ids: &[String]) -> HashMap<String, Usage> {
+/// Resource use and listening ports of the given terminals, keyed by id. The
+/// daemon owns those processes, so it does the sampling; ids with no live
+/// process are simply absent from the result.
+pub fn usage(ids: &[String]) -> HashMap<String, TabUsage> {
     if ids.is_empty() {
         return HashMap::new();
     }
@@ -243,9 +243,13 @@ pub fn usage(ids: &[String]) -> HashMap<String, Usage> {
     // tick, so an empty request must not pay for it.
     #[cfg(unix)]
     let out = {
-        let all = crate::daemon::usages();
+        let (all, mut ports) = crate::daemon::usages();
         ids.iter()
-            .filter_map(|id| Some((id.clone(), *all.get(id)?)))
+            .filter_map(|id| {
+                let usage = *all.get(id)?;
+                let ports = ports.remove(id).unwrap_or_default();
+                Some((id.clone(), TabUsage { usage, ports }))
+            })
             .collect()
     };
     #[cfg(not(unix))]
@@ -291,6 +295,16 @@ pub fn cwd(id: &str) -> Option<String> {
 pub struct Usage {
     pub cpu_seconds: f64,
     pub rss_bytes: u64,
+}
+
+/// One terminal's Usage and the ports its process tree listens on. The ports
+/// matter for terminals no window shows, which get no port events.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabUsage {
+    #[serde(flatten)]
+    pub usage: Usage,
+    pub ports: Vec<ListenPort>,
 }
 
 /// A TCP port in the LISTEN state and the process holding it.

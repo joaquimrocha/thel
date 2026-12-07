@@ -309,6 +309,31 @@ function clonePersisted(sessions: Session[]): PersistedLayout {
   return { sessions: out, activeSessionId: out[0]?.id };
 }
 
+/** A terminal another profile has saved, with the names to show it by. */
+export interface SavedTerminal {
+  id: string;
+  session: string;
+  title: string;
+}
+
+/** The terminals another profile has saved. Its window may be closed while its
+ * terminals keep running in the daemon. Empty when the file can't be read. */
+export async function savedTerminals(profileId: string): Promise<SavedTerminal[]> {
+  try {
+    const store = await load(layoutFileFor(profileId), { autoSave: false, defaults: {} });
+    const raw = await store.get<PersistedLayout>(KEY);
+    return (raw?.sessions ?? []).flatMap((s) =>
+      (s.groups?.flatMap((g) => g.terminals) ?? s.terminals ?? []).map((t) => ({
+        id: t.id,
+        session: s.name,
+        title: t.title,
+      })),
+    );
+  } catch {
+    return [];
+  }
+}
+
 /** Copy this window's current session layout into another profile's file. */
 export async function copyLayoutToProfile(profileId: string): Promise<void> {
   const sessions = useSessions.getState().sessions;

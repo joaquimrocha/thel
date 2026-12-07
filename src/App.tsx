@@ -20,7 +20,7 @@ import { DaemonSkewDialog } from "@/components/DaemonSkewDialog";
 import { QuitSessionsDialog } from "@/components/QuitSessionsDialog";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { SessionSettingsDialog } from "@/components/SessionSettingsDialog";
-import { SessionUsageDialog } from "@/components/SessionUsageDialog";
+import { UsageDialog } from "@/components/UsageDialog";
 import { SessionNotesPanel } from "@/components/SessionNotesPanel";
 import { AddIconDialog } from "@/components/AddIconDialog";
 import { SaveLayoutDialog } from "@/components/SaveLayoutDialog";
@@ -326,7 +326,7 @@ export default function App() {
       <QuitSessionsDialog />
       <ShortcutsDialog />
       <SessionSettingsDialog />
-      <SessionUsageDialog />
+      <UsageDialog />
       <SessionNotesPanel />
       <AddIconDialog />
       <CloseAllDialog />

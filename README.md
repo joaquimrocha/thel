@@ -89,6 +89,12 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   or mute a noisy terminal from its tab. Opt-in settings flash the terminal on
   a bell and move a session that notifies to the top of the list. Programs
   reporting OSC progress get a bar on their tab.
+- **Resource usage.** One panel shows the CPU, memory and listening ports of
+  every active session in the profile, counting everything their terminals
+  started.
+  Sort by CPU or memory, open a session to see its terminals, and open or
+  stop a port's process. The other profiles are in it too, with their totals
+  and ports, since their terminals keep running with their window closed.
 - **Find in output.** Search a terminal's scrollback forwards and backwards
   without leaving the keyboard, matching case or a regular expression if you
   like. Every match is highlighted and the bar counts them. The bar belongs to
