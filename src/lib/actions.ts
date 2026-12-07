@@ -20,6 +20,7 @@ import {
 } from "@/lib/sessionGroups";
 import { toast } from "sonner";
 import { moveSessionsToProfile } from "@/lib/persistence";
+import { nudgeDivider, paneOnSide, type Side } from "@/lib/paneGeometry";
 
 /**
  * The folder terminal `terminalId` is in now. Falls back to the folder it
@@ -362,6 +363,26 @@ export function evenActiveSplits() {
 export function swapActivePane() {
   const { activeSessionId, swapPaneWithNext } = useSessions.getState();
   if (activeSessionId) swapPaneWithNext(activeSessionId);
+}
+
+/** Make the pane next to the active one on `side` active, if there is one. */
+export function focusPaneOnSide(side: Side) {
+  const { sessions, activeSessionId, setActiveGroup } = useSessions.getState();
+  const s = sessions.find((x) => x.id === activeSessionId);
+  const next = s && paneOnSide(s.layout, s.activeGroupId, side);
+  if (next) setActiveGroup(s.id, next);
+}
+
+// How far one key press moves a divider, as a share of its split.
+const RESIZE_STEP = 0.05;
+
+/** Move the divider next to the active pane toward `side`. Not while maximized. */
+export function resizeActivePane(side: Side) {
+  const { sessions, activeSessionId, resizeSplit } = useSessions.getState();
+  const s = sessions.find((x) => x.id === activeSessionId);
+  if (!s || s.maximized) return;
+  const nudge = nudgeDivider(s.layout, s.activeGroupId, side, RESIZE_STEP);
+  if (nudge) resizeSplit(s.id, nudge.path, nudge.sizes);
 }
 
 // What each mounted terminal does for its terminal-only shortcuts, so the

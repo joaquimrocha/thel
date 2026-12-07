@@ -4,13 +4,11 @@ import { cn } from "@/lib/utils";
 import { setSplitDragging } from "@/lib/splitDrag";
 import {
   useSessions,
-  splitShares,
   dividerShare,
   growPane,
   terminalEnv,
   type Session,
   type PaneGroup,
-  type LayoutNode,
   type Terminal,
 } from "@/store/sessions";
 import { shortcutLabel } from "@/store/keybindings";
@@ -29,21 +27,17 @@ import { TerminalPane } from "./TerminalPane";
 import { usePrefs } from "@/store/prefs";
 import { terminalScheme } from "@/lib/theme";
 import { TerminalTabs } from "./TerminalTabs";
-
-interface Rect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
+import {
+  FULL_RECT,
+  layoutDividers,
+  layoutRects,
+  type Divider,
+  type Rect,
+} from "@/lib/paneGeometry";
 
 // Height (px) of a pane's tab strip; panes are positioned this far below their
 // group's rect top. Must match the strip's fixed height in TerminalTabs (h-10).
 const STRIP_H = 40;
-
-// Each layout's rects, so a re-render that kept the layout hands GroupChrome
-// the same rect objects and its memo holds.
-const rectsCache = new WeakMap<LayoutNode, Record<string, Rect>>();
 
 // Whether a pane draws this terminal; the rest get a background listener.
 // Only the active session draws, and a maximized one only its active pane.
@@ -52,80 +46,6 @@ function paneShows(session: Session, group: PaneGroup, t: Terminal): boolean {
     t.id === group.activeTerminalId &&
     (!session.maximized || group.id === session.activeGroupId)
   );
-}
-
-const FULL_RECT: Rect = { left: 0, top: 0, width: 100, height: 100 };
-
-function layoutRects(layout: LayoutNode): Record<string, Rect> {
-  let rects = rectsCache.get(layout);
-  if (!rects) {
-    rects = {};
-    computeRects(layout, FULL_RECT, rects);
-    rectsCache.set(layout, rects);
-  }
-  return rects;
-}
-
-// The boundary between children `index` and `index + 1` of the split at
-// `path`, which a drag handle sits on.
-interface Divider {
-  path: number[];
-  index: number;
-  dir: "row" | "col";
-  // The whole split's rect, which the drag measures against.
-  rect: Rect;
-  shares: number[];
-  // Where along the split the boundary is, as a fraction.
-  at: number;
-}
-
-const dividersCache = new WeakMap<LayoutNode, Divider[]>();
-
-function layoutDividers(layout: LayoutNode): Divider[] {
-  let d = dividersCache.get(layout);
-  if (!d) {
-    d = [];
-    computeRects(layout, FULL_RECT, {}, d);
-    dividersCache.set(layout, d);
-  }
-  return d;
-}
-
-// Walk the split tree, assigning each pane a percentage rectangle. Splits divide
-// their rect among children by their shares, along their direction.
-function computeRects(
-  node: LayoutNode,
-  rect: Rect,
-  out: Record<string, Rect>,
-  dividers?: Divider[],
-  path: number[] = [],
-) {
-  if (node.t === "leaf") {
-    out[node.group] = rect;
-    return;
-  }
-  const shares = splitShares(node);
-  let at = 0;
-  node.children.forEach((child, i) => {
-    const childRect: Rect =
-      node.dir === "row"
-        ? {
-            left: rect.left + rect.width * at,
-            top: rect.top,
-            width: rect.width * shares[i],
-            height: rect.height,
-          }
-        : {
-            left: rect.left,
-            top: rect.top + rect.height * at,
-            width: rect.width,
-            height: rect.height * shares[i],
-          };
-    at += shares[i];
-    if (dividers && i < shares.length - 1)
-      dividers.push({ path, index: i, dir: node.dir, rect, shares, at });
-    computeRects(child, childRect, out, dividers, [...path, i]);
-  });
 }
 
 // A drag handle on one split boundary. Dragging moves only the two panes on
