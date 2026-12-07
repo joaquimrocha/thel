@@ -181,9 +181,9 @@ describe("raisedToTop", () => {
     expect(ids(raisedToTop([b, a1, c, a2], "a2", true))).toEqual(["a2", "a1", "b", "c"]);
   });
 
-  it("leaves the session the user is in where it is, with its repo group", () => {
+  it("leaves the session the user is in where it is, but not its repo group", () => {
     const list = [b, a1, c, a2];
-    expect(raisedToTop(list, "a2", true, "a1")).toBe(list);
+    expect(ids(raisedToTop(list, "a2", true, "a1"))).toEqual(["a2", "a1", "b", "c"]);
     expect(raisedToTop(list, "a2", false, "a2")).toBe(list);
     expect(ids(raisedToTop(list, "a2", false, "a1"))).toEqual(["a2", "b", "a1", "c"]);
   });
