@@ -1,4 +1,5 @@
 import { isMac } from "./platform";
+import type { Side } from "./paneGeometry";
 import { useUI } from "@/store/ui";
 import { addTerminal, splitPane } from "@/lib/launch";
 import {
@@ -8,6 +9,8 @@ import {
   swapActivePane,
   evenActiveSplits,
   reopenClosedTerminal,
+  focusPaneOnSide,
+  resizeActivePane,
   cycleTerminal,
   cycleSession,
   cyclePane,
@@ -53,6 +56,20 @@ export interface Shortcut {
 
 const ui = () => useUI.getState();
 const def = (mac: Combo, other: Combo): Combo => (isMac ? mac : other);
+
+const SIDES: Side[] = ["left", "right", "up", "down"];
+const SIDE_KEY: Record<Side, string> = {
+  left: "ArrowLeft",
+  right: "ArrowRight",
+  up: "ArrowUp",
+  down: "ArrowDown",
+};
+const SIDE_WORD: Record<Side, string> = {
+  left: "on the left",
+  right: "on the right",
+  up: "above",
+  down: "below",
+};
 
 export const SHORTCUTS: Shortcut[] = [
   {
@@ -443,6 +460,29 @@ export const SHORTCUTS: Shortcut[] = [
     ),
     run: () => evenActiveSplits(),
   },
+  ...SIDES.map(
+    (side): Shortcut => ({
+      id: `focus-pane-${side}`,
+      description: `Go to the pane ${SIDE_WORD[side]}`,
+      // iTerm2's and Ghostty's keys.
+      defaultCombo: def(
+        { code: SIDE_KEY[side], meta: true, alt: true },
+        { code: SIDE_KEY[side], ctrl: true, alt: true },
+      ),
+      run: () => focusPaneOnSide(side),
+    }),
+  ),
+  ...SIDES.map(
+    (side): Shortcut => ({
+      id: `resize-pane-${side}`,
+      description: `Move the pane's divider ${side}`,
+      defaultCombo: def(
+        { code: SIDE_KEY[side], meta: true, ctrl: true },
+        { code: SIDE_KEY[side], ctrl: true, alt: true, shift: true },
+      ),
+      run: () => resizeActivePane(side),
+    }),
+  ),
   {
     id: "move-terminal-right",
     description: "Move terminal right",
