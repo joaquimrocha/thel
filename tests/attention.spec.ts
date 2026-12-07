@@ -221,3 +221,33 @@ test("a session that notifies moves to the top when the setting is on", async ({
   await expect(rows.first()).toHaveCSS("transition", /transform 0\.3s/);
   await expect(rows.nth(1)).toHaveCSS("transition", /transform 0\.3s/);
 });
+
+test("the visual bell flashes the terminal only when turned on", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const id = (await page.getByTestId("terminal-tab").first().getAttribute("data-tab-id"))!;
+  await waitTerminalListener(page, id);
+  // The flash lasts 200ms, so count the animations it starts.
+  await page.evaluate(() => {
+    const el = document.querySelector("[data-bell-flash]") as HTMLElement;
+    const animate = el.animate.bind(el);
+    (window as unknown as { flashes: number }).flashes = 0;
+    el.animate = (...args) => {
+      (window as unknown as { flashes: number }).flashes++;
+      return animate(...args);
+    };
+  });
+  const flashes = () => page.evaluate(() => (window as unknown as { flashes: number }).flashes);
+
+  await emitTerminal(page, id, "\x07");
+  await page.waitForTimeout(100);
+  expect(await flashes()).toBe(0);
+
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.getByText("Flash the terminal on a bell").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await emitTerminal(page, id, "\x07");
+  await expect.poll(flashes).toBe(1);
+});

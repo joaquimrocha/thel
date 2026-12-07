@@ -279,6 +279,8 @@ export function SettingsDialog() {
   const setTerminalZoom = usePrefs((s) => s.setTerminalZoom);
   const scrollback = usePrefs((s) => s.scrollback);
   const setScrollback = usePrefs((s) => s.setScrollback);
+  const visualBell = usePrefs((s) => s.visualBell);
+  const setVisualBell = usePrefs((s) => s.setVisualBell);
   const cursorStyle = usePrefs((s) => s.cursorStyle);
   const setCursorStyle = usePrefs((s) => s.setCursorStyle);
   const cursorBlink = usePrefs((s) => s.cursorBlink);
@@ -505,6 +507,12 @@ export function SettingsDialog() {
             help="The pane you are in takes most of the room and the others shrink. Dragging the line between panes is off while this is on."
             checked={growActivePane}
             onChange={setGrowActivePane}
+          />
+          <Toggle
+            label="Flash the terminal on a bell"
+            find="visual bell"
+            checked={visualBell}
+            onChange={setVisualBell}
           />
           <Toggle
             label="Adjust text colors that are hard to read"
