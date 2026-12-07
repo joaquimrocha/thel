@@ -535,6 +535,16 @@ test("a group's menu makes all its sessions inactive", async ({ page }) => {
   await page.getByRole("button", { name: /^Inactive\s*2$/ }).click();
   const folded = page.locator("[data-inactive-group='/work/thel']");
   await expect(folded).toContainText("thel");
+  await expect(folded.locator("[data-row-id]")).toHaveCount(0);
+  await folded.getByRole("button", { name: /^thel\s*2$/ }).click();
+  await expect(folded.locator("[data-row-id]")).toHaveCount(2);
+  const sectionMenu = page.getByRole("button", { name: "Inactive options" });
+  await sectionMenu.click();
+  await page.getByRole("menuitem", { name: "Collapse all" }).click();
+  await expect(folded.locator("[data-row-id]")).toHaveCount(0);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await sectionMenu.click();
+  await page.getByRole("menuitem", { name: "Expand all" }).click();
   await expect(folded.locator("[data-row-id]")).toHaveCount(2);
 
   await folded.locator("[data-row-id='s1']").click();
