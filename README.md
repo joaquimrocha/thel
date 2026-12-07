@@ -40,8 +40,10 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Worktree-aware sessions.** Anchor a session to a folder or git worktree, or
   create a new worktree right from the New Session dialog. It brings the base
   branch up to date from the remote first, fast-forwarding it where it is
-  checked out when that checkout has no changes. The sidebar marks a session
-  whose branch is merged into the default branch (merge, squash or rebase).
+  checked out when that checkout has no changes. Give it a GitHub pull
+  request's number or URL and the session opens on that PR's code. The
+  sidebar marks a session whose branch is merged into the default branch
+  (merge, squash or rebase).
 - **Worktree setup command.** Give a repo a setup command under Options in
   New Session, like `pnpm install && cp $THEL_REPO_DIR/.env .`, and every
   new worktree of that repo runs it in a Setup tab beside its first
