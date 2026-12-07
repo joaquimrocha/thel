@@ -126,8 +126,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Keyboard-friendly.** Every major action is reachable from the keyboard,
   through a fuzzy command palette with quick filters or direct shortcuts, and the
   keymap is fully rebindable and persisted. The palette also runs actions and
-  finds terminals by their tab name (Ctrl+Alt+F, ⌘⌥F on macOS), and a
-  shortcut jumps back to the session you were in before.
+  finds terminals by their tab name (Ctrl+Alt+F, ⌘⌥F on macOS). A shortcut
+  jumps back to the session you were in before, and Ctrl+Alt+1–9 (⌘⌥1–9) to
+  a session by its place in the list.
 - **Open paths from output.** Ctrl+click (⌘-click on macOS) a path a program
   printed, like `src/app.ts:12`, to open it in the editor command you set in
   Settings, at that line. Without one it opens in the default app. Or press
