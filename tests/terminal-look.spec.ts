@@ -1,10 +1,13 @@
 import { test, gotoApp, expect, createSession } from "./app";
+import type { Page } from "@playwright/test";
 
 interface MockWindow {
   __AUTOMATION__: {
     termOptions(): Record<
       string,
       {
+        style: string;
+        blink: boolean;
         font: string;
         lineHeight: number;
         optionIsMeta: boolean;
@@ -13,7 +16,51 @@ interface MockWindow {
       }
     >;
   };
+  __TAURI_INTERNALS__: { __emitTerminal(index: number, data: string): void };
 }
+
+const cursors = (page: Page) =>
+  page.evaluate(() =>
+    Object.values((window as never as MockWindow).__AUTOMATION__.termOptions()).map(
+      ({ style, blink }) => ({ style, blink }),
+    ),
+  );
+
+test("the cursor settings reshape open terminals and persist", async ({ page }) => {
+  await gotoApp(page);
+  await page.keyboard.press("Control+Shift+N");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+  await expect.poll(() => cursors(page)).toEqual([{ style: "block", blink: true }]);
+
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.getByRole("button", { name: "bar" }).click();
+  await page.getByText("Blink the cursor").click();
+  await expect.poll(() => cursors(page)).toEqual([{ style: "bar", blink: false }]);
+
+  await page.reload();
+  await expect.poll(() => cursors(page)).toEqual([{ style: "bar", blink: false }]);
+});
+
+test("a program's cursor reset goes back to the cursor setting", async ({ page }) => {
+  await gotoApp(page);
+  await page.keyboard.press("Control+Shift+N");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.getByRole("button", { name: "bar" }).click();
+  await page.keyboard.press("Escape");
+  const emit = (data: string) =>
+    page.evaluate(
+      (d) => (window as never as MockWindow).__TAURI_INTERNALS__.__emitTerminal(0, d),
+      data,
+    );
+  await emit("\x1b[3 q");
+  await expect.poll(() => cursors(page)).toEqual([{ style: "underline", blink: true }]);
+  await emit("\x1b[0 q");
+  await expect.poll(() => cursors(page)).toEqual([{ style: "bar", blink: true }]);
+});
 
 test("the font setting changes open terminals, and blank goes back to the system font", async ({
   page,
@@ -120,7 +167,7 @@ test("the Option setting is not offered off macOS", async ({ page }) => {
   await gotoApp(page);
   await page.keyboard.press("Control+Comma");
   await page.getByRole("tab", { name: "Terminal" }).click();
-  await expect(page.getByText("Copy text when you select it with the mouse")).toBeVisible();
+  await expect(page.getByText("Blink the cursor")).toBeVisible();
   await expect(page.getByText("Use Option as Meta")).toHaveCount(0);
 });
 

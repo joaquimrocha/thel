@@ -266,7 +266,8 @@ function createXterm(
     lineHeight: usePrefs.getState().lineHeight,
     macOptionIsMeta: usePrefs.getState().optionAsMeta,
     minimumContrastRatio: contrastRatio(usePrefs.getState().minimumContrast),
-    cursorBlink: true,
+    cursorStyle: usePrefs.getState().cursorStyle,
+    cursorBlink: usePrefs.getState().cursorBlink,
     allowProposedApi: true,
     // Room on the scrollbar for the command exit marks.
     overviewRulerWidth: 8,
@@ -677,6 +678,18 @@ export const TerminalPane = memo(function TerminalPane({
         Object.assign(el.style, { background: color, width: "3px", left: "auto", right: "0" });
       });
     };
+    // A program resetting the cursor (DECSCUSR 0, as vim sends on exit) gets
+    // the user's cursor back; xterm alone would make it a blinking block.
+    const cursorResetDisp = term.parser.registerCsiHandler(
+      { intermediates: " ", final: "q" },
+      (params) => {
+        if (params[0]) return false;
+        const { cursorStyle, cursorBlink } = usePrefs.getState();
+        term.options.cursorStyle = cursorStyle;
+        term.options.cursorBlink = cursorBlink;
+        return true;
+      },
+    );
     const osc133Disp = term.parser.registerOscHandler(133, (data) => {
       const kind = data[0];
       if (term.buffer.active.type !== "normal") return true;
@@ -1201,6 +1214,7 @@ export const TerminalPane = memo(function TerminalPane({
       osc9Disp.dispose();
       osc777Disp.dispose();
       osc99Disp.dispose();
+      cursorResetDisp.dispose();
       osc133Disp.dispose();
       viewMoveDisp.dispose();
       outputScrollDisp.dispose();
@@ -1288,6 +1302,15 @@ export const TerminalPane = memo(function TerminalPane({
   useEffect(() => {
     if (termRef.current) termRef.current.options.macOptionIsMeta = optionAsMeta;
   }, [optionAsMeta]);
+
+  const cursorStyle = usePrefs((s) => s.cursorStyle);
+  const cursorBlink = usePrefs((s) => s.cursorBlink);
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.cursorStyle = cursorStyle;
+    term.options.cursorBlink = cursorBlink;
+  }, [cursorStyle, cursorBlink]);
 
   // Re-apply the font size when the zoom changes (Ctrl+± / Ctrl+0, or a change
   // to the default zoom for terminals following it).
