@@ -93,8 +93,6 @@ export function notify(
       // banner. Same idea as muting a browser tab.
       if (t.muted) return;
       setAttention(terminalId, true);
-      // Never the session you are in, or its repo group: the list would move
-      // under your pointer.
       if (p.raiseOnAttention) {
         useSessions.setState((st) => ({
           sessions: raisedToTop(st.sessions, s.id, p.groupSessionsByRepo, st.activeSessionId),
