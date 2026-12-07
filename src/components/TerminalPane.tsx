@@ -24,6 +24,8 @@ import {
   terminalEnv,
   findTerminal,
   spawnArgs,
+  terminalDisplayTitle,
+  layoutLeafIds,
   type FindFlags,
   type Terminal as TerminalTab,
 } from "@/store/sessions";
@@ -66,6 +68,9 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubTrigger,
+  ContextMenuSubContent,
 } from "@/components/ui/context-menu";
 import {
   contrastRatio,
@@ -171,6 +176,10 @@ function copyTermOutput(term: Terminal) {
   void copyText(bufferText(term.buffer.active));
   notifyCopied("raw");
 }
+
+// The xterm of each mounted pane, by terminal id, so one pane can paste into
+// another.
+const mountedTerms = new Map<string, Terminal>();
 
 // Paste the clipboard into the terminal, shared by the paste shortcut and menu.
 // Copied files paste as their shell-quoted paths. Checked before text because
@@ -323,9 +332,9 @@ export const TerminalPane = memo(function TerminalPane({
   // it reads the current opener through a ref instead of closing over a stale
   // one.
   const openFindRef = useRef<(() => void) | null>(null);
-  // Set when the right-click menu opened the bar, so the menu's closing
-  // focus restore can be suppressed just for that case.
-  const findFromMenu = useRef(false);
+  // Set when a right-click menu item moves focus itself (the find bar, another
+  // pane), so the menu's closing focus restore can be suppressed just then.
+  const menuMovesFocus = useRef(false);
   // The find bar's state lives on the terminal, not here: a background tab has
   // no pane (only the group's active terminal is mounted), and the bar has to
   // come back with the tab.
@@ -440,6 +449,7 @@ export const TerminalPane = memo(function TerminalPane({
       setResults({ index: resultIndex, count: resultCount }),
     );
     registerTerminal(tab.id, term);
+    mountedTerms.set(tab.id, term);
     // Paths in plain output, like src/a.ts:12, matched in the whole line so
     // one that wraps, or that a TUI broke over rows, is a link on every row
     // it covers.
@@ -1164,6 +1174,7 @@ export const TerminalPane = memo(function TerminalPane({
       queueMicrotask(() => term.dispose());
       unregisterTerminal(tab.id);
       unregisterActions();
+      mountedTerms.delete(tab.id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1347,13 +1358,46 @@ export const TerminalPane = memo(function TerminalPane({
   const pasteClipboard = () => {
     if (termRef.current) pasteIntoTerm(termRef.current);
   };
+  // The other panes on screen in this session, as the menu opens.
+  const [sendTargets, setSendTargets] = useState<
+    { sessionId: string; id: string; title: string; pane: number }[]
+  >([]);
+  const findSendTargets = () => {
+    const s = useSessions
+      .getState()
+      .sessions.find((x) => sessionTerminals(x).some((t) => t.id === tab.id));
+    if (!s) return [];
+    // Numbered in screen order, since two panes often share a title.
+    return layoutLeafIds(s.layout).flatMap((groupId, i) => {
+      const g = s.groups.find((x) => x.id === groupId);
+      const t = g?.terminals.find((x) => x.id === g.activeTerminalId);
+      return t && t.id !== tab.id && mountedTerms.has(t.id)
+        ? [{ sessionId: s.id, id: t.id, title: terminalDisplayTitle(t), pane: i + 1 }]
+        : [];
+    });
+  };
+  // Pasted, not run: the target gets focus so you can read it and press Enter.
+  const sendSelection = (target: { sessionId: string; id: string }) => {
+    const text = termRef.current?.getSelection();
+    const to = mountedTerms.get(target.id);
+    if (!text || !to) return;
+    useSessions.getState().setActiveTerminal(target.sessionId, target.id);
+    useUI.getState().focusTerminal();
+    pasteChecked(to, text);
+  };
 
   // Hidden panes must keep a real size (visibility, not display:none): an
   // xterm in a zero-size container loses its renderer dimensions, which
   // corrupts the cursor/scroll state and leaves a stale frame painted over the
   // prompt when the pane is shown again.
   return (
-    <ContextMenu onOpenChange={(open) => open && setMenuLink(linkUrl)}>
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (!open) return;
+        setMenuLink(linkUrl);
+        setSendTargets(findSendTargets());
+      }}
+    >
       <ContextMenuTrigger asChild>
         <div
           className="relative h-full w-full"
@@ -1517,8 +1561,8 @@ export const TerminalPane = memo(function TerminalPane({
       </ContextMenuTrigger>
       <ContextMenuContent
         onCloseAutoFocus={(e) => {
-          if (findFromMenu.current) {
-            findFromMenu.current = false;
+          if (menuMovesFocus.current) {
+            menuMovesFocus.current = false;
             e.preventDefault();
           }
         }}
@@ -1554,6 +1598,25 @@ export const TerminalPane = memo(function TerminalPane({
           Copy as paragraph
           <ContextMenuShortcut>{shortcutLabel("terminal-copy-paragraph")}</ContextMenuShortcut>
         </ContextMenuItem>
+        {sendTargets.length > 0 && (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger disabled={!hasSelection}>Send selection to</ContextMenuSubTrigger>
+            <ContextMenuSubContent>
+              {sendTargets.map((t) => (
+                <ContextMenuItem
+                  key={t.id}
+                  onSelect={() => {
+                    menuMovesFocus.current = true;
+                    setTimeout(() => sendSelection(t), 0);
+                  }}
+                >
+                  {t.title}
+                  <ContextMenuShortcut>pane {t.pane}</ContextMenuShortcut>
+                </ContextMenuItem>
+              ))}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        )}
         <ContextMenuItem
           onSelect={() => {
             if (termRef.current) copyTermOutput(termRef.current);
@@ -1577,7 +1640,7 @@ export const TerminalPane = memo(function TerminalPane({
           // focus alone, above): both, because the menu blurs on its way out
           // whether or not it restores the trigger.
           onSelect={() => {
-            findFromMenu.current = true;
+            menuMovesFocus.current = true;
             setTimeout(openFind, 0);
           }}
         >
