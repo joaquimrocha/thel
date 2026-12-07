@@ -136,10 +136,11 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Session menu.** Copy a session's path, open its folder in the file
   manager, or move it to another profile.
   A terminal's tab menu copies or opens the folder that terminal is in now.
-- **Colors and font.** Pick a color scheme (Adwaita or Solarized, light or dark,
-  Gruvbox, Nord, Dracula or Tokyo Night), the terminal font family and line
-  spacing, and how many lines of scrollback to keep. Text colors too close to
-  their background are lifted, unless you turn that off. On macOS, Option can
+- **Colors, font and cursor.** Pick a color scheme (Adwaita or Solarized, light
+  or dark, Gruvbox, Nord, Dracula or Tokyo Night), the terminal font family and
+  line spacing, a block, bar or underline cursor, blinking or not, and how
+  many lines of scrollback to keep. Text colors too close to their
+  background are lifted, unless you turn that off. On macOS, Option can
   send Meta for shell and editor keys.
 - **Session icons.** Assign custom icons to your sessions to quickly identify
   them at a glance in the sidebar.
