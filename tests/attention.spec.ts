@@ -217,6 +217,9 @@ test("a session that notifies moves to the top when the setting is on", async ({
   await page.keyboard.press("Escape");
   await emitTerminal(page, middleTerminal!, "\x1b]9;second\x07");
   await expect(rows.first()).toHaveAttribute("data-row-id", order[1]!);
+  // It slides up from where it was, and so does the one it passed.
+  await expect(rows.first()).toHaveCSS("transition", /transform 0\.3s/);
+  await expect(rows.nth(1)).toHaveCSS("transition", /transform 0\.3s/);
 });
 
 const notifyRuns = (page: Page) =>
