@@ -339,6 +339,21 @@ export function layoutLeafIds(node: LayoutNode): string[] {
   return node.t === "leaf" ? [node.group] : node.children.flatMap(layoutLeafIds);
 }
 
+/**
+ * Flip the split that directly holds `groupId` between side by side and
+ * stacked. Returns `node` unchanged when the pane is not inside a split.
+ */
+// ponytail: a flip can leave a split inside a parent of the same direction,
+// which sizes its panes unevenly; flatten it there if that bothers anyone.
+export function flipSplitAround(node: LayoutNode, groupId: string): LayoutNode {
+  if (node.t === "leaf") return node;
+  if (node.children.some((c) => c.t === "leaf" && c.group === groupId)) {
+    return { ...node, dir: node.dir === "row" ? "col" : "row" };
+  }
+  const children = node.children.map((c) => flipSplitAround(c, groupId));
+  return children.every((c, i) => c === node.children[i]) ? node : { ...node, children };
+}
+
 /** Swap the places of panes `a` and `b` in the tree. */
 export function swapLeaves(node: LayoutNode, a: string, b: string): LayoutNode {
   if (node.t === "leaf") {
@@ -460,6 +475,8 @@ export interface SessionState {
   setActiveTerminal: (sessionId: string, terminalId: string) => void;
   setActiveGroup: (sessionId: string, groupId: string) => void;
   setMaximized: (sessionId: string, maximized: boolean) => void;
+  // Flip the active pane's split between side by side and stacked.
+  flipSplit: (sessionId: string) => void;
   // Swap the active pane with the next one in visual order, wrapping around.
   // Focus stays on the pane, now in its new place.
   swapPaneWithNext: (sessionId: string) => void;
@@ -882,6 +899,14 @@ export const useSessions = create<SessionState>((set, get) => ({
       ),
     })),
 
+  flipSplit: (sessionId) =>
+    set((s) => ({
+      sessions: s.sessions.map((ss) =>
+        ss.id === sessionId
+          ? { ...ss, layout: flipSplitAround(ss.layout, ss.activeGroupId) }
+          : ss,
+      ),
+    })),
 
   resizeSplit: (sessionId, path, sizes) =>
     set((s) => ({

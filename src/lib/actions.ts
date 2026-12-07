@@ -384,6 +384,12 @@ export function toggleMaximizePane(groupId?: string) {
   setMaximized(s.id, true);
 }
 
+/** Flip the active pane's split between side by side and stacked. */
+export function flipActiveSplit() {
+  const { activeSessionId, flipSplit } = useSessions.getState();
+  if (activeSessionId) flipSplit(activeSessionId);
+}
+
 /** Make every split in the active session even. */
 export function evenActiveSplits() {
   const { activeSessionId, evenSplits } = useSessions.getState();

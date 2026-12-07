@@ -4,6 +4,7 @@ import { addTerminal, splitPane } from "@/lib/launch";
 import {
   closeActiveTerminal,
   closeAllTerminals,
+  flipActiveSplit,
   swapActivePane,
   evenActiveSplits,
   reopenClosedTerminal,
@@ -413,6 +414,15 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "Enter", ctrl: true, shift: true },
     ),
     run: () => toggleMaximizePane(),
+  },
+  {
+    id: "flip-split",
+    description: "Flip split direction (side by side or stacked)",
+    defaultCombo: def(
+      { code: "KeyR", meta: true, alt: true },
+      { code: "KeyR", ctrl: true, alt: true },
+    ),
+    run: () => flipActiveSplit(),
   },
   {
     id: "swap-pane",
