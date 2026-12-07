@@ -595,6 +595,7 @@ export const SHORTCUTS: Shortcut[] = [
 export const STATIC_SHORTCUTS: { keys: string; description: string }[] = [
   { keys: isMac ? "⌘+ / ⌘- / ⌘0" : "Ctrl++ / Ctrl+- / Ctrl+0", description: "Zoom terminal in / out / reset" },
   { keys: isMac ? "⌘1–9" : "Alt+1–9", description: "Jump to terminal 1–9" },
+  { keys: isMac ? "⌘⌥1–9" : "Ctrl+Alt+1–9", description: "Jump to session 1–9" },
   { keys: "↑ / ↓ or j / k", description: "Move between sessions (list focused)" },
   { keys: "Enter", description: "Open highlighted session" },
   { keys: "x", description: "Close highlighted session" },
@@ -690,6 +691,16 @@ export function matchJumpDigit(e: KeyboardEvent): number | null {
   const ok = isMac ? e.metaKey && !e.altKey : e.altKey && !e.ctrlKey;
   if (ok && /^Digit[1-9]$/.test(e.code)) return Number(e.code.slice(5)) - 1;
   return null;
+}
+
+/**
+ * The 0-based session index for ⌘⌥1–9 (macOS) or Ctrl+Alt+1–9, else null.
+ * AltGr is left alone: some layouts type characters like @ with it.
+ */
+export function matchSessionDigit(e: KeyboardEvent): number | null {
+  const ok = isMac ? e.metaKey && e.altKey && !e.ctrlKey : e.ctrlKey && e.altKey && !e.metaKey;
+  if (!ok || e.shiftKey || e.getModifierState?.("AltGraph")) return null;
+  return /^Digit[1-9]$/.test(e.code) ? Number(e.code.slice(5)) - 1 : null;
 }
 
 // Terminal zoom. Uses the platform's primary modifier. Zoom IN ignores Shift so

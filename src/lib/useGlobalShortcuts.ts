@@ -2,12 +2,14 @@ import { useEffect } from "react";
 import {
   SHORTCUTS,
   matchJumpDigit,
+  matchSessionDigit,
   matchZoom,
   comboMatches,
   comboFromEvent,
 } from "@/lib/keymap";
 import {
   focusTerminalByIndex,
+  focusSessionByIndex,
   zoomActiveTerminal,
   resetActiveTerminalZoom,
 } from "@/lib/actions";
@@ -104,6 +106,14 @@ export function useGlobalShortcuts() {
         e.preventDefault();
         e.stopPropagation();
         focusTerminalByIndex(digit);
+        return;
+      }
+
+      const sessionDigit = matchSessionDigit(e);
+      if (sessionDigit !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        focusSessionByIndex(sessionDigit);
         return;
       }
 

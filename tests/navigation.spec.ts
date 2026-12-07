@@ -137,3 +137,21 @@ test("palette search ignores ids, and Ctrl+Alt+F lists terminals", async ({ page
   await input.fill("s:0123");
   await expect(page.getByRole("option")).toHaveCount(0);
 });
+
+test("Ctrl+Alt+digit switches to that session in the sidebar's order", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  await createSession(page);
+  const rows = page.locator("[data-session-list] [data-row-id]");
+  await expect(rows).toHaveCount(3);
+  const active = /bg-secondary text-secondary-foreground/;
+
+  await page.keyboard.press("Control+Alt+1");
+  await expect(rows.nth(0)).toHaveClass(active);
+  await page.keyboard.press("Control+Alt+3");
+  await expect(rows.nth(2)).toHaveClass(active);
+  // No ninth session: nothing changes.
+  await page.keyboard.press("Control+Alt+9");
+  await expect(rows.nth(2)).toHaveClass(active);
+});
