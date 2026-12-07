@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from "react";
 import { flushSync } from "react-dom";
-import { Terminal, type IMarker } from "@xterm/xterm";
+import { Terminal, type IDisposable, type IMarker } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -19,6 +19,7 @@ import {
 } from "@/lib/pty";
 import {
   useSessions,
+  broadcastPeers,
   sessionTerminals,
   terminalEnv,
   type FindFlags,
@@ -326,6 +327,10 @@ export const TerminalPane = memo(function TerminalPane({
   // come back with the tab.
   const findOpen = tab.findOpen ?? false;
   const query = tab.findQuery ?? "";
+  const broadcastId = useUI((s) => s.broadcastSessionId);
+  const broadcasting = useSessions(
+    (s) => broadcastPeers(s.sessions, broadcastId, tab.id) !== null,
+  );
   const setFindOpen = useSessions((s) => s.setFindOpen);
   const setFindQuery = useSessions((s) => s.setFindQuery);
   const setFindFlags = useSessions((s) => s.setFindFlags);
@@ -960,6 +965,25 @@ export const TerminalPane = memo(function TerminalPane({
     // input"/done signals (see notify's startup-bell filter). Set the flag once;
     // markInteracted is idempotent, so the local guard just avoids re-dispatch.
     let interacted = false;
+    // xterm marks keys, input method text and pastes as user input just
+    // before their onData. Its automatic replies to terminal queries are not
+    // marked, so they never reach panes whose programs did not ask.
+    // ponytail: coreService is xterm's internal API (5.5); onKey misses
+    // composed text, so this is the only signal for it.
+    let typed = false;
+    const core = (term as unknown as { _core: { coreService: { onUserInput: (f: () => void) => IDisposable } } })
+      ._core;
+    const onUserDisp = core.coreService.onUserInput(() => (typed = true));
+    // The mouse counts as user input too: its reports, and the arrow keys
+    // the wheel sends to a full-screen program, are about this pane only.
+    // A timer, not a microtask: those run before xterm's own wheel listener.
+    let wheeling = false;
+    const onWheel = () => {
+      wheeling = true;
+      setTimeout(() => (wheeling = false));
+    };
+    const termEl = term.element;
+    termEl?.addEventListener("wheel", onWheel, { capture: true, passive: true });
     const onDataDisp = term.onData((d) => {
       markInput(tab.id);
       if (!interacted) {
@@ -967,6 +991,18 @@ export const TerminalPane = memo(function TerminalPane({
         useSessions.getState().markInteracted(tab.id);
       }
       writeSession(tab.id, d).catch(() => {});
+      const fromKeys = typed && !wheeling && !/^\x1b\[(<|M)/.test(d);
+      typed = false;
+      if (!fromKeys) return;
+      const peers = broadcastPeers(
+        useSessions.getState().sessions,
+        useUI.getState().broadcastSessionId,
+        tab.id,
+      );
+      for (const id of peers ?? []) {
+        markInput(id);
+        writeSession(id, d).catch(() => {});
+      }
     });
 
     const onSelDisp = term.onSelectionChange(() =>
@@ -1113,6 +1149,8 @@ export const TerminalPane = memo(function TerminalPane({
       outputScrollDisp.dispose();
       resizeHintsDisp.dispose();
       term.textarea?.removeEventListener("blur", endHintsIfShown);
+      onUserDisp.dispose();
+      termEl?.removeEventListener("wheel", onWheel, true);
       onSelDisp.dispose();
       onTitleDisp.dispose();
       offFocusGained();
@@ -1463,6 +1501,14 @@ export const TerminalPane = memo(function TerminalPane({
             >
               {link.url}
               <span className="pl-1.5 opacity-60">{OPEN_LINK_HINT}</span>
+            </div>
+          )}
+          {broadcasting && (
+            <div
+              data-broadcast
+              className="pointer-events-none absolute bottom-1 left-1 rounded border border-primary bg-popover/90 px-2 py-0.5 text-xs text-foreground backdrop-blur-sm"
+            >
+              Typing into all panes · {shortcutLabel("session-broadcast")} stops
             </div>
           )}
           {copyModeOn && (

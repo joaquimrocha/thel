@@ -270,6 +270,22 @@ function newSession(init: SessionInit & { name: string }, terminals: Terminal[] 
 }
 
 /** All terminals in a session, flattened across its split groups. */
+/**
+ * The other terminals on screen in a broadcasting session, or null when
+ * `termId` is not on screen in the session `broadcastId` names. Only each
+ * pane's active tab counts: background tabs get nothing typed blind.
+ */
+export function broadcastPeers(
+  sessions: Session[],
+  broadcastId: string | null,
+  termId: string,
+): string[] | null {
+  const session = sessions.find((s) => s.id === broadcastId);
+  const shown = session?.groups.flatMap((g) => g.activeTerminalId ?? []);
+  if (!shown?.includes(termId)) return null;
+  return shown.filter((id) => id !== termId);
+}
+
 export function sessionTerminals(s: Session): Terminal[] {
   return s.groups.flatMap((g) => g.terminals);
 }
