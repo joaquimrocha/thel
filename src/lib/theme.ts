@@ -103,6 +103,11 @@ export function clampScrollback(v: number): number {
     : SCROLLBACK_DEFAULT;
 }
 
+/** Line height as a multiple of the font's, in tenths from 1 to 2. */
+export function clampLineHeight(v: number): number {
+  return Number.isFinite(v) ? Math.round(Math.min(2, Math.max(1, v)) * 10) / 10 : 1;
+}
+
 /** Effective terminal font size (px) for a given zoom offset. */
 export function zoomedFontSize(offset: number): number {
   return Math.max(ZOOM_FONT_MIN, Math.min(ZOOM_FONT_MAX, cached.fontSize + offset));

@@ -34,6 +34,7 @@ if (terminals) {
           id,
           {
             font: t.options.fontFamily,
+            lineHeight: t.options.lineHeight,
             optionIsMeta: t.options.macOptionIsMeta,
             minContrast: t.options.minimumContrastRatio,
             background: t.options.theme?.background,
