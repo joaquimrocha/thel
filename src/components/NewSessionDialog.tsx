@@ -27,6 +27,8 @@ import {
   gitInfo,
   branches,
   fetchRemote,
+  fetchPull,
+  parsePullRequest,
   createWorktree,
   createFolder,
   updateBase,
@@ -63,6 +65,8 @@ import { toast } from "sonner";
 // with thousands of them quick to open.
 const MAX_BRANCHES = 50;
 
+type GitTab = "create" | "use" | "pr";
+
 const stripTrailingSlash = (p: string) => (p.length > 1 ? p.replace(/\/+$/, "") : p);
 
 export function NewSessionDialog() {
@@ -89,12 +93,13 @@ export function NewSessionDialog() {
   const [notFound, setNotFound] = useState(false);
   const [gitInit, setGitInit] = useState(true);
 
-  const [tab, setTab] = useState<"create" | "use">("create");
+  const [tab, setTab] = useState<GitTab>("create");
   // The branch field only grabs focus once the user picks the tab, so that a
   // repo resolving while they type a path doesn't pull the caret out of it.
   const [tabPicked, setTabPicked] = useState(false);
   const [showOpts, setShowOpts] = useState(false);
   const [newBranch, setNewBranch] = useState("");
+  const [prInput, setPrInput] = useState("");
   const [base, setBase] = useState("");
   const [wtPath, setWtPath] = useState("");
   const [wtPathEdited, setWtPathEdited] = useState(false);
@@ -219,6 +224,7 @@ export function NewSessionDialog() {
     setTabPicked(false);
     setShowOpts(false);
     setNewBranch("");
+    setPrInput("");
     setBase("");
     setWtPath("");
     setWtPathEdited(false);
@@ -306,6 +312,7 @@ export function NewSessionDialog() {
   // is active. If the user filled the create fields but switched back to Use
   // Worktree, we honor the selection instead and create nothing.
   const creatingWorktree = !!repoRoot && tab === "create";
+  const fromPr = !!repoRoot && tab === "pr";
 
   // Catch the common conflicts before calling git, with clear feedback. The
   // backend error still covers anything we don't pre-check (e.g. the path
@@ -324,11 +331,28 @@ export function NewSessionDialog() {
           ? "A worktree already exists at this location."
           : null;
 
+  // A pull request gets the branch pr-N in the worktree PROJECT.pr-N.
+  const pr = parsePullRequest(prInput, remoteList);
+  const prBranch = pr ? `pr-${pr.number}` : "";
+  const prPath = repoRoot && pr ? `${repoRoot}.${prBranch}` : "";
+  const prWorktree = worktrees.find((w) => w.branch === prBranch);
+  const prBlock = !pr
+    ? prInput.trim() && "Enter a pull request number or a github.com pull request URL."
+    : prWorktree
+      ? `Pull request #${pr.number} already has a worktree. Pick it under Use Worktree.`
+      : branchList.includes(prBranch)
+        ? `A branch named "${prBranch}" already exists.`
+        : worktrees.some((w) => w.path === prPath)
+          ? "A worktree already exists at this location."
+          : null;
+
   const canConfirm = notFound
     ? !!pathInput.trim() && !creating
     : creatingWorktree
       ? !!trimmedBranch && !creating && !blockReason
-      : !!selected || (!!pickedBranch && !creating);
+      : fromPr
+        ? !!pr && !creating && !prBlock
+        : !!selected || (!!pickedBranch && !creating);
 
   const done = () => {
     usePrefs.getState().setLastSessionLayout(layout?.name ?? "");
@@ -370,6 +394,28 @@ export function NewSessionDialog() {
     if (pickedBranch && !selected) {
       if (creating) return;
       await inNewWorktree(branchPath(pickedBranch), pickedBranch);
+      return;
+    }
+    if (fromPr) {
+      if (!pr || creating || prBlock) return;
+      setCreating(true);
+      setError(null);
+      try {
+        const head = await fetchPull(repoRoot!, pr.source, pr.number);
+        const created = await createWorktree(repoRoot!, prPath, prBranch, head);
+        await createSessionInDir({
+          layout,
+          cwd: created,
+          repoRoot: repoRoot!,
+          name: basename(created),
+          setup: repoMain ? { command: setup, repo: repoMain } : undefined,
+        });
+        done();
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setCreating(false);
+      }
       return;
     }
     if (!selected) return;
@@ -495,7 +541,8 @@ export function NewSessionDialog() {
               <Tabs
                 value={tab}
                 onValueChange={(v) => {
-                  setTab(v as "create" | "use");
+                  setTab(v as GitTab);
+                  setError(null);
                   setTabPicked(true);
                 }}
                 className="space-y-3"
@@ -506,6 +553,9 @@ export function NewSessionDialog() {
                   </TabsTrigger>
                   <TabsTrigger value="use" className="flex-1">
                     Use Worktree
+                  </TabsTrigger>
+                  <TabsTrigger value="pr" className="flex-1">
+                    Pull Request
                   </TabsTrigger>
                 </TabsList>
 
@@ -622,6 +672,30 @@ export function NewSessionDialog() {
                   {(blockReason || error) && (
                     <p className="break-words text-xs text-destructive">
                       {blockReason || error}
+                    </p>
+                  )}
+                </TabsContent>
+
+                <TabsContent value="pr" className="space-y-3">
+                  <Field label="Pull request">
+                    <input
+                      autoFocus={tabPicked}
+                      placeholder="123 or https://github.com/owner/repo/pull/123"
+                      value={prInput}
+                      onChange={(e) => setPrInput(e.target.value)}
+                      spellCheck={false}
+                      className={inputClass}
+                    />
+                  </Field>
+                  {pr && !prBlock && (
+                    <p className="break-words text-xs text-muted-foreground">
+                      Fetches it from {pr.source} into the branch {prBranch} at{" "}
+                      <span className="font-mono">{abbreviatePath(prPath)}</span>.
+                    </p>
+                  )}
+                  {(prBlock || error) && (
+                    <p className="break-words text-xs text-destructive">
+                      {prBlock || error}
                     </p>
                   )}
                 </TabsContent>

@@ -260,6 +260,42 @@ fn fetch(cwd: &str, timeout: Option<Duration>) -> Result<(), String> {
     })
 }
 
+/// Fetch GitHub pull request `number` from `source`, a remote name or a
+/// repository URL, and return the commit its head points at.
+///
+/// Fetches into a ref of thel's own, read and then deleted, so no branch or
+/// remote-tracking ref changes, and another fetch can't swap the answer as
+/// it can FETCH_HEAD's.
+/// Prompts and the main thread are handled as in `fetch_remote`.
+#[tauri::command]
+pub async fn fetch_pull(cwd: String, source: String, number: u32) -> Result<String, String> {
+    crate::blocking(move || {
+        let own = format!("refs/thel/pull/{number}");
+        let refspec = format!("+refs/pull/{number}/head:{own}");
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&cwd)
+            // `--` so a source beginning with `-` can't be read as an option.
+            .args(["fetch", "--no-tags", "--", &source, &refspec])
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            return Err(if err.is_empty() {
+                format!("Couldn't fetch pull request #{number}.")
+            } else {
+                err
+            });
+        }
+        let head = git(&cwd, &["rev-parse", &own]);
+        // Best effort: a ref left behind is replaced by the next fetch.
+        let _ = git(&cwd, &["update-ref", "-d", &own]);
+        head.ok_or_else(|| format!("Couldn't fetch pull request #{number}."))
+    })
+    .await
+}
+
 fn detect_default_branch(cwd: &str, branches: &[String]) -> Option<String> {
     // Prefer the remote's default (origin/HEAD -> e.g. "origin/main").
     if let Some(s) = git(cwd, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"]) {
@@ -796,6 +832,45 @@ mod tests {
 
         // A repo with no remote reports nothing to fetch from.
         assert!(!block_on(branches(upstream.to_string_lossy().to_string())).has_remote);
+
+        let _ = std::fs::remove_dir_all(&upstream);
+        let _ = std::fs::remove_dir_all(&clone);
+    }
+
+    #[test]
+    fn fetch_pull_returns_the_pull_request_head() {
+        if !git_available() {
+            return;
+        }
+        let upstream = setup_repo();
+        run(&upstream, &["update-ref", "refs/pull/7/head", "HEAD"]);
+        let head = git(upstream.to_str().unwrap(), &["rev-parse", "HEAD"]).unwrap();
+        let clone = upstream.with_extension("prclone");
+        let _ = std::fs::remove_dir_all(&clone);
+        let ok = Command::new("git")
+            .args(["clone", upstream.to_str().unwrap(), clone.to_str().unwrap()])
+            .output()
+            .unwrap()
+            .status
+            .success();
+        assert!(ok, "clone failed");
+        let c = clone.to_string_lossy().to_string();
+
+        // By remote name and by URL.
+        assert_eq!(
+            block_on(fetch_pull(c.clone(), "origin".into(), 7)).unwrap(),
+            head
+        );
+        let url = upstream.to_string_lossy().to_string();
+        assert_eq!(block_on(fetch_pull(c.clone(), url, 7)).unwrap(), head);
+        // No branch appears for it.
+        assert_eq!(
+            block_on(branches(c.clone())).branches,
+            vec!["main".to_string()]
+        );
+        assert!(git(&c, &["for-each-ref", "refs/thel"]).is_none_or(|r| r.is_empty()), "thel's ref is gone");
+        // A pull request that doesn't exist reports git's error.
+        assert!(block_on(fetch_pull(c, "origin".into(), 8)).is_err());
 
         let _ = std::fs::remove_dir_all(&upstream);
         let _ = std::fs::remove_dir_all(&clone);

@@ -254,12 +254,12 @@ export function focusTerminalByIndex(n: number) {
 
 /** Switch to the n-th session (0-based) as the sidebar lists it, skipping folded groups. */
 export function focusSessionByIndex(n: number) {
-  const { sessions, setActiveSession } = useSessions.getState();
-  const order = sessionsInDisplayOrder(
-    sessions,
-    usePrefs.getState().groupSessionsByRepo,
-    useUI.getState().collapsedRepos,
-  );
+  const { sessions, activeSessionId, setActiveSession } = useSessions.getState();
+  const { collapsedRepos, openInactive } = useUI.getState();
+  const order = sessionsInDisplayOrder(sessions, usePrefs.getState().groupSessionsByRepo, collapsedRepos, {
+    activeId: activeSessionId,
+    open: openInactive,
+  });
   if (order[n]) setActiveSession(order[n].id);
 }
 
@@ -376,11 +376,13 @@ export function focusPaneOnSide(side: Side) {
 // How far one key press moves a divider, as a share of its split.
 const RESIZE_STEP = 0.05;
 
-/** Move the divider next to the active pane toward `side`. Not while maximized. */
+/** Move the divider next to the active pane toward `side`. Not while
+ * maximized or while the active pane grows. */
 export function resizeActivePane(side: Side) {
   const { sessions, activeSessionId, resizeSplit } = useSessions.getState();
   const s = sessions.find((x) => x.id === activeSessionId);
-  if (!s || s.maximized) return;
+  // Grown panes hide the real sizes, which a nudge would change unseen.
+  if (!s || s.maximized || usePrefs.getState().growActivePane) return;
   const nudge = nudgeDivider(s.layout, s.activeGroupId, side, RESIZE_STEP);
   if (nudge) resizeSplit(s.id, nudge.path, nudge.sizes);
 }

@@ -95,3 +95,32 @@ export const removeWorktree = (repoRoot: string, path: string, force: boolean) =
 /** Create the folder at `path` (absolute) and its parents; `init` also runs git init. */
 export const createFolder = (path: string, init: boolean) =>
   invoke<void>("create_folder", { path, init });
+
+/** Fetches GitHub pull request `number` from `source` and returns its head commit. */
+export const fetchPull = (cwd: string, source: string, number: number) =>
+  invoke<string>("fetch_pull", { cwd, source, number });
+
+/** A GitHub pull request: where to fetch it from, and its number. */
+export interface PullRequestRef {
+  source: string;
+  number: number;
+}
+
+const PR_URL = /^https?:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/pull\/(\d+)(?:[/?#].*)?$/;
+
+/**
+ * Reads "123", "#123" or a github.com pull request URL; null for anything
+ * else. A bare number comes from the `upstream` remote when the repo has one,
+ * since a fork's pull requests live there, and from `origin` otherwise.
+ * `remotes` are remote-tracking refs as `branches` lists them ("origin/main").
+ */
+export function parsePullRequest(input: string, remotes: string[]): PullRequestRef | null {
+  const s = input.trim();
+  const url = PR_URL.exec(s);
+  const num = url ? url[3] : /^#?(\d+)$/.exec(s)?.[1];
+  const number = Number(num);
+  if (!num || number < 1 || number > 0xffffffff) return null;
+  if (url) return { source: `https://github.com/${url[1]}/${url[2]}.git`, number };
+  const upstream = remotes.some((r) => r.startsWith("upstream/"));
+  return { source: upstream ? "upstream" : "origin", number };
+}

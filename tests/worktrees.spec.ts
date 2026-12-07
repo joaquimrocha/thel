@@ -80,3 +80,71 @@ test("the dialog says which worktrees are merged, and removes just those", async
   await expect(rows).toContainText("older");
   await expect(dialog.getByRole("button", { name: /merged/ })).toHaveCount(0);
 });
+
+test("a worktree another profile's session uses is not unused", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "__store__thel-profiles.json",
+      JSON.stringify({ profiles: [{ id: "w1", name: "Work" }] }),
+    );
+    localStorage.setItem(
+      "__store__thel-layout-w1.json",
+      JSON.stringify({
+        layout: {
+          sessions: [
+            {
+              id: "o1",
+              name: "other",
+              groups: [{ id: "g", terminals: [{ id: "t", title: "sh", cwd: "/home/test.old/src" }] }],
+            },
+          ],
+        },
+      }),
+    );
+  });
+  await gotoApp(page, { git: gitRepo });
+  await page.keyboard.press("Control+Shift+N");
+  await page.getByRole("tab", { name: "Create Worktree" }).click();
+  await page.getByPlaceholder("my-new-branch").fill("feature");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await page.locator("[data-session-list] [data-row-id]").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Worktrees…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Worktrees of test" });
+  const rows = dialog.getByTestId("worktree-row");
+  await expect(rows.first()).toContainText("Session other (Work)");
+  await expect(dialog.getByRole("button", { name: "Remove 1 unused" })).toBeVisible();
+});
+
+test("a worktree the default profile's session uses is not unused in another profile", async ({ page }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "__store__thel-profiles.json",
+      JSON.stringify({ profiles: [{ id: "w1", name: "Work" }] }),
+    );
+    localStorage.setItem(
+      "__store__thel-layout.json",
+      JSON.stringify({
+        layout: {
+          sessions: [
+            {
+              id: "o1",
+              name: "other",
+              groups: [{ id: "g", terminals: [{ id: "t", title: "sh", cwd: "/home/test.old/src" }] }],
+            },
+          ],
+        },
+      }),
+    );
+  });
+  await gotoApp(page, { git: gitRepo, label: "profile-w1" });
+  await page.keyboard.press("Control+Shift+N");
+  await page.getByRole("tab", { name: "Create Worktree" }).click();
+  await page.getByPlaceholder("my-new-branch").fill("feature");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await page.locator("[data-session-list] [data-row-id]").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Worktrees…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Worktrees of test" });
+  const rows = dialog.getByTestId("worktree-row");
+  await expect(rows.first()).toContainText("Session other (Default)");
+  await expect(dialog.getByRole("button", { name: "Remove 1 unused" })).toBeVisible();
+});

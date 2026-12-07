@@ -1023,6 +1023,7 @@ pub fn run() {
             git::branch_states,
             git::delete_merged_branch,
             git::update_base,
+            git::fetch_pull,
             git::create_worktree,
             git::remove_worktree,
             git::create_folder,

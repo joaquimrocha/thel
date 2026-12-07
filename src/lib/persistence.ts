@@ -334,6 +334,22 @@ export async function savedTerminals(profileId: string): Promise<SavedTerminal[]
   }
 }
 
+/** Another profile's saved sessions, each with the folders it was
+ * started in. Empty when the file can't be read. */
+export async function savedSessionDirs(profileId: string): Promise<{ name: string; dirs: string[] }[]> {
+  try {
+    const store = await load(layoutFileFor(profileId), { autoSave: false, defaults: {} });
+    const raw = await store.get<PersistedLayout>(KEY);
+    return (raw?.sessions ?? []).map((s) => ({
+      name: s.name,
+      dirs: [s.cwd, s.repoRoot, ...(s.groups?.flatMap((g) => g.terminals) ?? s.terminals ?? []).map((t) => t.cwd)]
+        .filter((d): d is string => !!d),
+    }));
+  } catch {
+    return [];
+  }
+}
+
 /** Copy this window's current session layout into another profile's file. */
 export async function copyLayoutToProfile(profileId: string): Promise<void> {
   const sessions = useSessions.getState().sessions;

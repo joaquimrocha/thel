@@ -11,6 +11,8 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog";
 import { useSessions } from "@/store/sessions";
+import { currentProfileId, useProfiles } from "@/store/profiles";
+import { savedSessionDirs } from "@/lib/persistence";
 import { useUI } from "@/store/ui";
 import {
   branchStates,
@@ -41,6 +43,8 @@ export function WorktreesDialog() {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [target, setTarget] = useState<string | null>(null);
   const [fetching, setFetching] = useState(false);
+  const profiles = useProfiles((s) => s.profiles);
+  const [others, setOthers] = useState<{ name: string; dirs: string[] }[]>([]);
 
   const load = async (root: string) => {
     const linked = (await listWorktrees(root).catch(() => [])).filter((w) => !w.is_main);
@@ -71,9 +75,27 @@ export function WorktreesDialog() {
     setRows(null);
     if (repo) void load(repo);
   }, [repo]);
+  // Other profiles' windows may be closed while their terminals run on.
+  useEffect(() => {
+    if (!repo) return;
+    let alive = true;
+    const own = currentProfileId();
+    void Promise.all(
+      profiles
+        .filter((p) => p.id !== own)
+        .map(async (p) =>
+          (await savedSessionDirs(p.id)).map((s) => ({ ...s, name: `${s.name} (${p.name})` })),
+        ),
+    ).then((found) => alive && setOthers(found.flat()));
+    return () => {
+      alive = false;
+    };
+  }, [repo, profiles]);
 
+  const inside = (dir: string | undefined, path: string) => !!dir && (dir === path || dir.startsWith(`${path}/`));
   const sessionAt = (path: string) =>
-    sessions.find((s) => s.cwd === path || s.repoRoot === path);
+    sessions.find((s) => inside(s.cwd, path) || s.repoRoot === path) ??
+    others.find((s) => s.dirs.some((d) => inside(d, path)));
   const unused = (rows ?? []).filter((w) => !w.dirty && !sessionAt(w.path));
   const merged = unused.filter((w) => w.state?.merged);
 
@@ -105,12 +127,10 @@ export function WorktreesDialog() {
       onConfirm: () => void remove(merged, false, true),
     });
 
-  // ponytail: only this window's sessions count as using a worktree; read
-  // the other profiles' layouts if that ever removes one in use.
   const removeUnused = () =>
     useUI.getState().requestConfirm({
       title: unused.length === 1 ? "Remove the unused worktree?" : `Remove ${unused.length} unused worktrees?`,
-      description: `This deletes ${unused.length === 1 ? "its folder" : "their folders"}: ${unused.map((w) => basename(w.path)).join(", ")}. Sessions of other profiles are not checked.`,
+      description: `This deletes ${unused.length === 1 ? "its folder" : "their folders"}: ${unused.map((w) => basename(w.path)).join(", ")}.`,
       confirmLabel: "Remove",
       onConfirm: () => void remove(unused, false),
     });
