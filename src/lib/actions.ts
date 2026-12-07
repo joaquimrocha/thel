@@ -271,21 +271,35 @@ export function closeAllTerminals(groupId?: string) {
   });
 }
 
+/** Close every terminal in `terminalId`'s pane but that one, after one confirmation. */
+export function closeOtherTerminals(terminalId: string) {
+  closeTerminalsConfirmed(terminalId, "others");
+}
+
 /** Close the terminals after `terminalId` in its pane's tab strip, after one confirmation. */
 export function closeTerminalsToRight(terminalId: string) {
+  closeTerminalsConfirmed(terminalId, "right");
+}
+
+function closeTerminalsConfirmed(terminalId: string, which: "others" | "right") {
   const { sessions, closeTerminal } = useSessions.getState();
   const terminals =
     sessions
       .flatMap((s) => s.groups)
       .find((g) => g.terminals.some((t) => t.id === terminalId))?.terminals ?? [];
   const i = terminals.findIndex((t) => t.id === terminalId);
-  const ids = terminals.slice(i + 1).map((t) => t.id);
+  const ids = (which === "right" ? terminals.slice(i + 1) : terminals)
+    .map((t) => t.id)
+    .filter((id) => id !== terminalId);
   if (ids.length === 0) return;
   const n = ids.length === 1 ? "terminal" : `${ids.length} terminals`;
   useUI.getState().requestConfirm({
-    title: "Close terminals to the right?",
-    description: `This closes the ${n} to the right of this one.`,
-    confirmLabel: "Close to the right",
+    title: which === "right" ? "Close terminals to the right?" : "Close other terminals?",
+    description:
+      which === "right"
+        ? `This closes the ${n} to the right of this one.`
+        : `This closes the other ${n} in this pane.`,
+    confirmLabel: which === "right" ? "Close to the right" : "Close others",
     onConfirm: () => ids.forEach((id) => closeTerminal(id)),
   });
 }
