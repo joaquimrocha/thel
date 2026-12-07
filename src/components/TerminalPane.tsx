@@ -19,6 +19,7 @@ import {
 } from "@/lib/pty";
 import {
   useSessions,
+  broadcastPeers,
   sessionTerminals,
   terminalEnv,
   findTerminal,
@@ -330,6 +331,10 @@ export const TerminalPane = memo(function TerminalPane({
   // come back with the tab.
   const findOpen = tab.findOpen ?? false;
   const query = tab.findQuery ?? "";
+  const broadcastId = useUI((s) => s.broadcastSessionId);
+  const broadcasting = useSessions(
+    (s) => broadcastPeers(s.sessions, broadcastId, tab.id) !== null,
+  );
   const setFindOpen = useSessions((s) => s.setFindOpen);
   const setFindQuery = useSessions((s) => s.setFindQuery);
   const setFindFlags = useSessions((s) => s.setFindFlags);
@@ -980,6 +985,20 @@ export const TerminalPane = memo(function TerminalPane({
       writeSession(tab.id, d).catch(() => {});
     });
 
+    // From onKey, not onData: onData also carries xterm's automatic replies to
+    // terminal queries, which would reach programs that never asked.
+    const onKeyDisp = term.onKey(({ key }) => {
+      const peers = broadcastPeers(
+        useSessions.getState().sessions,
+        useUI.getState().broadcastSessionId,
+        tab.id,
+      );
+      for (const id of peers ?? []) {
+        markInput(id);
+        writeSession(id, key).catch(() => {});
+      }
+    });
+
     const onSelDisp = term.onSelectionChange(() =>
       setHasSelection(term.hasSelection()),
     );
@@ -1124,6 +1143,7 @@ export const TerminalPane = memo(function TerminalPane({
       outputScrollDisp.dispose();
       resizeHintsDisp.dispose();
       term.textarea?.removeEventListener("blur", endHintsIfShown);
+      onKeyDisp.dispose();
       onSelDisp.dispose();
       onTitleDisp.dispose();
       offFocusGained();
@@ -1474,6 +1494,14 @@ export const TerminalPane = memo(function TerminalPane({
             >
               {link.url}
               <span className="pl-1.5 opacity-60">{OPEN_LINK_HINT}</span>
+            </div>
+          )}
+          {broadcasting && (
+            <div
+              data-broadcast
+              className="pointer-events-none absolute bottom-1 left-1 rounded border border-primary bg-popover/90 px-2 py-0.5 text-xs text-foreground backdrop-blur-sm"
+            >
+              Typing into all panes · {shortcutLabel("session-broadcast")} stops
             </div>
           )}
           {copyModeOn && (

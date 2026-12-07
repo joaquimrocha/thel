@@ -448,6 +448,12 @@ export function toggleActiveSessionUsage() {
 }
 
 /** Toggle the notes panel for the active session (same reasoning as usage). */
+/** Send what you type to every pane of the active session, or stop. */
+export function toggleActiveSessionBroadcast() {
+  const { activeSessionId } = useSessions.getState();
+  if (activeSessionId) useUI.getState().toggleBroadcast(activeSessionId);
+}
+
 export function toggleActiveSessionNotes() {
   const ui = useUI.getState();
   if (ui.sessionNotes) {

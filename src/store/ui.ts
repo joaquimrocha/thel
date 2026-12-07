@@ -166,6 +166,11 @@ interface UIState {
   saveLayoutFor: string | null;
   setSaveLayoutFor: (sessionId: string | null) => void;
 
+  // The session whose panes all receive what you type. Runtime-only, so a
+  // restart never starts typing into several terminals.
+  broadcastSessionId: string | null;
+  toggleBroadcast: (sessionId: string) => void;
+
   // The "add an icon to the library" dialog (global, not session-specific).
   addIconOpen: boolean;
   setAddIconOpen: (open: boolean) => void;
@@ -279,6 +284,12 @@ export const useUI = create<UIState>((set) => ({
 
   profileDialogOpen: false,
   setProfileDialogOpen: (open) => set({ profileDialogOpen: open }),
+
+  broadcastSessionId: null,
+  toggleBroadcast: (sessionId) =>
+    set((s) => ({
+      broadcastSessionId: s.broadcastSessionId === sessionId ? null : sessionId,
+    })),
 
   focusNonce: 0,
   focusTerminal: () => set((s) => ({ focusNonce: s.focusNonce + 1 })),

@@ -18,6 +18,7 @@ import {
   openActiveSessionSettings,
   toggleActiveSessionUsage,
   toggleActiveSessionNotes,
+  toggleActiveSessionBroadcast,
   moveTerminalToPane,
   closeActiveSession,
   goToNextFinishedOrWorkingTerminal,
@@ -561,6 +562,15 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyR", ctrl: true, shift: true },
     ),
     run: () => toggleActiveSessionUsage(),
+  },
+  {
+    id: "session-broadcast",
+    description: "Type into all panes of the session",
+    defaultCombo: def(
+      { code: "KeyI", meta: true, alt: true },
+      { code: "KeyI", ctrl: true, alt: true },
+    ),
+    run: () => toggleActiveSessionBroadcast(),
   },
   {
     id: "session-notes",

@@ -1,5 +1,6 @@
 import { test, expect, describe, beforeEach, vi } from "vitest";
 import {
+  broadcastPeers,
   resizeSplitAt,
   evenLayout,
   splitShares,
@@ -244,6 +245,30 @@ test("a terminal woken before markDormant lands stays awake", () => {
     .flatMap((s) => s.groups.flatMap((g) => g.terminals))
     .find((t) => t.id === "t1");
   expect(t1?.dormant).toBe(false);
+});
+
+describe("broadcastPeers", () => {
+  const session = {
+    id: "s",
+    groups: [
+      { id: "g1", terminals: [], activeTerminalId: "a" },
+      { id: "g2", terminals: [], activeTerminalId: "b" },
+      { id: "g3", terminals: [] },
+    ],
+  } as unknown as Session;
+
+  test("lists the other shown terminals", () => {
+    expect(broadcastPeers([session], "s", "a")).toEqual(["b"]);
+  });
+
+  test("is null when the session is not broadcasting", () => {
+    expect(broadcastPeers([session], null, "a")).toBeNull();
+    expect(broadcastPeers([session], "other", "a")).toBeNull();
+  });
+
+  test("is null for a terminal not on screen", () => {
+    expect(broadcastPeers([session], "s", "background")).toBeNull();
+  });
 });
 
 test("swapLeaves trades two panes' places across nested splits", () => {
