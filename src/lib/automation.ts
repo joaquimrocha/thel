@@ -37,6 +37,7 @@ if (terminals) {
             optionIsMeta: t.options.macOptionIsMeta,
             minContrast: t.options.minimumContrastRatio,
             background: t.options.theme?.background,
+            rows: t.rows,
           },
         ]),
       ),

@@ -102,6 +102,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   spot on the scrollbar, so a failed command is easy to find.
 - **Sticky command line.** Scrolled up into a command's output, the pane
   shows that command's prompt line at the top. Click it to scroll to it.
+- **Bookmarks.** Bookmark a line from the right-click menu, or the cursor's
+  line with a shortcut. It gets a tint and a mark on the scrollbar, and the
+  prompt shortcuts stop at it.
 - **Keyboard-friendly.** Every major action is reachable from the keyboard,
   through a fuzzy command palette with quick filters or direct shortcuts, and the
   keymap is fully rebindable and persisted. The palette also runs actions and
