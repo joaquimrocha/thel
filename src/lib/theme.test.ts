@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  clampLineHeight,
   clampScrollback,
   DEFAULT_SCHEME,
   findDecorations,
@@ -60,6 +61,15 @@ describe.each(Object.entries(TERMINAL_SCHEMES))("%s", (_id, { theme }) => {
     expect(contrast(parse(theme.foreground!), parse(d.matchBackground))).toBeGreaterThanOrEqual(4.5);
     expect(contrast(parse(d.matchBorder), bg)).toBeGreaterThanOrEqual(3);
   });
+});
+
+describe("clampLineHeight", () => {
+  it.each([
+    [1.15, 1.2],
+    [0.5, 1],
+    [3, 2],
+    [Number.NaN, 1],
+  ])("%s becomes %s", (v, want) => expect(clampLineHeight(v)).toBe(want));
 });
 
 describe("clampScrollback", () => {

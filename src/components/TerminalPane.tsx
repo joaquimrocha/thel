@@ -259,6 +259,7 @@ function createXterm(
   const term = new Terminal({
     fontFamily: terminalFontFamily(usePrefs.getState().fontFamily),
     fontSize: zoomedFontSize(zoom),
+    lineHeight: usePrefs.getState().lineHeight,
     macOptionIsMeta: usePrefs.getState().optionAsMeta,
     minimumContrastRatio: contrastRatio(usePrefs.getState().minimumContrast),
     cursorBlink: true,
@@ -1268,6 +1269,16 @@ export const TerminalPane = memo(function TerminalPane({
     const term = termRef.current;
     if (term) term.options.theme = terminalScheme(schemeId);
   }, [schemeId]);
+
+  const lineHeight = usePrefs((s) => s.lineHeight);
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term || term.options.lineHeight === lineHeight) return;
+    term.options.lineHeight = lineHeight;
+    fitRef.current?.fit();
+    sendSize(term);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lineHeight]);
 
   const scrollback = usePrefs((s) => s.scrollback);
   useEffect(() => {

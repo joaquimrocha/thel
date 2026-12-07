@@ -6,6 +6,7 @@ interface MockWindow {
       string,
       {
         font: string;
+        lineHeight: number;
         optionIsMeta: boolean;
         minContrast: number;
         background: string;
@@ -67,6 +68,30 @@ test("a color scheme recolors open terminals and the space around them", async (
 
   await page.reload();
   await expect.poll(background).toBe("#fdf6e3");
+});
+
+test("line spacing stretches open terminals and persists", async ({ page }) => {
+  await gotoApp(page);
+  await page.keyboard.press("Control+Shift+N");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+  const lineHeight = () =>
+    page.evaluate(
+      () =>
+        Object.values((window as never as MockWindow).__AUTOMATION__.termOptions())[0]
+          .lineHeight,
+    );
+  await expect.poll(lineHeight).toBe(1);
+
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await expect(page.getByRole("button", { name: "Decrease line spacing" })).toBeDisabled();
+  await page.getByRole("button", { name: "Increase line spacing" }).click();
+  await page.getByRole("button", { name: "Increase line spacing" }).click();
+  await expect.poll(lineHeight).toBe(1.2);
+
+  await page.reload();
+  await expect.poll(lineHeight).toBe(1.2);
 });
 
 test("on macOS, Option can be made to send Meta", async ({ page }) => {
