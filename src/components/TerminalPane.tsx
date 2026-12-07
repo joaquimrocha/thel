@@ -322,6 +322,13 @@ export const TerminalPane = memo(function TerminalPane({
   // The copy mode the find bar was opened from, to go back to when it closes.
   const findFromCopy = useRef<CopyModeState | null>(null);
   const copyLastOutputRef = useRef<(() => void) | null>(null);
+  const bookmarkRef = useRef<{
+    lineAt(clientY: number): number | undefined;
+    has(line: number): boolean;
+    toggle(line: number): void;
+  } | null>(null);
+  // The line right-clicked, and whether it has a bookmark, for the menu.
+  const [menuLine, setMenuLine] = useState<{ line: number; marked: boolean } | null>(null);
   // The prompt of the command whose output fills the top of a scrolled-up pane.
   const [sticky, setSticky] = useState<{ line: number; text: string } | null>(null);
   const stickyJumpRef = useRef<(line: number) => void>(() => {});
@@ -571,9 +578,50 @@ export const TerminalPane = memo(function TerminalPane({
     let prompts: IMarker[] = [];
     // And where each command's output starts, from OSC 133;C.
     let outputs: IMarker[] = [];
+    // Lines the user bookmarked. Unlike prompts, a reattach loses them.
+    let bookmarks: IMarker[] = [];
+    const liveBookmarks = () => (bookmarks = bookmarks.filter((m) => !m.isDisposed));
+    const toggleBookmark = (line: number) => {
+      const buf = term.buffer.active;
+      const hit = liveBookmarks().find((m) => m.line === line);
+      if (hit) {
+        hit.dispose();
+        liveBookmarks();
+        return;
+      }
+      if (buf.type !== "normal") return;
+      const marker = term.registerMarker(line - (buf.baseY + buf.cursorY));
+      if (!marker) return;
+      bookmarks.push(marker);
+      const color = "#f59e0b";
+      term
+        .registerDecoration({ marker, width: term.cols, overviewRulerOptions: { color, position: "left" } })
+        ?.onRender((el) => {
+          el.dataset.bookmark = "";
+          Object.assign(el.style, {
+            width: "100%",
+            pointerEvents: "none",
+            background: `${color}26`,
+            boxShadow: `inset 2px 0 ${color}`,
+          });
+        });
+    };
+    bookmarkRef.current = {
+      lineAt: (clientY) => {
+        const box = term.element?.querySelector(".xterm-screen")?.getBoundingClientRect();
+        if (!box || term.buffer.active.type !== "normal") return undefined;
+        const row = Math.floor(((clientY - box.top) / box.height) * term.rows);
+        return row >= 0 && row < term.rows ? term.buffer.active.viewportY + row : undefined;
+      },
+      has: (line) => liveBookmarks().some((m) => m.line === line),
+      toggle: toggleBookmark,
+    };
     const jumpToPrompt = (dir: 1 | -1) => {
       if (term.buffer.active.type !== "normal") return;
-      const lines = prompts.filter((m) => !m.isDisposed).map((m) => m.line);
+      const lines = [...prompts, ...liveBookmarks()]
+        .filter((m) => !m.isDisposed)
+        .map((m) => m.line)
+        .sort((a, b) => a - b);
       if (!lines.length) {
         toast("No prompts to jump to. It needs a shell that marks its prompts (OSC 133).");
         return;
@@ -764,6 +812,10 @@ export const TerminalPane = memo(function TerminalPane({
       "terminal-find": () => openFindRef.current?.(),
       "terminal-copy-all": () => copyTermOutput(term),
       "terminal-copy-last-output": () => copyLastOutput(),
+      "terminal-bookmark": () => {
+        const buf = term.buffer.active;
+        toggleBookmark(buf.baseY + buf.cursorY);
+      },
       "terminal-hints": () => showHints(),
       "terminal-copy-mode": () => enterCopy(),
       "terminal-scroll-top": () => term.scrollToTop(),
@@ -1358,6 +1410,7 @@ export const TerminalPane = memo(function TerminalPane({
   const pasteClipboard = () => {
     if (termRef.current) pasteIntoTerm(termRef.current);
   };
+  const menuY = useRef<number | null>(null);
   // The other panes on screen in this session, as the menu opens.
   const [sendTargets, setSendTargets] = useState<
     { sessionId: string; id: string; title: string; pane: number }[]
@@ -1396,12 +1449,17 @@ export const TerminalPane = memo(function TerminalPane({
         if (!open) return;
         setMenuLink(linkUrl);
         setSendTargets(findSendTargets());
+        const line = menuY.current === null ? undefined : bookmarkRef.current?.lineAt(menuY.current);
+        setMenuLine(line === undefined ? null : { line, marked: !!bookmarkRef.current?.has(line) });
       }}
     >
       <ContextMenuTrigger asChild>
         <div
           className="relative h-full w-full"
           style={{ visibility: visible ? "visible" : "hidden" }}
+          onContextMenu={(e) => {
+            menuY.current = e.clientY;
+          }}
         >
           <div ref={containerRef} className="h-full w-full" />
           {sticky && (
@@ -1629,6 +1687,11 @@ export const TerminalPane = memo(function TerminalPane({
           Copy last command output
           <ContextMenuShortcut>{shortcutLabel("terminal-copy-last-output")}</ContextMenuShortcut>
         </ContextMenuItem>
+        {menuLine && (
+          <ContextMenuItem onSelect={() => bookmarkRef.current?.toggle(menuLine.line)}>
+            {menuLine.marked ? "Remove bookmark" : "Bookmark this line"}
+          </ContextMenuItem>
+        )}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={pasteClipboard}>
           Paste

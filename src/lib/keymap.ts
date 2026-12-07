@@ -271,6 +271,16 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => runTerminalAction("terminal-copy-last-output"),
   },
   {
+    id: "terminal-bookmark",
+    description: "Bookmark the cursor's line, or remove its bookmark",
+    terminalOnly: true,
+    defaultCombo: def(
+      { code: "KeyM", meta: true, alt: true, shift: true },
+      { code: "KeyM", ctrl: true, alt: true, shift: true },
+    ),
+    run: () => runTerminalAction("terminal-bookmark"),
+  },
+  {
     id: "terminal-hints",
     description: "Open a link or path on screen by its label",
     terminalOnly: true,
@@ -312,7 +322,7 @@ export const SHORTCUTS: Shortcut[] = [
   },
   {
     id: "prev-prompt",
-    description: "Scroll to previous shell prompt",
+    description: "Scroll to previous shell prompt or bookmark",
     terminalOnly: true,
     defaultCombo: def(
       { code: "ArrowUp", meta: true, shift: true },
@@ -322,7 +332,7 @@ export const SHORTCUTS: Shortcut[] = [
   },
   {
     id: "next-prompt",
-    description: "Scroll to next shell prompt",
+    description: "Scroll to next shell prompt or bookmark",
     terminalOnly: true,
     defaultCombo: def(
       { code: "ArrowDown", meta: true, shift: true },
