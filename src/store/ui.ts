@@ -127,11 +127,13 @@ interface UIState {
   collapsedRepos: string[];
   toggleRepoCollapsed: (repo: string) => void;
   expandRepo: (repo: string) => void;
-  // The sidebar's inactive rows the user opened: group keys, and
-  // LOOSE_INACTIVE for the Inactive section at the end. Shut on
-  // each start, so dozens of restored sessions stay out of the way.
+  // The sidebar's inactive rows the user opened: group keys,
+  // LOOSE_INACTIVE for the Inactive section at the end, and
+  // sectionGroupKey keys for the groups inside it. Shut on each start,
+  // so dozens of restored sessions stay out of the way.
   openInactive: string[];
   toggleInactive: (key: string) => void;
+  setInactiveOpen: (keys: string[], open: boolean) => void;
 
   // The session whose settings dialog (name + icon) is open (null = closed).
   sessionSettings: string | null;
@@ -329,6 +331,11 @@ export const useUI = create<UIState>((set) => ({
         ? s.openInactive.filter((k) => k !== key)
         : [...s.openInactive, key],
     })),
+  setInactiveOpen: (keys, open) =>
+    set((s) => {
+      const rest = s.openInactive.filter((k) => !keys.includes(k));
+      return { openInactive: open ? [...rest, ...keys] : rest };
+    }),
 
   sessionSettings: null,
   openSessionSettings: (sessionId) => set({ sessionSettings: sessionId }),

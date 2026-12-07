@@ -55,8 +55,15 @@ export function isInactive(s: Session, activeId: string | null | undefined): boo
  * are paths, so never empty. */
 export const LOOSE_INACTIVE = "";
 
+/** The key of a group's fold inside the Inactive section, apart from the
+ * key of the group's own Inactive row. */
+export function sectionGroupKey(groupKey: string): string {
+  return `section:${groupKey}`;
+}
+
 /** What the sidebar folds away as inactive: which session is on screen, and
- * the inactive rows the user opened (group keys, or LOOSE_INACTIVE). */
+ * the inactive rows the user opened (group keys, sectionGroupKey keys, or
+ * LOOSE_INACTIVE). */
 export interface InactiveFold {
   activeId: string | null | undefined;
   open: string[];
@@ -126,7 +133,11 @@ export function sessionsInDisplayOrder(
                 ...(open(it.group.key) ? it.group.sessions.filter(idle) : []),
               ],
       ),
-      ...(open(LOOSE_INACTIVE) ? inactiveItems(items, idle).flatMap(itemSessions) : []),
+      ...(open(LOOSE_INACTIVE)
+        ? inactiveItems(items, idle).flatMap((it) =>
+            it.t === "session" ? [it.session] : open(sectionGroupKey(it.group.key)) ? it.group.sessions : [],
+          )
+        : []),
     ]),
   ];
   return visible.length > 0 ? visible : items.flatMap(itemSessions);
