@@ -122,16 +122,21 @@ export function flipCapture(
 
 // FLIP: slide each `[attr]` child in `container` from its previous position to
 // its new one when the order changed, so a reorder (drag or shortcut) animates.
-// `axis` picks the translate axis; `state` is updated in place.
+// `axis` picks the translate axis, `ms` the slide's length; `state` is updated
+// in place. A child gone from the container is forgotten, so coming back later
+// does not slide it from where it was then.
 export function flipReorder(
   container: HTMLElement,
   attr: string,
   axis: "x" | "y",
   state: FlipState,
+  ms = 150,
 ): void {
   const { pos: prev, carry } = state;
+  const seen = new Set<string>();
   container.querySelectorAll<HTMLElement>(`[${attr}]`).forEach((el) => {
     const id = el.getAttribute(attr)!;
+    seen.add(id);
     // Hidden (no offset parent): position reads 0, which is not a real spot.
     // Forget it, so reappearing does not read as a move from the origin.
     if (!el.offsetParent) {
@@ -144,7 +149,8 @@ export function flipReorder(
     const pos = axis === "y" ? el.offsetTop : el.offsetLeft;
     const was = prev.get(id);
     prev.set(id, pos);
-    if (was == null) return;
+    // Unmoved: a slide still running goes on as it is.
+    if (was == null || (was === pos && !carry.has(id))) return;
     // The captured offset wins: a node React moved has lost its transition, so
     // the DOM no longer remembers where it visually was.
     const from = flipStart(was, pos, carry.get(id) ?? currentTranslate(el, axis));
@@ -153,10 +159,11 @@ export function flipReorder(
     el.style.transform =
       axis === "y" ? `translateY(${from}px)` : `translateX(${from}px)`;
     requestAnimationFrame(() => {
-      el.style.transition = "transform 150ms ease";
+      el.style.transition = `transform ${ms}ms ease`;
       el.style.transform = "";
     });
   });
+  for (const id of prev.keys()) if (!seen.has(id)) prev.delete(id);
   carry.clear();
 }
 
