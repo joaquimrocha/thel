@@ -41,6 +41,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   create a new worktree right from the New Session dialog. It brings the base
   branch up to date from the remote first, fast-forwarding it where it is
   checked out when that checkout has no changes.
+  Give it a GitHub pull request's number or URL and the session opens on
+  that PR's code.
 - **Worktree cleanup.** Worktrees… in a session's menu lists the repo's
   linked worktrees and says which have a session, which have uncommitted
   changes and which are unused, and whether each branch is merged into the

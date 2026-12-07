@@ -233,6 +233,70 @@ test("a repo with no remote offers no fetch button", async ({ page }) => {
   ).toBeHidden();
 });
 
+test("a pull request opens in its own worktree", async ({ page }) => {
+  await gotoApp(page, { git: { ...gitRepo, remotes: ["origin/main"] } });
+  await openNew(page);
+  await page.getByRole("tab", { name: "Pull Request" }).click();
+  const input = page.getByPlaceholder(/pull\/123/);
+
+  await input.fill("https://github.com/owner/repo/pull/42/files");
+  await expect(page.getByText(/into the branch pr-42/)).toBeVisible();
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.getByText("No sessions open.")).toBeHidden();
+
+  const mock = await page.evaluate(() => (window as Record<string, any>).__MOCK__);
+  expect(mock.pulled).toEqual({
+    cwd: "/home/test",
+    source: "https://github.com/owner/repo.git",
+    number: 42,
+  });
+  expect(mock.created).toEqual([
+    { repoRoot: "/home/test", path: "/home/test.pr-42", branch: "pr-42", base: "abc1234" },
+  ]);
+});
+
+test("a pull request that is not one, or already checked out, is blocked", async ({
+  page,
+}) => {
+  await gotoApp(page, {
+    git: {
+      ...gitRepo,
+      worktrees: [
+        ...gitRepo.worktrees,
+        { path: "/home/test.pr-7", branch: "pr-7", is_main: false },
+      ],
+    },
+  });
+  await openNew(page);
+  await page.getByRole("tab", { name: "Pull Request" }).click();
+  const input = page.getByPlaceholder(/pull\/123/);
+  const create = page.getByRole("button", { name: "Create session" });
+
+  await input.fill("feature");
+  await expect(page.getByText(/Enter a pull request number/)).toBeVisible();
+  await expect(create).toBeDisabled();
+
+  await input.fill("#7");
+  await expect(page.getByText(/already has a worktree/)).toBeVisible();
+  await expect(create).toBeDisabled();
+});
+
+test("a pull request that fails to fetch says why", async ({ page }) => {
+  await gotoApp(page, { git: gitRepo });
+  await page.evaluate(() => {
+    (window as Record<string, any>).__MOCK__.fetchPullFails = "couldn't find remote ref";
+  });
+  await openNew(page);
+  await page.getByRole("tab", { name: "Pull Request" }).click();
+  await page.getByPlaceholder(/pull\/123/).fill("9");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.getByText(/couldn't find remote ref/)).toBeVisible();
+  const created = await page.evaluate(
+    () => (window as Record<string, any>).__MOCK__.created,
+  );
+  expect(created).toBeUndefined();
+});
+
 test("a branch that has a worktree points to Use Worktree", async ({ page }) => {
   await gotoApp(page, { git: gitRepo });
   await openNew(page);

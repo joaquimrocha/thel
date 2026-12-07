@@ -417,6 +417,12 @@ function install(config: MockConfig) {
         store.fetched = ((store.fetched as number) || 0) + 1;
         return null;
       }
+      case "fetch_pull": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        store.pulled = args;
+        if (store.fetchPullFails) throw new Error(String(store.fetchPullFails));
+        return "abc1234";
+      }
       case "create_folder": {
         const store = w.__MOCK__ as Record<string, unknown>;
         store.folders = [...((store.folders as unknown[]) || []), args];
