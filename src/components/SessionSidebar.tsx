@@ -149,6 +149,9 @@ function chunkItems(items: SidebarItem[]): Session[][] {
   return chunks;
 }
 
+// Long enough to follow a row that jumps far, as one raised to the top.
+const STATUS_MOVE_MS = 300;
+
 const listensOnPorts = (session: Session) =>
   session.groups.some((g) => g.terminals.some((t) => t.ports?.length));
 
@@ -296,11 +299,13 @@ export function SessionSidebar() {
   const listRef = useRef<HTMLDivElement>(null);
   const flip = useRef(flipState());
 
-  const order = sessions.map((s) => s.id).join(",");
+  // After every render, not only a reorder: a session that changes status
+  // moves between its group, an Inactive row and the top without the order
+  // changing. A move of the sidebar's own slides as fast as a drag needs.
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (list) flipReorder(list, "data-row-id", "y", flip.current);
-  }, [order]);
+    if (list) flipReorder(list, "data-flip-id", "y", flip.current, drag.current ? 150 : STATUS_MOVE_MS);
+  });
 
   useEffect(() => {
     const clear = () => {
@@ -328,6 +333,7 @@ export function SessionSidebar() {
     drag.current = { ids, key, group };
     setClonedDragImage(e, (clone) => {
       clone.removeAttribute("data-row-id");
+      clone.removeAttribute("data-flip-id");
       // Drop the keyboard-nav highlight ring so the dragged copy doesn't carry
       // a stray white border.
       clone.classList.remove("ring-1", "ring-ring");
@@ -343,7 +349,7 @@ export function SessionSidebar() {
     const d = drag.current;
     if (!d || !spot || d.ids.includes(spot.anchorId)) return;
     const list = listRef.current;
-    if (list) flipCapture(list, "data-row-id", "y", flip.current);
+    if (list) flipCapture(list, "data-flip-id", "y", flip.current);
     reorderSessionBlock(d.ids, spot.anchorId, spot.after);
   };
 
@@ -615,6 +621,7 @@ export function SessionSidebar() {
           items={idleItems}
           open={openInactive.includes(LOOSE_INACTIVE)}
           onToggle={() => toggleInactive(LOOSE_INACTIVE)}
+          flipKey={LOOSE_INACTIVE}
           renderRow={renderRow}
           copy={(key) =>
             openInactive.includes(key) &&
@@ -968,6 +975,7 @@ function RepoGroupRows({
       <ContextMenu onOpenChange={setMenuOpen}>
         <ContextMenuTrigger asChild>
       <div
+        data-flip-id={`g:${group.key}`}
         draggable
         onDragStart={onHeaderDragStart}
         className={cn(
@@ -1046,6 +1054,7 @@ function RepoGroupRows({
             onToggle={onToggleInactive}
             renderRow={renderRow}
             groupName={group.name}
+            flipKey={group.key}
           />
         </div>
       )}
@@ -1057,7 +1066,7 @@ function RepoGroupRows({
  * that opens to list them, a group's under its name. Nothing when there
  * are none. `groupName` is the group the row sits in, if any. `copy` says
  * whether a group's sessions show open in its own row too, which keeps
- * their row id. */
+ * their row id. `flipKey` tells this row from the others in slides. */
 function InactiveRows({
   items,
   open,
@@ -1065,6 +1074,7 @@ function InactiveRows({
   renderRow,
   groupName,
   copy,
+  flipKey,
 }: {
   items: SidebarItem[];
   open: boolean;
@@ -1072,6 +1082,7 @@ function InactiveRows({
   renderRow: (session: Session, groupName?: string, copy?: boolean) => React.ReactNode;
   groupName?: string;
   copy?: (groupKey: string) => boolean;
+  flipKey: string;
 }) {
   const count = items.reduce((n, it) => n + itemSessions(it).length, 0);
   if (count === 0) return null;
@@ -1079,6 +1090,7 @@ function InactiveRows({
   return (
     <div data-inactive-rows className="space-y-0.5">
       <button
+        data-flip-id={`i:${flipKey}`}
         onClick={onToggle}
         aria-expanded={open}
         className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-xs text-muted-foreground/70 hover:bg-secondary/50"
@@ -1094,7 +1106,9 @@ function InactiveRows({
               renderRow(it.session, groupName)
             ) : (
               <div key={it.group.key} data-inactive-group={it.group.key} className="space-y-0.5">
-                <div className="truncate px-1 pt-1 text-xs text-muted-foreground/70">{it.group.name}</div>
+                <div data-flip-id={`l:${it.group.key}`} className="truncate px-1 pt-1 text-xs text-muted-foreground/70">
+                  {it.group.name}
+                </div>
                 <div className="space-y-0.5 pl-2">
                   {it.group.sessions.map((s) => renderRow(s, it.group.name, copy?.(it.group.key)))}
                 </div>
@@ -1298,6 +1312,7 @@ function SessionRow({
     <div
       ref={rowRef}
       data-row-id={copy ? undefined : session.id}
+      data-flip-id={copy ? `c:${session.id}` : session.id}
       onClick={onSelect}
       onDoubleClick={() => openSessionSettings(session.id)}
       draggable
