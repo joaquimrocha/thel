@@ -66,6 +66,29 @@ test("maximizing a pane hides the other panes until restored", async ({ page }) 
   await expect(page.getByRole("button", { name: "Restore pane" })).toHaveCount(0);
 });
 
+test("the flip shortcut turns a side-by-side split into a stacked one and back", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  await createSession(page);
+  await page
+    .getByRole("button", { name: "New terminal in this pane" })
+    .first()
+    .hover({ force: true });
+  await page.getByRole("button", { name: "Split right" }).click();
+  const panes = page.locator("[data-pane-group]");
+  await expect(panes).toHaveCount(2);
+  const tops = async () =>
+    Promise.all([0, 1].map(async (i) => (await panes.nth(i).boundingBox())!.y));
+
+  const [a, b] = await tops();
+  expect(a).toBe(b);
+  await page.keyboard.press("Control+Alt+KeyR");
+  await expect.poll(async () => (await tops())[1] > (await tops())[0]).toBe(true);
+  await page.keyboard.press("Control+Alt+KeyR");
+  await expect.poll(async () => new Set(await tops()).size).toBe(1);
+});
+
 test("the swap shortcut moves the active pane to the next pane's place", async ({
   page,
 }) => {
