@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { emit, listen } from "@tauri-apps/api/event";
 import {
+  clampLineHeight,
   clampScrollback,
   SCROLLBACK_DEFAULT,
   clampZoomOffset,
@@ -40,6 +41,7 @@ const OPTION_META_KEY = "thel.optionAsMeta";
 const MIN_CONTRAST_KEY = "thel.minimumContrast";
 const FONT_FAMILY_KEY = "thel.fontFamily";
 const SCHEME_KEY = "thel.terminalScheme";
+const LINE_HEIGHT_KEY = "thel.lineHeight";
 const SCROLLBACK_KEY = "thel.scrollback";
 const EDITOR_KEY = "thel.editorCommand";
 const TRIGGERS_KEY = "thel.outputTriggers";
@@ -177,9 +179,11 @@ interface PrefsState {
   setFontFamily: (value: string) => void;
   terminalScheme: TerminalSchemeId;
   setTerminalScheme: (value: TerminalSchemeId) => void;
+  lineHeight: number;
   // Lines each terminal keeps above the screen.
   scrollback: number;
   setScrollback: (value: number) => void;
+  setLineHeight: (value: number) => void;
   // The command a Ctrl+clicked path opens in, with {file}, {line} and {col};
   // empty means the default app.
   editorCommand: string;
@@ -309,6 +313,12 @@ export const usePrefs = create<PrefsState>((set) => ({
     const scrollback = clampScrollback(value);
     persistNum(SCROLLBACK_KEY, scrollback);
     set({ scrollback });
+  },
+  lineHeight: clampLineHeight(readNum(LINE_HEIGHT_KEY, 1)),
+  setLineHeight: (value) => {
+    const lineHeight = clampLineHeight(value);
+    persistNum(LINE_HEIGHT_KEY, lineHeight);
+    set({ lineHeight });
   },
   editorCommand:
     (typeof localStorage === "undefined" ? null : localStorage.getItem(EDITOR_KEY)) ?? "",
@@ -501,6 +511,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [MIN_CONTRAST_KEY]: (v) => usePrefs.getState().setMinimumContrast(Boolean(v)),
   [SCHEME_KEY]: (v) => usePrefs.getState().setTerminalScheme(toScheme(v)),
   [FONT_FAMILY_KEY]: (v) => usePrefs.getState().setFontFamily(String(v ?? "")),
+  [LINE_HEIGHT_KEY]: (v) => usePrefs.getState().setLineHeight(Number(v)),
   [SCROLLBACK_KEY]: (v) => usePrefs.getState().setScrollback(Number(v)),
   [EDITOR_KEY]: (v) => usePrefs.getState().setEditorCommand(String(v ?? "")),
   [DEFAULT_LAYOUT_KEY]: (v) => usePrefs.setState({ defaultSessionLayout: String(v ?? "") }),

@@ -282,6 +282,8 @@ export function SettingsDialog() {
   const setTerminalZoom = usePrefs((s) => s.setTerminalZoom);
   const scrollback = usePrefs((s) => s.scrollback);
   const setScrollback = usePrefs((s) => s.setScrollback);
+  const lineHeight = usePrefs((s) => s.lineHeight);
+  const setLineHeight = usePrefs((s) => s.setLineHeight);
   const raiseOnAttention = usePrefs((s) => s.raiseOnAttention);
   const setRaiseOnAttention = usePrefs((s) => s.setRaiseOnAttention);
   const customTitlebar = usePrefs((s) => s.customTitlebar);
@@ -443,6 +445,32 @@ export function SettingsDialog() {
             </Button>
             {terminalZoom !== 0 && (
               <Button variant="ghost" size="sm" onClick={() => setTerminalZoom(0)}>
+                Reset
+              </Button>
+            )}
+          </Field>
+          <Field label="Line spacing" find="line height">
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setLineHeight(lineHeight - 0.1)}
+              disabled={lineHeight <= 1}
+              aria-label="Decrease line spacing"
+            >
+              −
+            </Button>
+            <span className="w-12 text-center tabular-nums">{lineHeight.toFixed(1)}×</span>
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setLineHeight(lineHeight + 0.1)}
+              disabled={lineHeight >= 2}
+              aria-label="Increase line spacing"
+            >
+              +
+            </Button>
+            {lineHeight !== 1 && (
+              <Button variant="ghost" size="sm" onClick={() => setLineHeight(1)}>
                 Reset
               </Button>
             )}
