@@ -277,7 +277,12 @@ function install(config: MockConfig) {
         return Object.fromEntries(
           ((args.ids as string[]) || []).map((id) => [
             id,
-            { cpuSeconds: n * 0.5, rssBytes: 64 * 1024 * 1024 },
+            {
+              cpuSeconds: n * 0.5,
+              rssBytes: 64 * 1024 * 1024,
+              // Like the daemon, which knows the ports of tabs no window shows.
+              ports: termChannels.has(id) ? [] : (m.ports ?? []),
+            },
           ]),
         );
       }

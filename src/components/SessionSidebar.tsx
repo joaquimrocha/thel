@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Plus,
+  Activity,
   Bell,
   GitBranch,
   GitMerge,
@@ -31,6 +32,7 @@ import {
   copySessionPort,
   moveSessionsToProfileToasted,
   openFolder,
+  toggleProfileUsage,
 } from "@/lib/actions";
 import { useProfiles, type Profile } from "@/store/profiles";
 import { abbreviatePath } from "@/lib/paths";
@@ -529,6 +531,17 @@ export function SessionSidebar() {
           aria-label="Command palette"
         >
           <Zap className="size-4" />
+        </Button>
+      </ActionTooltip>
+      <ActionTooltip label="Resource usage of all sessions" shortcutId="profile-usage">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-7"
+          onClick={toggleProfileUsage}
+          aria-label="Resource usage of all sessions"
+        >
+          <Activity className="size-4" />
         </Button>
       </ActionTooltip>
     </>
@@ -1227,7 +1240,7 @@ function SessionRow({
   copy?: boolean;
 }) {
   const openSessionSettings = useUI((s) => s.openSessionSettings);
-  const openSessionUsage = useUI((s) => s.openSessionUsage);
+  const openUsage = useUI((s) => s.openUsage);
   const openSessionNotes = useUI((s) => s.openSessionNotes);
   const noteText = useNotes((s) => s.notes[session.id]);
   const loadNote = useNotes((s) => s.loadNote);
@@ -1271,7 +1284,7 @@ function SessionRow({
       leavesFocus: true,
       run: () => {
         onSelect();
-        openSessionUsage(session.id);
+        openUsage(session.id);
       },
     },
   ];
@@ -1425,7 +1438,7 @@ function SessionRow({
                 shortcutId="session-usage"
                 onOpen={() => {
                   onSelect();
-                  openSessionUsage(session.id);
+                  openUsage(session.id);
                 }}
               >
                 <Network className="size-3.5" data-testid="ports-indicator" />

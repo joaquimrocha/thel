@@ -491,12 +491,19 @@ export function openActiveSessionSettings() {
 // same shortcut is the natural way to dismiss it.
 export function toggleActiveSessionUsage() {
   const ui = useUI.getState();
-  if (ui.sessionUsage) {
-    ui.closeSessionUsage();
+  if (ui.usage) {
+    ui.closeUsage();
     return;
   }
   const { activeSessionId } = useSessions.getState();
-  if (activeSessionId) ui.openSessionUsage(activeSessionId);
+  if (activeSessionId) ui.openUsage(activeSessionId);
+}
+
+/** Toggle the resource usage panel for every session of this profile. */
+export function toggleProfileUsage() {
+  const ui = useUI.getState();
+  if (ui.usage?.sessionId === null) ui.closeUsage();
+  else ui.openUsage(null);
 }
 
 /** Toggle the notes panel for the active session (same reasoning as usage). */

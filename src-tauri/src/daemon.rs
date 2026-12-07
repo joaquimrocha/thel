@@ -562,9 +562,9 @@ enum Command {
     /// Busy state of every tab the daemon owns (foreground pgrp != shell). The
     /// reply is a StatusReply; used for the GUI's working-dot poll.
     Status,
-    /// CPU time and memory of every tab the daemon owns. The reply is a
-    /// UsageReply; asked for on demand by the GUI's session usage dialog, so
-    /// nothing samples this in the background.
+    /// CPU time, memory and listening ports of every tab the daemon owns. The
+    /// reply is a UsageReply; asked for on demand by the GUI's usage panel, so
+    /// nothing samples CPU or memory in the background.
     Usage,
     /// Where one tab's shell currently is, for opening a new terminal there.
     /// The reply is a CwdReply.
@@ -658,10 +658,14 @@ struct StatusReply {
     busy: HashMap<String, bool>,
 }
 
-/// Reply to Command::Usage: tab id -> its process tree's CPU time and memory.
+/// Reply to Command::Usage: tab id -> its process tree's CPU time and memory,
+/// and the listening ports of the tabs that have any. A daemon from before
+/// ports were added sends none.
 #[derive(Serialize, Deserialize)]
 struct UsageReply {
     usage: HashMap<String, crate::pty::Usage>,
+    #[serde(default)]
+    ports: HashMap<String, Vec<crate::pty::ListenPort>>,
 }
 
 /// Reply to Command::Cwd: the tab's working directory, absent if it has gone.
@@ -1246,20 +1250,22 @@ fn busy_monitor(daemon: Arc<Daemon>) {
     }
 }
 
-/// Push each attached tab's listening ports to its subscribers when they change.
-/// A look skips the process walk while the set of listening sockets and of
-/// attached tabs is unchanged, up to PORTS_RESCAN looks in a row.
+/// Keep each tab's listening ports, and push them to its subscribers when they
+/// change. Tabs no window shows are looked at too, for the usage panel's other
+/// profiles, but only while some window is attached. A look skips the process
+/// walk while the set of listening sockets and of tabs is unchanged, up to
+/// PORTS_RESCAN looks in a row.
 fn ports_monitor(daemon: Arc<Daemon>) {
     let (mut last_sockets, mut last_roots) = (None, Vec::new());
     let mut skipped = 0;
     loop {
         std::thread::sleep(PORTS_POLL);
-        let attached = tab_roots(&daemon, true);
-        if attached.is_empty() {
+        let tabs = tab_roots(&daemon, false);
+        if !tabs.iter().any(|(_, _, sh)| !sh.lock().subscribers.is_empty()) {
             last_roots.clear();
             continue;
         }
-        let mut roots: Vec<(String, u32)> = attached.iter().map(|(id, pid, _)| (id.clone(), *pid)).collect();
+        let mut roots: Vec<(String, u32)> = tabs.iter().map(|(id, pid, _)| (id.clone(), *pid)).collect();
         roots.sort_unstable();
         let sockets = crate::pty::listen_fingerprint();
         if sockets.is_some() && sockets == last_sockets && roots == last_roots && skipped < PORTS_RESCAN {
@@ -1269,7 +1275,7 @@ fn ports_monitor(daemon: Arc<Daemon>) {
         skipped = 0;
         let mut ports = crate::pty::process_tree_ports(&roots);
         (last_sockets, last_roots) = (sockets, roots);
-        for (id, _, shared) in attached {
+        for (id, _, shared) in tabs {
             let now = ports.remove(&id).unwrap_or_default();
             push_on_change(&shared, |sh| {
                 (sh.ports != now).then(|| {
@@ -1545,7 +1551,7 @@ fn refuse(cmd: Command, client: &Arc<Client>) {
         Command::StopListener { .. } => control_json(&StopReply { error: Some(message) }),
         Command::Cwd { .. } => control_json(&CwdReply { cwd: None }),
         Command::Status => control_json(&StatusReply { busy: HashMap::new() }),
-        Command::Usage => control_json(&UsageReply { usage: HashMap::new() }),
+        Command::Usage => control_json(&UsageReply { usage: HashMap::new(), ports: HashMap::new() }),
         Command::Attach { id, .. } => control_json(&Event::Error { id, message }),
         Command::Terminals => control_json(&TerminalsReply { terminals: Vec::new(), error: Some(message) }),
         Command::Resize { .. }
@@ -1627,7 +1633,8 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
         }
         Command::Usage => {
             let usage = daemon.usages();
-            client.enqueue(Arc::new(control_json(&UsageReply { usage })));
+            let ports = daemon.ports();
+            client.enqueue(Arc::new(control_json(&UsageReply { usage, ports })));
         }
         Command::Cwd { id } => {
             let cwd = daemon.cwd(&id);
@@ -2147,6 +2154,18 @@ impl Daemon {
                 .collect()
         };
         crate::pty::process_tree_usage(&roots)
+    }
+
+    /// The listening ports ports_monitor last found, for the tabs with any.
+    fn ports(&self) -> HashMap<String, Vec<crate::pty::ListenPort>> {
+        self.tabs
+            .lock()
+            .iter()
+            .filter_map(|(id, t)| {
+                let ports = t.shared.lock().ports.clone();
+                (!ports.is_empty()).then(|| (id.clone(), ports))
+            })
+            .collect()
     }
 
     fn stop_listener(&self, id: &str, pid: u32) -> Result<(), String> {
@@ -3071,12 +3090,15 @@ pub fn statuses() -> std::collections::HashMap<String, bool> {
         .unwrap_or_default()
 }
 
-/// CPU time and memory of every daemon tab, for the GUI's session usage dialog.
-/// Empty on any error, so the dialog shows the terminals without numbers rather
-/// than failing.
-pub fn usages() -> std::collections::HashMap<String, crate::pty::Usage> {
+/// CPU time and memory of every daemon tab, and the listening ports of the tabs
+/// with any, for the GUI's usage panel. Empty on any error, so the panel shows
+/// the terminals without numbers rather than failing.
+pub fn usages() -> (
+    std::collections::HashMap<String, crate::pty::Usage>,
+    std::collections::HashMap<String, Vec<crate::pty::ListenPort>>,
+) {
     query::<UsageReply>(&Command::Usage)
-        .map(|r| r.usage)
+        .map(|r| (r.usage, r.ports))
         .unwrap_or_default()
 }
 
@@ -4379,6 +4401,12 @@ mod tests {
         d.kill(&id);
         assert!(matches!(next(), Some(Event::Claimed { terminal }) if terminal == id));
         d.kill("caller");
+    }
+
+    #[test]
+    fn a_usage_reply_without_ports_still_parses() {
+        let r: UsageReply = serde_json::from_str(r#"{"usage":{}}"#).unwrap();
+        assert!(r.ports.is_empty());
     }
 
     #[test]

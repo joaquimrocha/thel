@@ -21,6 +21,7 @@ import {
   queueInputForActiveTerminal,
   openActiveSessionSettings,
   toggleActiveSessionUsage,
+  toggleProfileUsage,
   toggleActiveSessionNotes,
   toggleActiveSessionBroadcast,
   moveTerminalToPane,
@@ -622,6 +623,15 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyR", ctrl: true, shift: true },
     ),
     run: () => toggleActiveSessionUsage(),
+  },
+  {
+    id: "profile-usage",
+    description: "Resource usage of all sessions",
+    defaultCombo: def(
+      { code: "KeyR", meta: true, alt: true, shift: true },
+      { code: "KeyR", ctrl: true, alt: true, shift: true },
+    ),
+    run: () => toggleProfileUsage(),
   },
   {
     id: "session-broadcast",

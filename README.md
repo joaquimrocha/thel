@@ -106,6 +106,12 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   Notifications, like `error|FAILED` or `\(y/n\)`, and a terminal you are
   not watching notifies when it prints a matching line, with that line as
   the message. A prompt that waits without a line break matches too.
+- **Resource usage.** One panel shows the CPU, memory and listening ports of
+  every active session in the profile, counting everything their terminals
+  started.
+  Sort by CPU or memory, open a session to see its terminals, and open or
+  stop a port's process. The other profiles are in it too, with their totals
+  and ports, since their terminals keep running with their window closed.
 - **Find in output.** Search a terminal's scrollback forwards and backwards
   without leaving the keyboard, matching case or a regular expression if you
   like. Every match is highlighted and the bar counts them. The bar belongs to

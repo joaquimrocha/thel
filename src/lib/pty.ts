@@ -111,6 +111,8 @@ export interface TerminalUsage {
   // two samples make a percentage.
   cpuSeconds: number;
   rssBytes: number;
+  // What the tree listens on. Absent from a daemon older than this field.
+  ports?: ListenPort[];
 }
 
 /** A TCP port in the LISTEN state in a terminal's process tree, and the
