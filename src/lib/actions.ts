@@ -251,6 +251,17 @@ export function focusTerminalByIndex(n: number) {
   if (s && t) setActiveTerminal(s.id, t.id);
 }
 
+/** Switch to the n-th session (0-based) as the sidebar lists it, skipping folded groups. */
+export function focusSessionByIndex(n: number) {
+  const { sessions, setActiveSession } = useSessions.getState();
+  const order = sessionsInDisplayOrder(
+    sessions,
+    usePrefs.getState().groupSessionsByRepo,
+    useUI.getState().collapsedRepos,
+  );
+  if (order[n]) setActiveSession(order[n].id);
+}
+
 /** Close every terminal in a pane (the active one if omitted), after
  * confirmation. */
 export function closeAllTerminals(groupId?: string) {
