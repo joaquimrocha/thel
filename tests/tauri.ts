@@ -3,6 +3,8 @@ import type { Page } from "@playwright/test";
 export interface MockConfig {
   // Everything the app wrote to any terminal, in order.
   writes?: string[];
+  // The same, by terminal id.
+  writesTo?: Record<string, string>;
   // Text on the mock clipboard.
   clipboard?: string;
   // navigator.platform this page reports, e.g. "MacIntel" for the macOS UI
@@ -192,6 +194,8 @@ function install(config: MockConfig) {
         return [];
       case "write_session":
         (m.writes ??= []).push(args.data as string);
+        (m.writesTo ??= {})[args.id as string] =
+          (m.writesTo[args.id as string] ?? "") + (args.data as string);
         return null;
       case "create_session": {
         // The directory each terminal was spawned in, keyed by terminal, so a
