@@ -279,6 +279,10 @@ export function SettingsDialog() {
   const setTerminalZoom = usePrefs((s) => s.setTerminalZoom);
   const scrollback = usePrefs((s) => s.scrollback);
   const setScrollback = usePrefs((s) => s.setScrollback);
+  const cursorStyle = usePrefs((s) => s.cursorStyle);
+  const setCursorStyle = usePrefs((s) => s.setCursorStyle);
+  const cursorBlink = usePrefs((s) => s.cursorBlink);
+  const setCursorBlink = usePrefs((s) => s.setCursorBlink);
   const lineHeight = usePrefs((s) => s.lineHeight);
   const setLineHeight = usePrefs((s) => s.setLineHeight);
   const raiseOnAttention = usePrefs((s) => s.raiseOnAttention);
@@ -472,6 +476,25 @@ export function SettingsDialog() {
               </Button>
             )}
           </Field>
+          <Field label="Cursor" find="block bar underline">
+            {(["block", "bar", "underline"] as const).map((style) => (
+              <Button
+                key={style}
+                variant={cursorStyle === style ? "default" : "outline"}
+                size="sm"
+                className="capitalize"
+                aria-pressed={cursorStyle === style}
+                onClick={() => setCursorStyle(style)}
+              >
+                {style}
+              </Button>
+            ))}
+          </Field>
+          <Toggle
+            label="Blink the cursor"
+            checked={cursorBlink}
+            onChange={setCursorBlink}
+          />
           <Toggle
             label="Dim split panes without focus"
             checked={dimInactivePanes}

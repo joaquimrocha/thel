@@ -34,6 +34,8 @@ const UPDATE_BASE_KEY = "thel.updateBaseFirst";
 const MARK_IDLE_KEY = "thel.markIdle";
 const SESSION_CLI_KEY = "thel.sessionCli";
 const PHONE_ACCESS_KEY = "thel.phoneAccess";
+const CURSOR_STYLE_KEY = "thel.cursorStyle";
+const CURSOR_BLINK_KEY = "thel.cursorBlink";
 const DIM_PANES_KEY = "thel.dimInactivePanes";
 const GROW_PANE_KEY = "thel.growActivePane";
 const OPTION_META_KEY = "thel.optionAsMeta";
@@ -118,6 +120,13 @@ function toWorktreeSetup(json: string | null): Record<string, string> {
   }
 }
 
+/** The terminal cursor's shape. */
+export type CursorStyle = "block" | "bar" | "underline";
+
+function toCursorStyle(v: unknown): CursorStyle {
+  return v === "bar" || v === "underline" ? v : "block";
+}
+
 /** What a window closing does to the terminals it was showing. */
 export type SessionsOnClose = "keep" | "stop" | "ask";
 
@@ -141,6 +150,10 @@ interface PrefsState {
   // The split pane with focus takes most of the room; the others shrink.
   growActivePane: boolean;
   setGrowActivePane: (value: boolean) => void;
+  cursorStyle: CursorStyle;
+  setCursorStyle: (value: CursorStyle) => void;
+  cursorBlink: boolean;
+  setCursorBlink: (value: boolean) => void;
   // Fade the split panes that do not have focus.
   dimInactivePanes: boolean;
   setDimInactivePanes: (value: boolean) => void;
@@ -246,6 +259,13 @@ interface PrefsState {
 }
 
 export const usePrefs = create<PrefsState>((set) => ({
+  cursorStyle: toCursorStyle(
+    typeof localStorage === "undefined" ? null : localStorage.getItem(CURSOR_STYLE_KEY),
+  ),
+  setCursorStyle: (cursorStyle) => {
+    persistStr(CURSOR_STYLE_KEY, cursorStyle);
+    set({ cursorStyle });
+  },
   minimumContrast: readBool(MIN_CONTRAST_KEY, true),
   setMinimumContrast: (minimumContrast) => {
     persistBool(MIN_CONTRAST_KEY, minimumContrast);
@@ -265,6 +285,11 @@ export const usePrefs = create<PrefsState>((set) => ({
   setDimInactivePanes: (dimInactivePanes) => {
     persistBool(DIM_PANES_KEY, dimInactivePanes);
     set({ dimInactivePanes });
+  },
+  cursorBlink: readBool(CURSOR_BLINK_KEY, true),
+  setCursorBlink: (cursorBlink) => {
+    persistBool(CURSOR_BLINK_KEY, cursorBlink);
+    set({ cursorBlink });
   },
   fontFamily:
     (typeof localStorage === "undefined" ? null : localStorage.getItem(FONT_FAMILY_KEY)) ?? "",
@@ -448,6 +473,8 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [UPDATE_BASE_KEY]: (v) => usePrefs.getState().setUpdateBaseFirst(Boolean(v)),
   [SESSION_CLI_KEY]: (v) => usePrefs.getState().setSessionCli(Boolean(v)),
   [PHONE_ACCESS_KEY]: (v) => usePrefs.getState().setPhoneAccess(Boolean(v)),
+  [CURSOR_STYLE_KEY]: (v) => usePrefs.getState().setCursorStyle(toCursorStyle(v)),
+  [CURSOR_BLINK_KEY]: (v) => usePrefs.getState().setCursorBlink(Boolean(v)),
   [DIM_PANES_KEY]: (v) => usePrefs.getState().setDimInactivePanes(Boolean(v)),
   [GROW_PANE_KEY]: (v) => usePrefs.getState().setGrowActivePane(Boolean(v)),
   [OPTION_META_KEY]: (v) => usePrefs.getState().setOptionAsMeta(Boolean(v)),
