@@ -27,6 +27,7 @@ import {
 import {
   closeTerminalConfirmed,
   closeAllTerminals,
+  closeOtherTerminals,
   closeTerminalsToRight,
   copyTerminalFolder,
   openTerminalFolder,
@@ -449,6 +450,13 @@ export function TerminalTabs({
                 Close
                 <ContextMenuShortcut>{shortcutLabel("close-terminal")}</ContextMenuShortcut>
               </ContextMenuItem>
+              {group.terminals.length > 1 && (
+                <ContextMenuItem
+                  onSelect={() => setTimeout(() => closeOtherTerminals(t.id), 0)}
+                >
+                  Close others
+                </ContextMenuItem>
+              )}
               {group.terminals[group.terminals.length - 1].id !== t.id && (
                 <ContextMenuItem
                   onSelect={() => setTimeout(() => closeTerminalsToRight(t.id), 0)}

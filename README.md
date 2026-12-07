@@ -66,8 +66,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   opt-in setting grows the pane with focus to most of the room, so you can
   keep many agents in view and read the one you are in. Maximize a
   pane to see it alone, flip a split between side by side and stacked, swap a
-  pane with the next one, or close the terminals to
-  a tab's right from its menu. A new terminal opens wherever the one you were
+  pane with the next one, or close every other terminal in a pane, or those to
+  its right, from a tab's menu. A new terminal opens wherever the one you were
   last in had got to; a setting pins them to the session's own folder instead.
 - **Saved layouts.** Save a session's panes, splits and the launcher of each
   terminal from its sidebar menu, then pick that layout in New Session to
