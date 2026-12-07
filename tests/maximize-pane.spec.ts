@@ -183,6 +183,46 @@ test("dragging a split's divider resizes its panes, keeps the sizes, and double-
   await expect.poll(async () => Math.abs((await widths())[0] - even)).toBeLessThan(3);
 });
 
+test("arrow shortcuts move to the pane on that side and move its divider", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  await createSession(page);
+  await page
+    .getByRole("button", { name: "New terminal in this pane" })
+    .first()
+    .hover({ force: true });
+  await page.getByRole("button", { name: "Split right" }).click();
+  const panes = page.locator("[data-pane-group]");
+  await expect(panes).toHaveCount(2);
+  const byX = async () =>
+    (await Promise.all((await panes.all()).map(async (p) => ({ box: (await p.boundingBox())! }))))
+      .sort((a, b) => a.box.x - b.box.x);
+  const [left, right] = await byX();
+  // Terminals render apart from their pane's chrome, so match them by place.
+  const focusedSide = async () => {
+    const box = await page.locator("[data-terminal-pane]:has(:focus)").boundingBox();
+    if (!box) return null;
+    return box.x < right.box.x - 1 ? "left" : "right";
+  };
+  await expect.poll(focusedSide).toBe("right");
+
+  await page.keyboard.press("Control+Alt+Shift+KeyH");
+  await expect.poll(focusedSide).toBe("left");
+  // Already at the edge: nothing to go to.
+  await page.keyboard.press("Control+Alt+Shift+KeyH");
+  await expect.poll(focusedSide).toBe("left");
+  await page.keyboard.press("Control+Alt+Shift+KeyL");
+  await expect.poll(focusedSide).toBe("right");
+
+  const even = Math.round(left.box.width);
+  await page.keyboard.press("Meta+Control+ArrowRight");
+  await page.keyboard.press("Meta+Control+ArrowRight");
+  await expect
+    .poll(async () => Math.round((await byX())[0].box.width))
+    .toBeGreaterThan(even + 20);
+});
+
 test("split panes without focus are dimmed unless turned off", async ({ page }) => {
   await gotoApp(page);
   await createSession(page);
