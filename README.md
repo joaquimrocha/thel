@@ -83,8 +83,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   branch and any queued input. Pick a card with the mouse or the arrow keys
   to go to that terminal.
 - **Status and notifications.** A live "working" dot while a command runs, and
-  auto-detected attention: a finished command, a bell, a coding agent that's
-  done and waiting, or an exit. Raises an in-app dot plus an OS banner when the
+  auto-detected attention: a finished command (with how long it ran), a bell, a
+  coding agent that's done and waiting, or an exit. Raises an in-app dot plus an OS banner when the
   window is unfocused; tune which events notify in settings, or mute a noisy
   terminal from its tab. An opt-in setting moves a session that notifies to the
   top of the list. Programs reporting OSC progress get a bar on their tab.

@@ -1,5 +1,9 @@
 import { test, expect, describe, vi, beforeEach, afterEach } from "vitest";
-import { createTerminalActivity, type TerminalActivity } from "./termActivity";
+import {
+  createTerminalActivity,
+  formatDuration,
+  type TerminalActivity,
+} from "./termActivity";
 import { clearActivity } from "./activity";
 
 // The core uses bare setTimeout/Date.now, so fake timers drive it deterministically.
@@ -128,6 +132,41 @@ describe("finished (idle) alert", () => {
     vi.advanceTimersByTime(1000);
     expect(notify).toHaveBeenCalledTimes(1);
     expect(notify).toHaveBeenCalledWith("idle");
+  });
+
+  test("names how long a command it saw start ran", () => {
+    const { core, notify } = makeCore();
+    settle(core);
+    core.noteBusy(false); // the shell at its prompt
+    core.noteBusy(true);
+    vi.advanceTimersByTime(65_000);
+    core.noteBusy(true); // the daemon's heartbeat
+    core.noteBusy(false);
+    core.noteOutput(true);
+    vi.advanceTimersByTime(1000);
+    expect(notify).toHaveBeenCalledWith("idle", "1m 5s");
+  });
+
+  test("leaves the duration out for short commands and ones running at attach", () => {
+    const short = makeCore();
+    settle(short.core);
+    short.core.noteBusy(false);
+    short.core.noteBusy(true);
+    vi.advanceTimersByTime(2000);
+    short.core.noteBusy(false);
+    short.core.noteOutput(true);
+    vi.advanceTimersByTime(1000);
+    expect(short.notify).toHaveBeenCalledWith("idle");
+
+    const attached = makeCore();
+    settle(attached.core);
+    attached.core.noteBusy(true); // already running when the core attached
+    vi.advanceTimersByTime(60_000);
+    attached.core.noteBusy(true); // the daemon's heartbeat
+    attached.core.noteBusy(false);
+    attached.core.noteOutput(true);
+    vi.advanceTimersByTime(1000);
+    expect(attached.notify).toHaveBeenCalledWith("idle");
   });
 
   test("suppressed while still busy", () => {
@@ -268,4 +307,10 @@ test("dispose cancels a pending bell", () => {
   vi.advanceTimersByTime(2000);
   expect(notify).not.toHaveBeenCalled();
   clearActivity(id);
+});
+
+test("formatDuration rounds to the second and keeps two units", () => {
+  expect(formatDuration(12_400)).toBe("12s");
+  expect(formatDuration(185_000)).toBe("3m 5s");
+  expect(formatDuration(3_725_000)).toBe("1h 2m");
 });

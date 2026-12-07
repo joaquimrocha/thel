@@ -21,8 +21,9 @@ export function kindLabel(kind: NotificationKind, detail?: string): string {
     // foreground: its turn ended and it's waiting for you.
     case "waiting":
       return "Waiting for input";
+    // detail is how long it ran, when known.
     case "idle":
-      return "Command finished";
+      return detail ? `Command finished after ${detail}` : "Command finished";
   }
 }
 
