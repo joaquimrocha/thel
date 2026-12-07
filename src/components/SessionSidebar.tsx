@@ -51,6 +51,7 @@ import {
   isInactive,
   inactiveItems,
   LOOSE_INACTIVE,
+  sectionGroupKey,
   type RepoGroup,
   type SidebarItem,
 } from "@/lib/sessionGroups";
@@ -214,6 +215,7 @@ export function SessionSidebar() {
   // sessions are off screen and skipped (unless that would hide everything).
   const openInactive = useUI((s) => s.openInactive);
   const toggleInactive = useUI((s) => s.toggleInactive);
+  const setInactiveOpen = useUI((s) => s.setInactiveOpen);
   const idle = (s: Session) => isInactive(s, activeSessionId);
   const visible: Session[] = sessionsInDisplayOrder(sessions, grouping, collapsedRepos, {
     activeId: activeSessionId,
@@ -621,6 +623,12 @@ export function SessionSidebar() {
           items={idleItems}
           open={openInactive.includes(LOOSE_INACTIVE)}
           onToggle={() => toggleInactive(LOOSE_INACTIVE)}
+          groupOpen={(key) => openInactive.includes(sectionGroupKey(key))}
+          onToggleGroup={(key) => toggleInactive(sectionGroupKey(key))}
+          onSetAllGroups={(open) => {
+            const keys = idleItems.flatMap((it) => (it.t === "group" ? [sectionGroupKey(it.group.key)] : []));
+            setInactiveOpen(open ? [LOOSE_INACTIVE, ...keys] : keys, open);
+          }}
           flipKey={LOOSE_INACTIVE}
           renderRow={renderRow}
           copy={(key) =>
@@ -1063,10 +1071,12 @@ function RepoGroupRows({
 }
 
 /** A folded row of sessions that run nothing (isInactive), with their count,
- * that opens to list them, a group's under its name. Nothing when there
+ * that opens to list them, a group's under its own fold. Nothing when there
  * are none. `groupName` is the group the row sits in, if any. `copy` says
  * whether a group's sessions show open in its own row too, which keeps
- * their row id. `flipKey` tells this row from the others in slides. */
+ * their row id. `groupOpen` and `onToggleGroup` fold the groups inside, and
+ * `onSetAllGroups` opens or shuts them all from a menu. `flipKey` tells this
+ * row from the others in slides. */
 function InactiveRows({
   items,
   open,
@@ -1074,6 +1084,9 @@ function InactiveRows({
   renderRow,
   groupName,
   copy,
+  groupOpen,
+  onToggleGroup,
+  onSetAllGroups,
   flipKey,
 }: {
   items: SidebarItem[];
@@ -1082,39 +1095,73 @@ function InactiveRows({
   renderRow: (session: Session, groupName?: string, copy?: boolean) => React.ReactNode;
   groupName?: string;
   copy?: (groupKey: string) => boolean;
+  groupOpen?: (groupKey: string) => boolean;
+  onToggleGroup?: (groupKey: string) => void;
+  onSetAllGroups?: (open: boolean) => void;
   flipKey: string;
 }) {
   const count = items.reduce((n, it) => n + itemSessions(it).length, 0);
   if (count === 0) return null;
   const Chevron = open ? ChevronDown : ChevronRight;
+  const hasGroups = items.some((it) => it.t === "group");
   return (
     <div data-inactive-rows className="space-y-0.5">
-      <button
+      <div
         data-flip-id={`i:${flipKey}`}
-        onClick={onToggle}
-        aria-expanded={open}
-        className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-xs text-muted-foreground/70 hover:bg-secondary/50"
+        className="group/inactive flex items-center gap-1 rounded-md px-1 py-1 hover:bg-secondary/50"
       >
-        <Chevron className="size-3.5 shrink-0" />
-        <span>Inactive</span>
-        <span className="tabular-nums">{count}</span>
-      </button>
+        <button
+          onClick={onToggle}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-center gap-1 text-xs text-muted-foreground/70"
+        >
+          <Chevron className="size-3.5 shrink-0" />
+          <span>Inactive</span>
+          <span className="tabular-nums">{count}</span>
+        </button>
+        {onSetAllGroups && hasGroups && (
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <button
+                aria-label="Inactive options"
+                className="flex shrink-0 items-center justify-center rounded opacity-0 hover:bg-background/60 focus-visible:opacity-100 group-hover/inactive:opacity-100 data-[state=open]:opacity-100"
+              >
+                <MoreVertical className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => onSetAllGroups(true)}>Expand all</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onSetAllGroups(false)}>Collapse all</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
       {open && (
         <div className="space-y-0.5 pl-2">
-          {items.map((it) =>
-            it.t === "session" ? (
-              renderRow(it.session, groupName)
-            ) : (
+          {items.map((it) => {
+            if (it.t === "session") return renderRow(it.session, groupName);
+            const shown = groupOpen?.(it.group.key) ?? true;
+            const GroupChevron = shown ? ChevronDown : ChevronRight;
+            return (
               <div key={it.group.key} data-inactive-group={it.group.key} className="space-y-0.5">
-                <div data-flip-id={`l:${it.group.key}`} className="truncate px-1 pt-1 text-xs text-muted-foreground/70">
-                  {it.group.name}
-                </div>
-                <div className="space-y-0.5 pl-2">
-                  {it.group.sessions.map((s) => renderRow(s, it.group.name, copy?.(it.group.key)))}
-                </div>
+                <button
+                  data-flip-id={`l:${it.group.key}`}
+                  onClick={() => onToggleGroup?.(it.group.key)}
+                  aria-expanded={shown}
+                  className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-xs text-muted-foreground/70 hover:bg-secondary/50"
+                >
+                  <GroupChevron className="size-3.5 shrink-0" />
+                  <span className="truncate">{it.group.name}</span>
+                  {!shown && <span className="tabular-nums">{it.group.sessions.length}</span>}
+                </button>
+                {shown && (
+                  <div className="space-y-0.5 pl-2">
+                    {it.group.sessions.map((s) => renderRow(s, it.group.name, copy?.(it.group.key)))}
+                  </div>
+                )}
               </div>
-            ),
-          )}
+            );
+          })}
         </div>
       )}
     </div>

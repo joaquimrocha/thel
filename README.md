@@ -160,8 +160,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
 - **Inactive sessions.** A session that runs nothing, such as one not shown
   since a reboot, folds into an **Inactive** row at the end of its repo
   group, and into the **Inactive** section at the end of the sidebar, under
-  its group's name. Both are shut by default. A group with no active
-  session shows only in that section. **Make inactive** in a session's menu
+  its group's name. Both are shut by default, and so is each group in the
+  section; the section's menu expands or collapses them all. A group with
+  no active session shows only in that section. **Make inactive** in a session's menu
   ends its programs (asking first while a command runs) and keeps its tabs;
   **Make all inactive** in a repo group's menu does it for the whole group.
   Showing it again starts them, and agents resume their conversations.

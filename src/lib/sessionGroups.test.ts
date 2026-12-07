@@ -9,6 +9,7 @@ import {
   isInactive,
   inactiveItems,
   LOOSE_INACTIVE,
+  sectionGroupKey,
 } from "./sessionGroups";
 
 function session(id: string, repo: Partial<Pick<Session, "repoMain" | "repoRoot">> = {}): Session {
@@ -123,7 +124,8 @@ describe("sessionsInDisplayOrder", () => {
     expect(order([])).toEqual(["a3", "a2", "p2"]);
     expect(order(["/work/thel"])).toEqual(["a3", "a2", "a1", "p2"]);
     expect(order(["/work/thel", LOOSE_INACTIVE])).toEqual(["a3", "a2", "a1", "p2", "plain"]);
-    expect(order([LOOSE_INACTIVE])).toEqual(["a3", "a2", "p2", "a1", "plain"]);
+    expect(order([LOOSE_INACTIVE])).toEqual(["a3", "a2", "p2", "plain"]);
+    expect(order([LOOSE_INACTIVE, sectionGroupKey("/work/thel")])).toEqual(["a3", "a2", "p2", "a1", "plain"]);
     expect(order([], false)).toEqual(["a3", "p2", "a2"]);
     expect(order([LOOSE_INACTIVE], false)).toEqual(["a3", "p2", "a2", "a1", "plain"]);
     const b2 = session("b2", { repoMain: "/work/other" });
