@@ -177,6 +177,13 @@ function copyTermOutput(term: Terminal) {
 // another.
 const mountedTerms = new Map<string, Terminal>();
 
+// How many lines above the bottom each unmounted terminal was scrolled, by
+// terminal id. Only the shown tab is mounted, and a remount rebuilds the
+// terminal from the daemon's replay, so this puts the view back after it.
+// ponytail: counted from the bottom, so output while hidden shifts the view by
+// that much; a replay over one 4 MB frame restores against its first chunk.
+const savedScroll = new Map<string, number>();
+
 // Paste the clipboard into the terminal, shared by the paste shortcut and menu.
 // Copied files paste as their shell-quoted paths. Checked before text because
 // file managers set both (the text form is file:// URIs, useless in a shell).
@@ -1003,7 +1010,12 @@ export const TerminalPane = memo(function TerminalPane({
           // chunk (armed by onBell during the write) isn't judged by its own
           // trailing text.
           activity.absorbOutputBeforeWrite(visible);
-          term.write(msg.data);
+          const back = savedScroll.get(tab.id);
+          savedScroll.delete(tab.id);
+          term.write(
+            msg.data,
+            back ? () => term.scrollToLine(Math.max(0, term.buffer.active.baseY - back)) : undefined,
+          );
           activity.noteOutput(visible);
           clipboard(msg.data);
         } else if (msg.kind === "busy") {
@@ -1245,6 +1257,8 @@ export const TerminalPane = memo(function TerminalPane({
       document.removeEventListener("mouseup", copyMouseSelection);
       unlistenDrop.then((f) => f()).catch(() => {});
       clearActivity(tab.id);
+      const buf = term.buffer.active;
+      if (buf.type === "normal" && buf.viewportY < buf.baseY) savedScroll.set(tab.id, buf.baseY - buf.viewportY);
       closeSession(tab.id).catch(() => {});
       // Upstream leak: WebglRenderer never disposes its CursorBlinkStateManager
       // (the one MutableDisposable it does not register()), so the blink
