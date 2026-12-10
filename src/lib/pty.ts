@@ -133,6 +133,11 @@ export async function liveTerminals(ids: string[]): Promise<string[]> {
   return [...local, ...[...parts].flatMap(([m, list]) => (m ? list : []))];
 }
 
+/** The ones among `ids` that `machine`'s daemon runs. Rejects unless this
+ * window is connected to that machine. */
+export const liveOn = (machine: string, ids: string[]) =>
+  invoke<string[]>("live_terminals", { ids, machine });
+
 export const terminalStatus = (id: string) =>
   invoke<TerminalStatus>("terminal_status", { id, machine: machineOf(id) });
 

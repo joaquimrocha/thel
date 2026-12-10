@@ -110,7 +110,9 @@ const shownDot = (d: DotState): DotState => (d === "idle" && !usePrefs.getState(
 export function windowReport(): WindowReport {
   const { profiles, currentId } = useProfiles.getState();
   const profile = profiles.find((p) => p.id === currentId) ?? { id: currentId, name: currentId };
-  const sessions = sidebarItems(useSessions.getState().sessions).flatMap((item) =>
+  // A remote session's terminals can't be opened from this machine's daemon.
+  const local = useSessions.getState().sessions.filter((s) => !s.machine);
+  const sessions = sidebarItems(local).flatMap((item) =>
     itemSessions(item).map((s) => ({
       id: s.id,
       name: s.name,

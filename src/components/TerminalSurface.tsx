@@ -550,6 +550,10 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
         } else if (msg.kind === "agentsession") {
           useSessions.getState().reportAgentSession(terminal.id, msg.agent, msg.session, msg.source);
         } else if (msg.kind === "lost") {
+          // A broken link goes quiet like an agent waiting for input.
+          closed = true;
+          window.clearTimeout(agentTimer.current);
+          activity.dispose();
           if (terminal.machine) machineLost(terminal.machine);
         } else {
           closeTerminal(terminal.id);

@@ -38,6 +38,8 @@ export interface MockConfig {
   createSessionDelayMs?: number;
   // Store files whose save fails, as when the disk is full.
   failStoreSave?: string[];
+  // Another machine's daemon runs none of the terminals asked about.
+  machineRebooted?: boolean;
   // test_machine and opens on any other machine fail with this message
   // (default: thel there answers).
   machineError?: string;
@@ -286,6 +288,7 @@ function install(config: MockConfig) {
         return null;
       }
       case "live_terminals":
+        if (args.machine !== undefined && m.machineRebooted) return [];
         return m.freshDaemon ? [] : (args.ids as string[]) || [];
       case "terminal_status":
         return {
