@@ -797,6 +797,9 @@ Usage:
                       (see `thel session --help`)
   thel attach [TERM]  Show a running terminal in this one and type into it,
                       e.g. over SSH from a phone (see `thel attach --help`)
+  thel bridge         Connect stdin and stdout to this machine's session
+                      daemon, for a thel window on another machine that
+                      runs it over SSH (run by hand to test that SSH works)
 
 Options:
   -h, --help          Show this help and exit
@@ -894,6 +897,14 @@ pub fn run() {
         #[cfg(not(unix))]
         Some("attach") => {
             eprintln!("thel attach needs the thel daemon (Linux, macOS)");
+            std::process::exit(1);
+        }
+        // `thel bridge`: the daemon over stdin/stdout, for a window elsewhere.
+        #[cfg(unix)]
+        Some("bridge") => std::process::exit(daemon::bridge()),
+        #[cfg(not(unix))]
+        Some("bridge") => {
+            eprintln!("thel bridge needs the thel daemon (Linux, macOS)");
             std::process::exit(1);
         }
         Some("-h" | "--help") => {
