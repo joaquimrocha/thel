@@ -1,6 +1,6 @@
 # Remote machines (design)
 
-Status: proposal, nothing built yet.
+Status: steps 1 and 2 built; no UI yet (see Steps).
 
 ## Goal
 
@@ -77,15 +77,21 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
 - The frame protocol stays as it is. A frame stream over a pipe is the same
   as over the socket.
 - No agent forwarding, no port forwarding, nothing copied to the remote.
-- `thel` must be on the remote PATH for a non-interactive SSH shell. On
-  macOS the Homebrew cask puts it in `/opt/homebrew/bin`, which a
-  non-login shell may not have, so the GUI also tries
-  `/opt/homebrew/bin/thel` and `/usr/local/bin/thel` before giving up.
+- `thel` must be on the remote PATH for a non-interactive SSH shell, which
+  may lack the user's usual PATH, so the remote command also looks in
+  `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and
+  `/Applications/thel.app/Contents/MacOS`.
+- The Homebrew cask does not install on macOS yet ("Coming soon"), so a
+  Mac needs thel built from source until a macOS release exists.
+- The hello must be answered within 20 s, which covers the SSH connect
+  and starting the remote daemon. A thel too old to know `thel bridge`
+  starts its window instead and never answers; the error says so, or shows
+  what ssh printed.
 
 ### Install and versions
 
 - thel never installs, updates or restarts the remote daemon on its own.
-  A missing `thel` shows "Install thel on <host>" with the brew command.
+  A missing `thel` shows "Install thel on <host>".
   Copying the local binary across does not work between Linux and macOS.
 - The handshake sends `Hello { protocol, build }` and the daemon rejects a
   different protocol number. Locally that triggers the restart prompt.
@@ -193,6 +199,23 @@ commands, so they work the same for every machine.
 4. Disconnect, dim, backoff, reconnect. A test that kills the bridge.
 5. Hide the GUI-local features for remote sessions (the table above).
 6. Measure background traffic; add the state-only open mode if needed.
+
+Gaps left by step 2, to close in later steps:
+
+- `thel session`, its approvals and session notes stay with this
+  machine's daemon. A remote client sends no session replay and drops
+  those events. `thel notify` in a remote terminal does reach the window,
+  as an event of that terminal.
+- Agent plugin placeholders are not filled in for remote terminals: the
+  plugin files are on this machine.
+- Each remote query (busy, usage, cwd, stop a listener) runs its own
+  `ssh ... thel bridge` over the shared SSH connection, and only while the
+  machine is connected.
+- Closing a remote tab while its machine is unreachable leaves it running
+  there.
+- When a remote link dies, its client stays until a write fails, so until
+  then the machine counts as connected and each poll tries an `ssh`.
+  Step 4 drops the client when its read loop ends.
 
 ## Decisions
 
