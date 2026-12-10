@@ -49,6 +49,7 @@ const SCROLLBACK_KEY = "thel.scrollback";
 const EDITOR_KEY = "thel.editorCommand";
 const TRIGGERS_KEY = "thel.outputTriggers";
 const LAYOUTS_KEY = "thel.sessionLayouts";
+const MACHINES_KEY = "thel.machines";
 const WORKTREE_SETUP_KEY = "thel.worktreeSetup";
 const DEFAULT_LAYOUT_KEY = "thel.defaultSessionLayout";
 const LAST_LAYOUT_KEY = "thel.lastSessionLayout";
@@ -111,6 +112,16 @@ function readNum(key: string, def: number): number {
   const v = localStorage.getItem(key);
   const n = v === null ? NaN : Number(v);
   return Number.isFinite(n) ? n : def;
+}
+
+/** The stored machines: a JSON array of SSH targets. */
+function toMachines(json: string | null): string[] {
+  try {
+    const v: unknown = JSON.parse(json ?? "[]");
+    return Array.isArray(v) ? v.filter((m): m is string => typeof m === "string" && !!m) : [];
+  } catch {
+    return [];
+  }
 }
 
 /** The stored setup commands: a JSON object of strings by repo path. */
@@ -211,6 +222,10 @@ interface PrefsState {
   // Pane arrangements saved from sessions, offered for new ones.
   sessionLayouts: SessionLayout[];
   setSessionLayouts: (value: SessionLayout[]) => void;
+  // Other computers whose sessions open here, by SSH target (a host
+  // ~/.ssh/config knows, or user@host). Shared by every profile.
+  machines: string[];
+  setMachines: (value: string[]) => void;
   // The command to run in each new worktree of a repo, keyed by the repo's
   // main checkout.
   // Name of the saved layout New Session starts from ("" = one terminal).
@@ -374,6 +389,11 @@ export const usePrefs = create<PrefsState>((set) => ({
   setSessionLayouts: (sessionLayouts) => {
     persistStr(LAYOUTS_KEY, JSON.stringify(sessionLayouts));
     set({ sessionLayouts });
+  },
+  machines: toMachines(typeof localStorage === "undefined" ? null : localStorage.getItem(MACHINES_KEY)),
+  setMachines: (machines) => {
+    persistStr(MACHINES_KEY, JSON.stringify(machines));
+    set({ machines });
   },
   defaultSessionLayout:
     (typeof localStorage === "undefined" ? null : localStorage.getItem(DEFAULT_LAYOUT_KEY)) ?? "",
@@ -557,6 +577,7 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
     usePrefs.setState({ worktreeSetup: toWorktreeSetup(String(v ?? "")) }),
   [LAYOUTS_KEY]: (v) =>
     usePrefs.getState().setSessionLayouts(parseLayouts(String(v ?? ""))),
+  [MACHINES_KEY]: (v) => usePrefs.getState().setMachines(toMachines(String(v ?? ""))),
   [TRIGGERS_KEY]: (v) =>
     usePrefs.getState().setOutputTriggers(parseTriggers(String(v ?? ""))),
   [NOTIFY_COMMAND_KEY]: (v) => usePrefs.getState().setNotifyCommand(String(v)),

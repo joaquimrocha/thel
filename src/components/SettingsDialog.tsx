@@ -10,6 +10,7 @@ import {
   Info,
   Bell,
   Globe,
+  Server,
   Sparkles,
   Search,
   Check,
@@ -40,6 +41,7 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { TriggersSettings } from "./TriggersSettings";
 import { LayoutsSettings } from "./LayoutsSettings";
 import { PhoneSettings } from "./PhoneSettings";
+import { MachinesSettings } from "./MachinesSettings";
 import { useUI } from "@/store/ui";
 import { useTheme } from "@/store/theme";
 import { usePrefs, type SessionsOnClose } from "@/store/prefs";
@@ -241,11 +243,15 @@ const TABS = [
   { value: "sessions", label: "Sessions", icon: FolderCog },
   { value: "notifications", label: "Notifications", icon: Bell },
   { value: "phone", label: "Remote", icon: Globe },
+  { value: "machines", label: "Machines", icon: Server },
   { value: "profiles", label: "Profiles", icon: Users },
   { value: "launchers", label: "Launchers", icon: Rocket },
   { value: "keyboard", label: "Keyboard", icon: Keyboard },
   { value: "about", label: "About", icon: Info },
 ] as const;
+
+// Machines run their sessions in a daemon, which Windows lacks.
+const SHOWN_TABS = TABS.filter((t) => runsDaemon || t.value !== "machines");
 
 type TabId = (typeof TABS)[number]["value"];
 
@@ -754,6 +760,11 @@ export function SettingsDialog() {
         <PhoneSettings />
       </Setting>
     ),
+    machines: (
+      <Setting find="machines ssh remote mac computer host">
+        <MachinesSettings />
+      </Setting>
+    ),
     profiles: (
       <Setting find="profiles windows new profile">
         <ProfilesSettings />
@@ -872,7 +883,7 @@ export function SettingsDialog() {
             onClick={() => setQuery("")}
             className="flex h-auto w-40 shrink-0 flex-col items-stretch justify-start gap-1 bg-transparent p-0"
           >
-            {TABS.map(({ value, label, icon: Icon }) => (
+            {SHOWN_TABS.map(({ value, label, icon: Icon }) => (
               <TabsTrigger
                 key={value}
                 value={value}
@@ -893,7 +904,7 @@ export function SettingsDialog() {
             <Query.Provider value={q}>
               {q ? (
                 <div className="group/results space-y-5">
-                  {TABS.map(({ value, label }) => (
+                  {SHOWN_TABS.map(({ value, label }) => (
                     <Section key={value} title={label} tab>
                       {panels[value]}
                     </Section>
@@ -903,7 +914,7 @@ export function SettingsDialog() {
                   </p>
                 </div>
               ) : (
-                TABS.map(({ value }) => (
+                SHOWN_TABS.map(({ value }) => (
                   <TabsContent key={value} value={value} className="mt-0 space-y-5">
                     {panels[value]}
                   </TabsContent>
