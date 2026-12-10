@@ -2981,7 +2981,7 @@ const BRIDGE_ANSWER: Duration = Duration::from_secs(20);
 
 type Bridged = (std::process::ChildStdout, std::process::ChildStdin, String, Ssh);
 
-/// Reaches the daemon on `target` once, over a fresh SSH connection, and
+/// Reaches the daemon on `target` once, through its own `thel bridge`, and
 /// returns the thel version running there, or why it could not.
 pub fn test_machine(target: &str) -> Result<String, String> {
     ssh_connect(target).map(|(_, _, build, _)| build)

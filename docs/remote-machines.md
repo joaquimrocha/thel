@@ -223,6 +223,12 @@ Gaps left by step 3, to close in later steps:
 - On restore, every remote terminal counts as running, so its background
   listener connects at once. A machine that is down leaves those terminals
   without events until step 4 retries.
+- Opens to an unreachable machine wait for each other: every one tries
+  its own SSH connect, up to 20 s each. Step 4 should fail fast after a
+  recent failure.
+- If the remote daemon restarted, every remote terminal starts its
+  launcher again at restore, where local ones stay dormant until shown.
+- `thel session` does not list remote sessions.
 - App launchers (no login shell) refuse to run in a remote session.
 
 ## Decisions
