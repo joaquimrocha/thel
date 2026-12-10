@@ -22,6 +22,7 @@ import {
   broadcastPeers,
   sessionTerminals,
   terminalEnv,
+  terminalMachine,
   terminalDisplayTitle,
   layoutLeafIds,
   type FindFlags,
@@ -1047,7 +1048,9 @@ export const TerminalPane = memo(function TerminalPane({
         if (closed) return;
         setAttached(true);
         term.write(`\r\n\x1b[31mfailed to start session: ${e}\x1b[0m\r\n`);
-        markExited(tab.id, null);
+        // The terminal may still run on an unreachable machine; showing it
+        // again tries again.
+        if (!terminalMachine(tab.id)) markExited(tab.id, null);
       });
 
     // Once the user types into a terminal, its bells become real "wants

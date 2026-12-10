@@ -38,7 +38,8 @@ export interface MockConfig {
   createSessionDelayMs?: number;
   // Store files whose save fails, as when the disk is full.
   failStoreSave?: string[];
-  // test_machine fails with this message (default: thel there answers).
+  // test_machine and opens on any other machine fail with this message
+  // (default: thel there answers).
   machineError?: string;
   // Folder returned by the "Browse for folder" dialog (null = cancelled).
   pickedFolder?: string;
@@ -211,6 +212,7 @@ function install(config: MockConfig) {
           (m.writesTo[args.id as string] ?? "") + (args.data as string);
         return null;
       case "create_session": {
+        if (machine !== undefined && m.machineError) throw m.machineError;
         // The directory each terminal was spawned in, keyed by terminal, so a
         // test can check where a new one landed. Not a single "last" value: a
         // tab going to the background re-opens by id right after, which would
