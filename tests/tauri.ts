@@ -38,6 +38,8 @@ export interface MockConfig {
   createSessionDelayMs?: number;
   // Store files whose save fails, as when the disk is full.
   failStoreSave?: string[];
+  // test_machine fails with this message (default: thel there answers).
+  machineError?: string;
   // Folder returned by the "Browse for folder" dialog (null = cancelled).
   pickedFolder?: string;
   // Directory completions returned by complete_dir.
@@ -189,7 +191,18 @@ function install(config: MockConfig) {
   // --- app commands ---
   function appInvoke(cmd: string, args: Record<string, unknown>): unknown {
     const m = (w.__MOCK__ || {}) as MockConfig;
+    const machine = (args.machine ?? (args.opts as { machine?: string } | undefined)?.machine) as
+      | string
+      | undefined;
+    // Each call sent to another machine's daemon: [command, machine].
+    if (machine !== undefined) {
+      const store = w.__MOCK__ as Record<string, unknown>;
+      store.remoteCalls = [...((store.remoteCalls as unknown[]) ?? []), [cmd, machine]];
+    }
     switch (cmd) {
+      case "test_machine":
+        if (m.machineError) throw m.machineError;
+        return "0.9.0";
       case "clipboard_files":
         return [];
       case "write_session":
@@ -211,7 +224,11 @@ function install(config: MockConfig) {
           };
           const store = w.__MOCK__ as Record<string, unknown>;
           const seen = (store.spawns ??= {}) as Record<string, unknown>;
-          seen[o.id] = { cwd: o.cwd, args: o.args };
+          seen[o.id] = {
+            cwd: o.cwd,
+            args: o.args,
+            ...(machine === undefined ? {} : { machine, command: o.command }),
+          };
           ((store.envs ??= {}) as Record<string, unknown>)[o.id] = o.env;
         }
         const ch = args.onData as
