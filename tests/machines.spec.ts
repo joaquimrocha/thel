@@ -60,6 +60,10 @@ test("a session on a machine runs its terminals there", async ({ page }) => {
   await expect
     .poll(async () => (await mock(page)).remoteCalls)
     .toContainEqual(["write_session", "mac"]);
+  // thel session starts terminals on this computer, so it is not told of it.
+  await expect
+    .poll(async () => (await mock(page)).reported?.map((r: { name: string }) => r.name))
+    .toEqual(["~"]);
 
   await expect
     .poll(() =>
