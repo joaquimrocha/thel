@@ -8,7 +8,9 @@ export type TermMsg =
   | { kind: "ports"; ports: ListenPort[] }
   // The terminal has run nothing but its shell for a while, or stopped doing so.
   | { kind: "idle"; idle: boolean }
-  | { kind: "exit"; code: number | null };
+  | { kind: "exit"; code: number | null }
+  // The link to the terminal's machine broke; it may still run there.
+  | { kind: "lost" };
 
 export interface CreateOpts {
   id: string;
@@ -181,6 +183,10 @@ export function killTerminalWindow(id: string) {
  * no-shell "app" launchers, which aren't terminals and must outlive any tab. */
 export const spawnDetached = (command: string, args: string[], cwd?: string) =>
   invoke<void>("spawn_detached", { command, args, cwd });
+
+/** Connects to the machine at SSH target `target` unless connected already.
+ * Resolves to the thel version there; rejects with why it could not. */
+export const connectMachine = (target: string) => invoke<string>("connect_machine", { target });
 
 /** Reaches thel on the machine at SSH target `target` over SSH, through a
  * shared connection if one is open. Resolves to its version; rejects with what went wrong. */
