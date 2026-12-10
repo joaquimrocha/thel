@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 vi.mock("@/lib/pty", () => ({
   writeSession: vi.fn(() => Promise.resolve()),
   killTerminalWindow: vi.fn(() => Promise.resolve()),
+  setMachineLookup: vi.fn(),
 }));
 
 import { writeSession } from "@/lib/pty";

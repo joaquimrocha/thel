@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { killTerminalWindow, type ListenPort } from "@/lib/pty";
+import { killTerminalWindow, setMachineLookup, type ListenPort } from "@/lib/pty";
 import { useNotes } from "@/store/notes";
 import type { TermProgress } from "@/lib/ansi";
 import { isInactive } from "@/lib/sessionGroups";
@@ -209,6 +209,10 @@ export interface Session {
   // Its terminals get it as $THEL_PORT, so two worktrees' dev servers do not
   // fight over one port.
   port?: number;
+  // The SSH target of the machine whose daemon runs the session's terminals,
+  // as ~/.ssh/config knows it. Absent for this computer. Its cwd is a path
+  // there, so the git and folder features that run here skip it.
+  machine?: string;
   // Runtime-only (refreshed from git, not persisted).
   branch?: string;
   dirty?: boolean;
@@ -229,6 +233,7 @@ export interface SessionInit {
   cwd?: string;
   repoRoot?: string;
   repoMain?: string;
+  machine?: string;
 }
 
 export const SESSION_PORT_BASE = 3100;
@@ -261,6 +266,7 @@ function newSession(init: SessionInit & { name: string }, terminals: Terminal[] 
     cwd: init.cwd,
     repoRoot: init.repoRoot,
     repoMain: init.repoMain,
+    machine: init.machine,
     groups: [{ id: groupId, terminals, activeTerminalId: terminals[0]?.id }],
     layout: { t: "leaf", group: groupId },
     activeGroupId: groupId,
@@ -281,12 +287,15 @@ const RESUME: Record<string, string> = {
  * own resume in its shell. Only a terminal thel made from a launcher runs a
  * shell that can take that. */
 export function spawnArgs(
-  t: Pick<Terminal, "command" | "args" | "launcher" | "resumeArgs" | "agentSession" | "agent">,
+  t: Pick<Terminal, "id" | "command" | "args" | "launcher" | "resumeArgs" | "agentSession" | "agent">,
 ): string[] {
   const id = t.agentSession;
   const resume = RESUME[t.agent ?? "claude"];
   if (!id || !UUID.test(id) || !t.launcher || !resume) return t.args;
   if (t.resumeArgs) return t.resumeArgs.map((a) => a.split("__AGENT_SESSION_ID__").join(id));
+  // ponytail: the agent's own resume names plugin files on this computer.
+  // Resume on another machine only through a launcher's resume command.
+  if (terminalMachine(t.id)) return t.args;
   const shell = t.command.replace(/'/g, `'\\''`);
   return ["-l", "-c", `${resume}${id}; exec '${shell}'`];
 }
@@ -301,7 +310,6 @@ export function findTerminal(id: string): Terminal | undefined {
   return undefined;
 }
 
-/** All terminals in a session, flattened across its split groups. */
 /**
  * The other terminals on screen in a broadcasting session, or null when
  * `termId` is not on screen in the session `broadcastId` names. Only each
@@ -318,6 +326,7 @@ export function broadcastPeers(
   return shown.filter((id) => id !== termId);
 }
 
+/** All terminals in a session, flattened across its split groups. */
 export function sessionTerminals(s: Session): Terminal[] {
   return s.groups.flatMap((g) => g.terminals);
 }
@@ -1145,3 +1154,13 @@ export function revertBrokenIcon(id: string, svg?: string): void {
   console.warn(`session ${id}: icon failed to render, reverting to default`, svg);
   useSessions.getState().setSessionIcon(id, undefined);
 }
+
+/** The SSH target of the machine running terminal `id`; undefined for this
+ * computer, or for a terminal no session holds. */
+export function terminalMachine(id: string): string | undefined {
+  return useSessions
+    .getState()
+    .sessions.find((s) => s.machine && sessionTerminals(s).some((t) => t.id === id))?.machine;
+}
+
+setMachineLookup(terminalMachine);

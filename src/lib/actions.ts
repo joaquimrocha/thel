@@ -202,7 +202,7 @@ export async function closeSessionConfirmed(sessionId: string) {
 
   // Offer removal for any linked worktree (not just ones thel created), but never
   // the main checkout. Detect it live; check for changes so we can warn first.
-  const wtInfo = session.cwd
+  const wtInfo = session.cwd && !session.machine
     ? await worktreeInfo(session.cwd).catch(() => null)
     : null;
   const wt = wtInfo?.is_linked ? wtInfo : null;
