@@ -1296,11 +1296,15 @@ function SessionRow({
           label: "Copy path",
           run: () => copyFolderPath(session.cwd!),
         },
-        {
-          label: "Open folder",
-          leavesFocus: true,
-          run: () => openFolder(session.cwd!),
-        },
+        ...(session.machine
+          ? []
+          : [
+              {
+                label: "Open folder",
+                leavesFocus: true,
+                run: () => openFolder(session.cwd!),
+              },
+            ]),
       ]
     : [];
   const port = session.port;
