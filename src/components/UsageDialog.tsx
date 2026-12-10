@@ -52,9 +52,12 @@ function PortRow({
   onBrowse,
   onStop,
   onShow,
+  machine,
 }: {
   p: ListenPort;
   terminal: string;
+  // The machine the port is on, when not this one: no link to open it here.
+  machine?: string;
   onBrowse: (p: ListenPort) => void;
   onStop: (p: ListenPort) => void;
   onShow: () => void;
@@ -63,13 +66,19 @@ function PortRow({
     <div data-testid="listen-port" className="flex items-center gap-2 py-1 text-sm">
       <div className="min-w-0 flex-1">
         <div className="flex min-w-0 items-baseline gap-1.5">
-          <button
-            onClick={() => onBrowse(p)}
-            title={`Open http://localhost:${p.port}`}
-            className="shrink-0 font-mono text-xs tabular-nums text-foreground underline-offset-2 hover:underline"
-          >
-            localhost:{p.port}
-          </button>
+          {machine ? (
+            <span className="shrink-0 font-mono text-xs tabular-nums text-foreground">
+              {machine}:{p.port}
+            </span>
+          ) : (
+            <button
+              onClick={() => onBrowse(p)}
+              title={`Open http://localhost:${p.port}`}
+              className="shrink-0 font-mono text-xs tabular-nums text-foreground underline-offset-2 hover:underline"
+            >
+              localhost:{p.port}
+            </button>
+          )}
           <span className="truncate text-xs text-muted-foreground">{terminal}</span>
         </div>
         <div
@@ -464,6 +473,7 @@ export function UsageDialog() {
                   onBrowse={browse}
                   onStop={(p) => stop(t.id, p)}
                   onShow={() => activateNotification(s.id, t.id)}
+                  machine={s.machine}
                 />
               ))}
               {otherListeners.map(({ prof, t, p, where }) => (
