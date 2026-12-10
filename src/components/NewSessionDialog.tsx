@@ -7,7 +7,9 @@ import {
   ChevronRight,
   ChevronDown,
   LayoutPanelLeft,
+  Monitor,
   RefreshCw,
+  Server,
 } from "lucide-react";
 import { cn, inputClass } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -76,6 +78,9 @@ export function NewSessionDialog() {
   const focusTerminal = useUI((s) => s.focusTerminal);
 
   const [pathInput, setPathInput] = useState("");
+  // The SSH target the session runs on; "" for this computer.
+  const [machine, setMachine] = useState("");
+  const machines = usePrefs((s) => s.machines);
   const [cwd, setCwd] = useState<string | null>(null);
   const [repoRoot, setRepoRoot] = useState<string | null>(null);
   const [worktrees, setWorktrees] = useState<Worktree[]>([]);
@@ -237,6 +242,7 @@ export function NewSessionDialog() {
     setQuery("");
     setNotFound(false);
     setGitInit(true);
+    setMachine("");
     let cancelled = false;
     void (async () => {
       let start: string | null | undefined = newSessionDir;
@@ -245,8 +251,13 @@ export function NewSessionDialog() {
       }
       if (!start) {
         const { sessions, activeSessionId } = useSessions.getState();
-        const prev = sessions.find((s) => s.id === activeSessionId)?.cwd;
-        start = prev ?? (await homeDir().catch(() => null));
+        const prev = sessions.find((s) => s.id === activeSessionId);
+        if (prev?.machine) {
+          setMachine(prev.machine);
+          setPathInput(prev.cwd ?? "");
+          return;
+        }
+        start = prev?.cwd ?? (await homeDir().catch(() => null));
       }
       if (cancelled || !start) return;
       const wt = await worktreeInfo(start).catch(() => null);
@@ -266,6 +277,31 @@ export function NewSessionDialog() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open_]);
+
+  // Another machine's folders can't be checked from here, so its path is
+  // only typed. A new one starts this computer's at the home folder.
+  const pickMachine = (m: string) => {
+    window.clearTimeout(typeTimer.current);
+    loadReq.current++;
+    setMachine(m);
+    setError(null);
+    setNotFound(false);
+    setCwd(null);
+    setSelected(null);
+    setRepoRoot(null);
+    setWorktrees([]);
+    clearBranches();
+    setPickedBranch(null);
+    setPathInput("");
+    if (!m)
+      void homeDir().then((h) => {
+        if (!h) return;
+        setPathInput(abbreviatePath(h) + "/");
+        void loadDir(h);
+      });
+  };
+  const remotePath = stripTrailingSlash(pathInput.trim());
+  const remotePathBad = !!machine && !!remotePath && !remotePath.startsWith("/");
 
   // Typing a path is the primary way to choose a folder; resolve it (debounced).
   const onType = (v: string) => {
@@ -350,7 +386,9 @@ export function NewSessionDialog() {
           ? "A worktree already exists at this location."
           : null;
 
-  const canConfirm = notFound
+  const canConfirm = machine
+    ? !remotePathBad && !creating
+    : notFound
     ? !!pathInput.trim() && !creating
     : creatingWorktree
       ? !!trimmedBranch && !creating && !blockReason
@@ -364,6 +402,18 @@ export function NewSessionDialog() {
   };
 
   const confirm = async () => {
+    if (machine) {
+      if (remotePathBad || creating) return;
+      await createSessionInDir({
+        layout,
+        firstInput,
+        cwd: remotePath,
+        machine,
+        name: remotePath ? basename(remotePath) || "/" : machine,
+      });
+      done();
+      return;
+    }
     if (notFound) {
       // The path field, not the last debounced load, so a click right after
       // typing creates what the field shows.
@@ -524,18 +574,65 @@ export function NewSessionDialog() {
 
         <div className="min-w-0 space-y-4">
           <div className="flex items-center gap-2">
-            <PathInput value={pathInput} onChange={onType} />
-            <ActionTooltip label="Browse for folder">
-              <Button
-                variant="ghost"
-                size="icon"
-                onClick={pickFolder}
-                aria-label="Browse for folder"
-              >
-                <Folder className="size-4" />
-              </Button>
-            </ActionTooltip>
+            {(machines.length > 0 || machine) && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="outline"
+                    aria-label={`Machine: ${machine || "This computer"}`}
+                    className="max-w-40 shrink-0 justify-start font-normal"
+                  >
+                    {machine ? <Server className="size-4 opacity-60" /> : <Monitor className="size-4 opacity-60" />}
+                    <span className="truncate">{machine || "This computer"}</span>
+                    <ChevronDown className="ml-auto size-4 opacity-60" />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  {["", ...new Set([...machines, ...(machine ? [machine] : [])])].map((m) => (
+                    <DropdownMenuCheckboxItem
+                      key={m}
+                      checked={m === machine}
+                      onSelect={() => m !== machine && pickMachine(m)}
+                    >
+                      {m || "This computer"}
+                    </DropdownMenuCheckboxItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
+            {machine ? (
+              <input
+                value={pathInput}
+                onChange={(e) => setPathInput(e.target.value)}
+                placeholder="/Users/you/work"
+                aria-label={`Folder on ${machine}`}
+                spellCheck={false}
+                className={cn(inputClass, "flex-1 font-mono")}
+              />
+            ) : (
+              <>
+                <PathInput value={pathInput} onChange={onType} />
+                <ActionTooltip label="Browse for folder">
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={pickFolder}
+                    aria-label="Browse for folder"
+                  >
+                    <Folder className="size-4" />
+                  </Button>
+                </ActionTooltip>
+              </>
+            )}
           </div>
+
+          {machine && (
+            <p className={cn("text-sm", remotePathBad ? "text-destructive" : "text-muted-foreground")}>
+              {remotePathBad
+                ? `Type the folder's full path on ${machine}, starting with /.`
+                : `A folder on ${machine}, or empty for its home folder.`}
+            </p>
+          )}
 
           {cwd && repoRoot && (
             <div className="space-y-3 rounded-md border border-border p-3">
@@ -802,7 +899,7 @@ export function NewSessionDialog() {
             </p>
           )}
 
-          {(cwd || notFound) && (
+          {(cwd || notFound || machine) && (
             <Field label="First input">
               <input
                 value={firstInput}
