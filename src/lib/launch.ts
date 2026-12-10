@@ -42,7 +42,14 @@ interface SessionCtx {
   // directory (it follows the terminal you were last in). Kept apart from cwd
   // so __SESSION_DIR__ keeps meaning the session, whatever a shell wandered to.
   startIn?: string;
+  // The SSH target of the machine the session runs on; absent for this one.
+  machine?: string;
 }
+
+// A remote terminal's program. The local $SHELL may not exist on the other
+// machine, so sh there starts the user's own shell, which sshd put in $SHELL.
+const REMOTE_SHELL = "/bin/sh";
+const THEIR_SHELL = '"${SHELL:-/bin/sh}"';
 
 // Replace __SESSION_DIR__ / __SESSION_ID__ / __SESSION_NAME__ with the
 // session's values. Delimited so ordinary command text (e.g. a variable
@@ -115,28 +122,35 @@ async function makeTerminal(
   launcher: Launcher,
   session: SessionCtx,
 ): Promise<Terminal> {
-  const shell = await defaultShell();
+  const remote = !!session.machine;
+  const shell = remote ? REMOTE_SHELL : await defaultShell();
   const commandLine = launcher.command.trim();
-  let command = shell;
-  let args: string[] = [];
+  const cwd = session.startIn || session.cwd || undefined;
+  // With no folder, a remote terminal starts in the home folder rather than
+  // wherever the daemon there was started.
+  const home = remote && !cwd ? "cd; " : "";
+  let args: string[] = remote ? ["-c", `${home}exec ${THEIR_SHELL} -l`] : [];
   // A shell launcher with a command runs it, then stays in an interactive shell
   // so the tab lives on -- the session stays alive, so anything the command
   // launched (a GUI app, a background server) keeps running, and its output
   // stays visible. No command means a plain interactive shell. A no-shell
   // launcher isn't a terminal at all (see launchDetached) and never gets here.
-  const shellArgs = (cmd: string) => [
-    "-l",
-    "-c",
-    `${substituteVars(cmd, session, shQuote)}; exec '${shell}'`,
-  ];
+  const shellArgs = (cmd: string) =>
+    remote
+      ? [
+          "-c",
+          `${home}exec ${THEIR_SHELL} -l -c "$0"`,
+          `${substituteVars(cmd, session, shQuote)}; exec ${THEIR_SHELL}`,
+        ]
+      : ["-l", "-c", `${substituteVars(cmd, session, shQuote)}; exec '${shell}'`];
   if (commandLine) args = shellArgs(commandLine);
   return {
     id: crypto.randomUUID(),
     title: launcher.name,
     defaultTitle: launcher.name,
-    command,
+    command: shell,
     args,
-    cwd: session.startIn ?? session.cwd,
+    cwd,
     // Snapshot the default zoom at creation; later changes to the default only
     // affect new terminals, not this one.
     zoom: usePrefs.getState().terminalZoom,
@@ -154,6 +168,11 @@ async function launchDetached(launcher: Launcher, session: SessionCtx) {
     substituteVars(t, session),
   );
   if (argv.length === 0) return;
+  if (session.machine) {
+    throw new Error(
+      `It starts a program on this computer, so it can't run in a session on ${session.machine}. Turn on "Run in a login shell" to run it there in a terminal.`,
+    );
+  }
   if (!(await programExists(argv[0]).catch(() => true))) {
     throw new Error(
       `"${argv[0]}" was not found (or is not executable). Use the full path, or enable "Run in a login shell".`,
@@ -176,7 +195,7 @@ function showLaunchError(launcher: Launcher, e: unknown) {
 export async function refreshSessionGit(sessionId: string) {
   const store = useSessions.getState();
   const session = store.sessions.find((s) => s.id === sessionId);
-  if (!session?.cwd) return;
+  if (!session?.cwd || session.machine) return;
   const info = await gitInfo(session.cwd).catch(() => null);
   store.setSessionGit(sessionId, info?.branch, info?.dirty ?? false, info?.main);
 }
@@ -205,6 +224,8 @@ export async function refreshMerged() {
 export async function createSessionInDir(opts: {
   cwd: string;
   repoRoot?: string;
+  // The SSH target of the machine to run it on; absent for this computer.
+  machine?: string;
   name?: string;
   launcher?: Launcher;
   // Open the session with this saved layout's panes and launchers.
@@ -237,6 +258,7 @@ async function addSetupTerminal(session: Session, setup: { command: string; repo
       id: session.id,
       name: session.name,
       cwd: session.cwd,
+      machine: session.machine,
     });
     store.addTerminal(session.id, term, pane?.id);
     if (pane?.activeTerminalId) store.setActiveTerminal(session.id, pane.activeTerminalId);
@@ -248,6 +270,7 @@ async function addSetupTerminal(session: Session, setup: { command: string; repo
 async function createSessionWithLauncher(opts: {
   cwd: string;
   repoRoot?: string;
+  machine?: string;
   name?: string;
   launcher?: Launcher;
 }) {
@@ -261,6 +284,7 @@ async function createSessionWithLauncher(opts: {
         id: "",
         name: opts.name ?? sessionNameForDir(opts.cwd),
         cwd: opts.cwd,
+        machine: opts.machine,
       });
     } catch (e) {
       showLaunchError(launcher, e);
@@ -273,6 +297,7 @@ async function createSessionWithLauncher(opts: {
     name: opts.name ?? sessionNameForDir(opts.cwd),
     cwd: opts.cwd,
     repoRoot: opts.repoRoot,
+    machine: opts.machine,
   });
   let term: Terminal;
   try {
@@ -280,6 +305,7 @@ async function createSessionWithLauncher(opts: {
       id: session.id,
       name: session.name,
       cwd: opts.cwd,
+      machine: opts.machine,
     });
   } catch (e) {
     useSessions.getState().removeSession(session.id);
@@ -296,6 +322,7 @@ async function createSessionWithLauncher(opts: {
 async function createSessionWithLayout(opts: {
   cwd: string;
   repoRoot?: string;
+  machine?: string;
   name?: string;
   layout: SessionLayout;
 }) {
@@ -304,8 +331,9 @@ async function createSessionWithLayout(opts: {
     name: opts.name ?? sessionNameForDir(opts.cwd),
     cwd: opts.cwd,
     repoRoot: opts.repoRoot,
+    machine: opts.machine,
   });
-  const ctx = { id: session.id, name: session.name, cwd: opts.cwd };
+  const ctx = { id: session.id, name: session.name, cwd: opts.cwd, machine: opts.machine };
   const { launchers } = useLaunchers.getState();
   try {
     const panes = await buildLayout(opts.layout, async (name) => {
@@ -354,6 +382,7 @@ export async function addTerminal(launcher?: Launcher, groupId?: string, session
     id: session.id,
     name: session.name,
     cwd: session.cwd,
+    machine: session.machine,
     startIn: await newTerminalCwd(session),
   };
   try {
@@ -385,6 +414,7 @@ export async function splitPane(
     id: session.id,
     name: session.name,
     cwd: session.cwd,
+    machine: session.machine,
     startIn: await newTerminalCwd(session),
   };
   try {

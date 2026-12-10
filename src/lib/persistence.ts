@@ -93,6 +93,7 @@ interface PersistedSession {
   repoMain?: string;
   icon?: string;
   port?: number;
+  machine?: string;
   groups?: PersistedGroup[];
   layout?: LayoutNode;
   activeGroupId?: string;
@@ -154,6 +155,7 @@ function restoreSession(s: PersistedSession): Session {
     repoMain: s.repoMain,
     icon: s.icon,
     port: s.port,
+    machine: s.machine,
     groups,
     layout,
     activeGroupId: s.activeGroupId ?? groups[0].id,
@@ -169,6 +171,7 @@ function persistSession(s: Session): PersistedSession {
     repoMain: s.repoMain,
     icon: s.icon,
     port: s.port,
+    machine: s.machine,
     layout: s.layout,
     activeGroupId: s.activeGroupId,
     groups: s.groups.map((g) => ({
@@ -301,6 +304,7 @@ function clonePersisted(sessions: Session[]): PersistedLayout {
       repoRoot: s.repoRoot,
       repoMain: s.repoMain,
       icon: s.icon,
+      machine: s.machine,
       layout: remapLayout(s.layout, groupIds),
       activeGroupId: groupIds.get(s.activeGroupId),
       groups,
