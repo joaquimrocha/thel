@@ -34,8 +34,10 @@ const REPORT_DEBOUNCE_MS = 300;
 // Set once this window's sessions left the daemon's directory for good.
 let withdrawn = false;
 
+// Sessions on another machine are left out: the terminals `thel session`
+// starts run on this one.
 const directory = (sessions: Session[]) =>
-  sessions.map((s) => ({
+  sessions.filter((s) => !s.machine).map((s) => ({
     id: s.id,
     name: s.name,
     terminals: sessionTerminals(s).map((t) => t.id),
