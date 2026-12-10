@@ -1,6 +1,6 @@
 # Remote machines (design)
 
-Status: steps 1 to 4 built (see Steps).
+Status: steps 1 to 5 built (see Steps).
 
 ## Goal
 
@@ -182,8 +182,9 @@ over a phone hotspot.
 | Git branch, merged mark, branch states | GUI (`git::*`) | hidden |
 | Worktrees, create folder | GUI (`git::*`) | hidden |
 | Folder picker, path completion | GUI (`complete_dir`, `dir_exists`) | typed path, checked on open |
-| Drop files into a terminal, paste images | GUI paths | disabled; later, copy to a remote temp file as Herdr does |
-| Open `localhost:PORT` | GUI (`open_url`) | hidden; later, an `ssh -L` forward on demand |
+| Drop files into a terminal, paste copied files | GUI paths | disabled (a drop says why); later, copy to a remote temp file as Herdr does |
+| Open `localhost:PORT`, `file://` links | GUI (`open_url`) | refused with a message; the panel shows `host:PORT` with no link; later, an `ssh -L` forward on demand |
+| Path links in output, Open folder | GUI (editor, file manager) | no path links, no Open folder |
 | Launchers | GUI starts them in the local daemon | run on the session's machine; the cwd is a remote path |
 | Resource panel | daemon usage | remote sessions under the machine's name |
 | Phone and browser pages | GUI web server | remote sessions not shown |
@@ -220,7 +221,7 @@ commands, so they work the same for every machine.
 5. Hide the GUI-local features for remote sessions (the table above).
 6. Measure background traffic; add the state-only open mode if needed.
 
-Gaps left by step 4, to close in later steps:
+Gaps left by step 5, to close in later steps:
 
 - `thel session`, its approvals and session notes stay with this
   machine's daemon. A remote client sends no session replay and drops

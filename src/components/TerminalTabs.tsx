@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import {
   useSessions,
   terminalDisplayTitle,
+  terminalMachine,
   type PaneGroup,
 } from "@/store/sessions";
 import { addTerminal, splitPane } from "@/lib/launch";
@@ -468,9 +469,11 @@ export function TerminalTabs({
               <ContextMenuItem onSelect={() => void copyTerminalFolder(t.id)}>
                 Copy folder path
               </ContextMenuItem>
-              <ContextMenuItem onSelect={() => void openTerminalFolder(t.id)}>
-                Open folder
-              </ContextMenuItem>
+              {!terminalMachine(t.id) && (
+                <ContextMenuItem onSelect={() => void openTerminalFolder(t.id)}>
+                  Open folder
+                </ContextMenuItem>
+              )}
               <ContextMenuSeparator />
               <ContextMenuItem
                 // May open a confirm dialog; defer past the menu's close like

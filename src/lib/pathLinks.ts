@@ -5,6 +5,22 @@ import { fileUrl } from "./paths";
 import { homeDir, openUrl, spawnDetached } from "./pty";
 import { terminalFolder } from "./actions";
 import { usePrefs } from "@/store/prefs";
+import { terminalMachine } from "@/store/sessions";
+
+/** Why `url`, printed in a terminal on `machine`, can't be opened here: a
+ * file or a loopback address names that machine. Null when it can, or when
+ * the terminal runs on this computer. */
+export function urlElsewhere(machine: string | undefined, url: string): string | null {
+  if (!machine) return null;
+  let u: URL;
+  try {
+    u = new URL(url);
+  } catch {
+    return null;
+  }
+  const loopback = /^(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1?\])$/i.test(u.hostname);
+  return u.protocol === "file:" || loopback ? `${url} is on ${machine}, not this computer` : null;
+}
 
 /** A file path found in a line of terminal output. */
 export interface PathMatch {
@@ -168,6 +184,8 @@ export function editorArgv(
  * program can print a path. Failures end in a toast.
  */
 export async function openPath(terminalId: string, m: PathMatch): Promise<void> {
+  const machine = terminalMachine(terminalId);
+  if (machine) return void toast(`${m.path} is on ${machine}, not this computer`);
   const cwd = (await terminalFolder(terminalId)) ?? "/";
   const file = resolvePath(m.path, cwd, await homeDir().catch(() => null));
   const editor = usePrefs.getState().editorCommand;

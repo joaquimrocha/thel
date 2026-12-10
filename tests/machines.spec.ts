@@ -226,3 +226,34 @@ test("terminals a rebooted machine no longer runs wait until shown", async ({ pa
   await page.waitForTimeout(500);
   expect(await opensOf(hidden)).toBe(false);
 });
+
+test("a session on a machine offers nothing that works on this computer's files", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page, { ports: [{ port: 3000, pid: 42, name: "node" }] });
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const row = page.locator("[data-session-list] [data-row-id]").filter({ hasText: "work" });
+
+  await row.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Copy path" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Open folder" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await page.getByTestId("terminal-tab").first().click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Copy folder path" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Open folder" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // The port is on the Mac, so the panel names it there and links nowhere.
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Resource usage" }).click();
+  const port = page.getByTestId("listen-port");
+  await expect(port).toContainText("mac:3000");
+  await expect(port.getByRole("button", { name: /localhost/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // A duplicate runs on the same machine.
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Duplicate" }).click();
+  await expect(page.locator("[data-session-list] [data-row-id] [data-machine]")).toHaveCount(2);
+});

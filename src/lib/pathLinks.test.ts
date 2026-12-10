@@ -1,5 +1,5 @@
 import { test, expect } from "vitest";
-import { editorArgv, findPaths, locate, resolvePath } from "./pathLinks";
+import { editorArgv, findPaths, locate, resolvePath, urlElsewhere } from "./pathLinks";
 
 const paths = (s: string) => findPaths(s).map((m) => s.slice(m.start, m.end));
 
@@ -69,4 +69,18 @@ test("reads framework, non-ASCII and git diff paths whole", () => {
   expect(findPaths("+++ b/src/foo.ts")[0]).toMatchObject({ path: "src/foo.ts" });
   expect(findPaths("diff --git a/x.ts b/x.ts").map((m) => m.path)).toEqual(["x.ts", "x.ts"]);
   expect(findPaths("cat a/b.ts")[0]).toMatchObject({ path: "a/b.ts" });
+});
+
+test("a remote terminal's files and loopback addresses are not opened here", () => {
+  for (const url of [
+    "http://localhost:3000/",
+    "http://127.0.0.1:8080",
+    "http://0.0.0.0:5173",
+    "http://[::1]:4000",
+    "file:///Users/me/notes.md",
+  ])
+    expect(urlElsewhere("mac", url)).toBe(`${url} is on mac, not this computer`);
+  expect(urlElsewhere("mac", "https://github.com/x")).toBeNull();
+  expect(urlElsewhere("mac", "http://localhost.example.com")).toBeNull();
+  expect(urlElsewhere(undefined, "http://localhost:3000")).toBeNull();
 });
