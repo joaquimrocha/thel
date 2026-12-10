@@ -1,0 +1,116 @@
+import { test, gotoApp, expect, createSession } from "./app";
+import type { Page } from "@playwright/test";
+
+type Mock = Record<string, any>;
+const mock = (page: Page) => page.evaluate(() => (window as unknown as { __MOCK__: Mock }).__MOCK__);
+
+const withMachines = (page: Page) =>
+  page.addInitScript(() => localStorage.setItem("thel.machines", JSON.stringify(["mac"])));
+
+async function openOnMac(page: Page, folder: string) {
+  await page.keyboard.press("Control+Shift+N");
+  await page.getByRole("button", { name: "Machine: This computer" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "mac" }).click();
+  await expect(page.getByRole("button", { name: "Browse for folder" })).toHaveCount(0);
+  await page.getByLabel("Folder on mac").fill(folder);
+}
+
+test("Settings > Machines adds, tests and removes a machine", async ({ page }) => {
+  await gotoApp(page, { machineError: "mac: Permission denied (publickey)." });
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Machines" }).click();
+
+  const host = page.getByLabel("SSH host");
+  await host.fill("-oProxyCommand=x");
+  await expect(page.getByRole("button", { name: "Add machine" })).toBeDisabled();
+  await host.fill("mac");
+  await host.press("Enter");
+  await expect(page.getByTestId("machine-row")).toHaveText(/mac/);
+  expect(await page.evaluate(() => localStorage.getItem("thel.machines"))).toBe('["mac"]');
+
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByRole("status")).toHaveText("mac: Permission denied (publickey).");
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByRole("status")).toHaveText("Connected to thel 0.9.0");
+
+  await page.getByRole("button", { name: "Remove mac" }).click();
+  await expect(page.getByTestId("machine-row")).toHaveCount(0);
+});
+
+test("a session on a machine runs its terminals there", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await createSession(page);
+  expect((await mock(page)).remoteCalls).toBeUndefined();
+
+  await openOnMac(page, "/Users/me/work/");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const row = page.locator("[data-session-list] [data-row-id]").filter({ hasText: "work" });
+  await expect(row.locator("[data-machine]")).toHaveText("mac");
+
+  const pane = page.locator("[data-terminal-pane]").first();
+  await expect(pane.locator(".xterm-helper-textarea")).toBeFocused();
+  const id = (await pane.getAttribute("data-terminal-pane"))!;
+  const spawn = (await mock(page)).spawns[id];
+  expect(spawn).toMatchObject({ machine: "mac", command: "/bin/sh", cwd: "/Users/me/work" });
+  expect(spawn.args).toEqual(["-c", 'exec "${SHELL:-/bin/sh}" -l']);
+
+  await page.keyboard.type("x");
+  await expect
+    .poll(async () => (await mock(page)).remoteCalls)
+    .toContainEqual(["write_session", "mac"]);
+
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const saved = JSON.parse(localStorage.getItem("__store__thel-layout.json") ?? "{}");
+        return saved.layout?.sessions?.map((s: { machine?: string }) => s.machine ?? null);
+      }),
+    )
+    .toEqual([null, "mac"]);
+});
+
+test("a machine's session takes only a full path and starts at home without one", async ({
+  page,
+}) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await openOnMac(page, "~/work");
+  await expect(page.getByText("Type the folder's full path on mac, starting with /.")).toBeVisible();
+  const create = page.getByRole("button", { name: "Create session" });
+  await expect(create).toBeDisabled();
+
+  await page.getByLabel("Folder on mac").fill("");
+  await create.click();
+  const pane = page.locator("[data-terminal-pane]").first();
+  await expect(pane.locator(".xterm")).toBeVisible();
+  const id = (await pane.getAttribute("data-terminal-pane"))!;
+  expect((await mock(page)).spawns[id].args).toEqual(["-c", 'cd; exec "${SHELL:-/bin/sh}" -l']);
+  await expect(page.locator("[data-session-list] [data-row-id]")).toHaveText(/mac/);
+});
+
+test("a restored session on a machine reconnects its terminals there", async ({ page }) => {
+  await page.addInitScript(() => {
+    const term = (id: string) => ({ id, title: "shell", command: "/bin/sh", args: [] });
+    const session = (id: string, machine?: string) => ({
+      id,
+      name: id,
+      cwd: "/work",
+      machine,
+      groups: [{ id: `g${id}`, activeTerminalId: `t${id}`, terminals: [term(`t${id}`)] }],
+      layout: { t: "leaf", group: `g${id}` },
+      activeGroupId: `g${id}`,
+    });
+    const layout = { activeSessionId: "local", sessions: [session("local"), session("remote", "mac")] };
+    if (!localStorage.getItem("__store__thel-layout.json"))
+      localStorage.setItem("__store__thel-layout.json", JSON.stringify({ layout }));
+  });
+  // The local daemon runs nothing, as after a reboot; the Mac's state is
+  // unknown until a terminal there is opened.
+  await gotoApp(page, { freshDaemon: true });
+  await expect
+    .poll(async () => (await mock(page)).spawns?.tremote)
+    .toMatchObject({ machine: "mac" });
+  expect((await mock(page)).spawns.tlocal.machine).toBeUndefined();
+});

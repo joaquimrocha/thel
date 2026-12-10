@@ -1,6 +1,6 @@
 # Remote machines (design)
 
-Status: steps 1 and 2 built; no UI yet (see Steps).
+Status: steps 1 to 3 built (see Steps).
 
 ## Goal
 
@@ -120,17 +120,21 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
 
 ### Data model and UI
 
-- `Session` gets `machine?: string`, absent for local. A session lives on
-  one machine; all its terminals run there. Saved with the layout as
-  today.
-- Machines are saved per profile: id, label, SSH target. No keys or
-  passwords, ever.
+- `Session` gets `machine?: string`, the SSH target, absent for local. A
+  session lives on one machine; all its terminals run there. Saved with
+  the layout as today, so removing a machine from Settings leaves its
+  sessions working.
+- Machines are a list of SSH targets, shared by every profile, as
+  sessions move between profiles. The target is the name: a
+  `~/.ssh/config` host is already short. No keys or passwords, ever.
 - New session dialog: a machine picker next to the folder field. The
-  folder is a remote path, typed as text in the first version.
-- Sidebar: a remote session shows the machine's label. The grouping by
-  folder groups by machine first, so `/work/thel` on two machines does
-  not merge.
-- Settings > Machines: add (SSH target, label), test connection, remove.
+  folder is a full remote path typed as text, or empty for the remote
+  home. No completion, browsing or git there.
+- Sidebar: a remote session shows the machine under its name. Remote
+  sessions get no repo from git, so they never join a local repo group.
+- Settings > Machines: add, test connection, remove.
+- A remote terminal runs `/bin/sh -c 'exec "$SHELL" -l'` there, since
+  this computer's shell path may not exist on the other one.
 
 ### Connection loss
 
@@ -200,7 +204,7 @@ commands, so they work the same for every machine.
 5. Hide the GUI-local features for remote sessions (the table above).
 6. Measure background traffic; add the state-only open mode if needed.
 
-Gaps left by step 2, to close in later steps:
+Gaps left by step 3, to close in later steps:
 
 - `thel session`, its approvals and session notes stay with this
   machine's daemon. A remote client sends no session replay and drops
@@ -216,6 +220,10 @@ Gaps left by step 2, to close in later steps:
 - When a remote link dies, its client stays until a write fails, so until
   then the machine counts as connected and each poll tries an `ssh`.
   Step 4 drops the client when its read loop ends.
+- On restore, every remote terminal counts as running, so its background
+  listener connects at once. A machine that is down leaves those terminals
+  without events until step 4 retries.
+- App launchers (no login shell) refuse to run in a remote session.
 
 ## Decisions
 

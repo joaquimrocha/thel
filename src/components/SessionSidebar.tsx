@@ -14,6 +14,7 @@ import {
   FileText,
   MoreVertical,
   Network,
+  Server,
   ShieldOff,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -1410,7 +1411,10 @@ function SessionRow({
         {/* Indicators share the name's line so the branch line below keeps the
             row's full width. */}
         <div className="flex items-center gap-1">
-          <span className="min-w-0 flex-1 truncate" title={abbreviatePath(session.cwd)}>
+          <span
+            className="min-w-0 flex-1 truncate"
+            title={session.machine ? `${session.machine}:${session.cwd || "~"}` : abbreviatePath(session.cwd)}
+          >
             {displayName}
           </span>
           <div className="-my-0.5 flex shrink-0 items-center gap-0.5">
@@ -1486,6 +1490,12 @@ function SessionRow({
               </span>
             )}
             {session.dirty && <span className="text-amber-500">✱</span>}
+          </span>
+        )}
+        {session.machine && (
+          <span data-machine className="flex items-center gap-1 text-xs text-muted-foreground/80">
+            <Server className="size-3 shrink-0" />
+            <span className="truncate">{session.machine}</span>
           </span>
         )}
       </div>
