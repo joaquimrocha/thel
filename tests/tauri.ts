@@ -112,6 +112,8 @@ function install(config: MockConfig) {
   // (e.g. React StrictMode) replaces the dead one. A test pushes output (e.g. a
   // bell) into a terminal by creation order (see __emitTerminal).
   const termChannels = new Map<string, (m: unknown) => void>();
+  // The machine each terminal was opened on; undefined for this one.
+  const termMachines = new Map<string, string | undefined>();
   // The Channel's registered callback id per terminal. Real Tauri unregisters a
   // channel's callback when the Rust side drops it (close/kill); without doing
   // the same here, every closed terminal's channel closure (which holds the
@@ -201,6 +203,9 @@ function install(config: MockConfig) {
       store.remoteCalls = [...((store.remoteCalls as unknown[]) ?? []), [cmd, machine]];
     }
     switch (cmd) {
+      case "connect_machine":
+        if (m.machineError) throw m.machineError;
+        return "0.9.0";
       case "test_machine":
         if (m.machineError) throw m.machineError;
         return "0.9.0";
@@ -245,6 +250,7 @@ function install(config: MockConfig) {
           const oldCb = termCbIds.get(termId);
           if (oldCb !== undefined) callbacks.delete(oldCb);
           termChannels.set(termId, send);
+          termMachines.set(termId, machine);
           if (typeof ch.id === "number") termCbIds.set(termId, ch.id);
           const delay = m.createSessionDelayMs ?? 0;
           const replay = (args.opts as { replay?: string }).replay;
@@ -691,6 +697,16 @@ function install(config: MockConfig) {
     __exitTerminalById: (id: string, code: number | null) =>
       termChannels.get(id)?.({ kind: "exit", code }),
     __hasTerminalChannel: (id: string) => termChannels.has(id),
+    // The link to `machine` breaks, as when its ssh dies: each of its
+    // terminals hears so and loses its channel. Returns how many did.
+    __loseMachine: (machine: string) => {
+      const ids = [...termMachines].filter(([id, m]) => m === machine && termChannels.has(id)).map(([id]) => id);
+      for (const id of ids) {
+        termChannels.get(id)?.({ kind: "lost" });
+        termChannels.delete(id);
+      }
+      return ids.length;
+    },
     // Drive the OS "close window" flow: run the registered close-requested
     // handler exactly as the @tauri-apps API does. Returns false if no handler
     // is registered yet. The window is "closed" when it then invokes destroy().

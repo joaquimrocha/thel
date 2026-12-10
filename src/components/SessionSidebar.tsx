@@ -21,6 +21,7 @@ import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { useSessions, revertBrokenIcon, sessionTerminals, type Session } from "@/store/sessions";
+import { useMachineLinks } from "@/store/machineLinks";
 import { useNotes } from "@/store/notes";
 import { usePrefs } from "@/store/prefs";
 import { useNotifications } from "@/store/notifications";
@@ -1242,6 +1243,7 @@ function SessionRow({
   const openSessionSettings = useUI((s) => s.openSessionSettings);
   const openUsage = useUI((s) => s.openUsage);
   const openSessionNotes = useUI((s) => s.openSessionNotes);
+  const unreachable = useMachineLinks((s) => !!session.machine && session.machine in s.down);
   const noteText = useNotes((s) => s.notes[session.id]);
   const loadNote = useNotes((s) => s.loadNote);
 
@@ -1392,6 +1394,7 @@ function SessionRow({
               hoverArmed && "hover:bg-secondary/50",
             ),
         highlighted && "ring-1 ring-ring",
+        unreachable && "opacity-60",
         dragging && "opacity-0",
       )}
     >
@@ -1495,7 +1498,10 @@ function SessionRow({
         {session.machine && (
           <span data-machine className="flex items-center gap-1 text-xs text-muted-foreground/80">
             <Server className="size-3 shrink-0" />
-            <span className="truncate">{session.machine}</span>
+            <span className="truncate">
+              {session.machine}
+              {unreachable && " · reconnecting…"}
+            </span>
           </span>
         )}
       </div>

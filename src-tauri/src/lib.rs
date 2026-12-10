@@ -107,6 +107,20 @@ async fn live_terminals(machine: Option<String>, ids: Vec<String>) -> Vec<String
     }
 }
 
+/// Connects to the machine at SSH target `target`, if not connected yet, and
+/// returns the thel version there. The window calls it to bring a lost
+/// machine back.
+#[tauri::command]
+async fn connect_machine(target: String) -> Result<String, String> {
+    #[cfg(unix)]
+    return blocking(move || daemon::connect(&target)).await;
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        Err("remote machines need the session daemon, which this platform lacks".into())
+    }
+}
+
 /// Reaches thel on the machine at SSH target `target` and returns its version.
 #[tauri::command]
 async fn test_machine(target: String) -> Result<String, String> {
@@ -1013,6 +1027,7 @@ pub fn run() {
             terminal_status,
             live_terminals,
             test_machine,
+            connect_machine,
             session_usage,
             stop_port_process,
             watch_sessions,

@@ -24,6 +24,8 @@ import {
 } from "@/lib/ansi";
 import { createClipboardSink } from "@/lib/clipboard";
 import { TerminalPane } from "./TerminalPane";
+import { Button } from "@/components/ui/button";
+import { machineLost, retryMachine, useMachineLinks } from "@/store/machineLinks";
 import { usePrefs } from "@/store/prefs";
 import { terminalScheme } from "@/lib/theme";
 import { TerminalTabs } from "./TerminalTabs";
@@ -185,6 +187,8 @@ export function TerminalArea() {
   const schemeBg = terminalScheme(usePrefs((s) => s.terminalScheme)).background;
   const dimInactive = usePrefs((s) => s.dimInactivePanes);
   const growActive = usePrefs((s) => s.growActivePane);
+  const linkEpoch = useMachineLinks((s) => s.epoch);
+  const linkDown = useMachineLinks((s) => s.down);
   const setActiveGroup = useSessions((s) => s.setActiveGroup);
   useMaximizeAnimation(active);
   // Append-only order of mounted pane ids, so a tab reorder or cross-pane move
@@ -316,9 +320,12 @@ export function TerminalArea() {
               ))}
             {ordered.map(({ terminal, group, rect: r, visible, focused }) => {
               const dimmed = dimInactive && visible && !focused && !session.maximized;
+              const machine = session.machine;
               return (
                 <div
-                  key={terminal.id}
+                  // A machine coming back remounts its panes, which reattach
+                  // with a fresh screen.
+                  key={machine ? `${terminal.id}:${linkEpoch[machine] ?? 0}` : terminal.id}
                   data-terminal-pane={terminal.id}
                   data-dimmed={dimmed || undefined}
                   // Clicking a pane focuses its group (the chrome underneath can't
@@ -337,6 +344,9 @@ export function TerminalArea() {
                   }}
                 >
                   <TerminalPane terminal={terminal} visible={visible} focused={focused} />
+                  {machine && machine in linkDown && visible && (
+                    <MachineDown machine={machine} error={linkDown[machine]} />
+                  )}
                 </div>
               );
             })}
@@ -362,7 +372,26 @@ export function TerminalArea() {
   );
 }
 
-type ListenedTerminal = Pick<Terminal, "id" | "command" | "args" | "cwd">;
+type ListenedTerminal = Pick<Terminal, "id" | "command" | "args" | "cwd"> & { machine?: string };
+
+/** Over a pane whose machine can't be reached: the last screen stays under
+ * it, dimmed, while the window retries. */
+function MachineDown({ machine, error }: { machine: string; error: string }) {
+  return (
+    <div
+      data-testid="machine-down"
+      className="absolute inset-2 z-10 flex flex-col items-center justify-center gap-2 bg-background/70 p-4 text-center"
+    >
+      <p className="flex items-center gap-2 text-sm">
+        <Loader2 className="size-4 animate-spin" /> Reconnecting to {machine}…
+      </p>
+      {error && <p className="max-w-md whitespace-pre-wrap text-xs text-muted-foreground">{error}</p>}
+      <Button variant="outline" size="sm" onClick={() => void retryMachine(machine)}>
+        Retry now
+      </Button>
+    </div>
+  );
+}
 
 /** The terminals no pane shows, with only the fields a listener reads. The
  * array and each entry keep their identity while those fields stay the same,
@@ -379,9 +408,9 @@ function useBackgroundTerminals(): ListenedTerminal[] {
           if (t.dormant || (sessionActive && paneShows(session, group, t))) continue;
           const o = old.get(t.id);
           next.push(
-            o && o.command === t.command && o.args === t.args && o.cwd === t.cwd
+            o && o.command === t.command && o.args === t.args && o.cwd === t.cwd && o.machine === session.machine
               ? o
-              : { id: t.id, command: t.command, args: t.args, cwd: t.cwd },
+              : { id: t.id, command: t.command, args: t.args, cwd: t.cwd, machine: session.machine },
           );
         }
       }
@@ -395,10 +424,14 @@ function useBackgroundTerminals(): ListenedTerminal[] {
 
 function DaemonBackgroundListeners() {
   const terminals = useBackgroundTerminals();
+  const epoch = useMachineLinks((s) => s.epoch);
   return (
     <>
       {terminals.map((terminal) => (
-        <DaemonTerminalListener key={terminal.id} terminal={terminal} />
+        <DaemonTerminalListener
+          key={terminal.machine ? `${terminal.id}:${epoch[terminal.machine] ?? 0}` : terminal.id}
+          terminal={terminal}
+        />
       ))}
     </>
   );
@@ -499,11 +532,16 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
           setPorts(terminal.id, msg.ports);
         } else if (msg.kind === "idle") {
           setIdle(terminal.id, msg.idle);
+        } else if (msg.kind === "lost") {
+          if (terminal.machine) machineLost(terminal.machine);
         } else {
           closeTerminal(terminal.id);
         }
       },
-    ).catch((e) => console.error("background terminal attach failed", e));
+    ).catch((e) => {
+      if (terminal.machine) machineLost(terminal.machine, String(e));
+      else console.error("background terminal attach failed", e);
+    });
 
     return () => {
       closed = true;
