@@ -2981,6 +2981,12 @@ const BRIDGE_ANSWER: Duration = Duration::from_secs(20);
 
 type Bridged = (std::process::ChildStdout, std::process::ChildStdin, String, Ssh);
 
+/// Reaches the daemon on `target` once, over a fresh SSH connection, and
+/// returns the thel version running there, or why it could not.
+pub fn test_machine(target: &str) -> Result<String, String> {
+    ssh_connect(target).map(|(_, _, build, _)| build)
+}
+
 /// Runs `thel bridge` on `target` over SSH and handshakes through it. OpenSSH
 /// does the auth, from the user's keys and `~/.ssh/config`; a key with a
 /// passphrase must be in the agent, as nothing can ask for it.
