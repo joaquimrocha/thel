@@ -151,3 +151,39 @@ test("a machine that can't be reached is tried again when shown again", async ({
   await rows.filter({ hasText: "work" }).click();
   await expect.poll(opens).toBeGreaterThan(failed);
 });
+
+const loseMac = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __TAURI_INTERNALS__: { __loseMachine(m: string): number } }).__TAURI_INTERNALS__.__loseMachine(
+      "mac",
+    ),
+  );
+
+test("a lost machine dims its sessions, retries, and reattaches once back", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const row = page.locator("[data-session-list] [data-row-id]").filter({ hasText: "work" });
+  await expect(row.locator("[data-machine]")).toHaveText("mac");
+  const opens = async () =>
+    ((await mock(page)).remoteCalls ?? []).filter((c: string[]) => c[0] === "create_session").length;
+  await expect.poll(opens).toBeGreaterThan(0);
+
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = "mac: Network is unreachable"));
+  const before = await opens();
+  expect(await loseMac(page)).toBeGreaterThan(0);
+  const down = page.getByTestId("machine-down");
+  await expect(down).toContainText("Reconnecting to mac…");
+  await expect(row.locator("[data-machine]")).toHaveText("mac · reconnecting…");
+  // The first retry, a second later, fails and shows why.
+  await expect(down).toContainText("mac: Network is unreachable");
+  expect(await opens()).toBe(before);
+
+  await expect(down.getByRole("button", { name: "Retry now" })).toBeVisible();
+  // The next retry, two seconds after the first, finds it back.
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
+  await expect(down).toHaveCount(0);
+  await expect(row.locator("[data-machine]")).toHaveText("mac");
+  await expect.poll(opens).toBeGreaterThan(before);
+});

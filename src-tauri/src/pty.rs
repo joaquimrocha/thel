@@ -38,6 +38,9 @@ pub enum TermMsg {
     // The tab has run nothing but its shell for a while, or stopped doing so.
     Idle { idle: bool },
     Exit { code: Option<i32> },
+    // The link to the tab's machine broke. The tab may still run there; a
+    // new open reattaches it once the machine is back.
+    Lost,
 }
 
 /// Polled state of a terminal. `busy` = a foreground command is running (vs an

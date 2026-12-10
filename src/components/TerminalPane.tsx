@@ -31,6 +31,7 @@ import {
   type Terminal as TerminalTab,
 } from "@/store/sessions";
 import { ActionTooltip } from "./ActionTooltip";
+import { machineLost } from "@/store/machineLinks";
 import { useUI } from "@/store/ui";
 import { onSplitDragEnd, splitDragging } from "@/lib/splitDrag";
 import { notify, useNotifications } from "@/store/notifications";
@@ -1047,6 +1048,9 @@ export const TerminalPane = memo(function TerminalPane({
           useSessions.getState().setIdle(tab.id, msg.idle);
         } else if (msg.kind === "agentsession") {
           useSessions.getState().reportAgentSession(tab.id, msg.agent, msg.session, msg.source);
+        } else if (msg.kind === "lost") {
+          const machine = terminalMachine(tab.id);
+          if (machine) machineLost(machine);
         } else {
           handleExit();
         }
@@ -1059,9 +1063,11 @@ export const TerminalPane = memo(function TerminalPane({
         if (closed) return;
         setAttached(true);
         term.write(`\r\n\x1b[31mfailed to start session: ${e}\x1b[0m\r\n`);
-        // The terminal may still run on an unreachable machine; showing it
-        // again tries again.
-        if (!terminalMachine(tab.id)) markExited(tab.id, null);
+        // The terminal may still run on an unreachable machine, which is
+        // retried until it is back.
+        const machine = terminalMachine(tab.id);
+        if (machine) machineLost(machine, String(e));
+        else markExited(tab.id, null);
       });
 
     // Once the user types into a terminal, its bells become real "wants

@@ -1,6 +1,6 @@
 # Remote machines (design)
 
-Status: steps 1 to 3 built (see Steps).
+Status: steps 1 to 4 built (see Steps).
 
 ## Goal
 
@@ -138,12 +138,19 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
 
 ### Connection loss
 
-- When the bridge dies, the machine's sessions stay in the sidebar,
-  dimmed, with their last known state. Their panes show "Reconnecting to
-  <host>..." over the last screen.
-- Retry with backoff: 1 s, doubling, up to 2 min. A wake from sleep or a
-  network change retries at once. Every reconnect replays the screens as
-  a daemon restart does today, so nothing new is needed on the daemon.
+- When the bridge dies (ssh's keepalive gives up after about 45 s of
+  silence), each terminal routed through it gets a `lost` message and
+  the machine's client is dropped. A failed open does the same. The
+  machine's sessions stay in the sidebar, dimmed, and their panes show
+  "Reconnecting to <host>..." over the last screen.
+- Retry with backoff: 1 s, doubling, up to 2 min. Coming back online or
+  to the window retries at once, and so does "Retry now". Once back, the
+  machine's panes and listeners remount and reattach, which replays
+  their screens, so nothing new is needed on the daemon.
+- For 2 s after a failed connect, other opens to that machine fail at
+  once with the same error, so a restore's opens don't each wait out
+  their own `ssh`.
+- A tab closed while its machine is down is killed on the next connect.
 - The bridge stays up while any session of that machine is in the
   window, shown or not, since background sessions still need busy and
   notification events. Unlike Herdr, it does not close when idle.
@@ -208,7 +215,7 @@ commands, so they work the same for every machine.
 5. Hide the GUI-local features for remote sessions (the table above).
 6. Measure background traffic; add the state-only open mode if needed.
 
-Gaps left by step 3, to close in later steps:
+Gaps left by step 4, to close in later steps:
 
 - `thel session`, its approvals and session notes stay with this
   machine's daemon. A remote client sends no session replay and drops
@@ -219,17 +226,11 @@ Gaps left by step 3, to close in later steps:
 - Each remote query (busy, usage, cwd, stop a listener) runs its own
   `ssh ... thel bridge` over the shared SSH connection, and only while the
   machine is connected.
-- Closing a remote tab while its machine is unreachable leaves it running
-  there.
-- When a remote link dies, its client stays until a write fails, so until
-  then the machine counts as connected and each poll tries an `ssh`.
-  Step 4 drops the client when its read loop ends.
+- A tab closed while its machine is down is only killed if this window
+  connects to that machine again.
 - On restore, every remote terminal counts as running, so its background
   listener connects at once. A machine that is down leaves those terminals
   without events until step 4 retries.
-- Opens to an unreachable machine wait for each other: every one tries
-  its own SSH connect, up to 20 s each. Step 4 should fail fast after a
-  recent failure.
 - If the remote daemon restarted, every remote terminal starts its
   launcher again at restore, where local ones stay dormant until shown.
 - `thel session` does not list remote sessions.

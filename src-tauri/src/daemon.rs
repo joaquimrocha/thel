@@ -2979,7 +2979,7 @@ fn client(machine: Machine) -> Result<Arc<DaemonClient>, String> {
         None => {
             let (stream, build) = connect_or_spawn()?;
             let reader = stream.try_clone().map_err(|e| e.to_string())?;
-            let c = start_client(reader, Box::new(stream), build, None);
+            let c = start_client(reader, Box::new(stream), build, None, None);
             for cmd in SESSION_REPLAY.lock().commands() {
                 // A failed send leaves this connection broken, and the next call
                 // that uses it drops it and reconnects, which replays again.
@@ -2990,12 +2990,61 @@ fn client(machine: Machine) -> Result<Arc<DaemonClient>, String> {
         // No session replay: the notes dir, window directory and session CLI
         // setting are this machine's.
         Some(target) => {
-            let (r, w, build, ssh) = ssh_connect(target)?;
-            start_client(r, Box::new(w), build, Some(ssh))
+            if let Some((at, e)) = FAILED.lock().get(target) {
+                if at.elapsed() < FAIL_FAST {
+                    return Err(e.clone());
+                }
+            }
+            let (r, w, build, ssh) = ssh_connect(target).inspect_err(|e| {
+                FAILED.lock().insert(target.to_string(), (Instant::now(), e.clone()));
+            })?;
+            FAILED.lock().remove(target);
+            let c = start_client(r, Box::new(w), build, machine, Some(ssh));
+            for id in PENDING_KILLS.lock().remove(target).unwrap_or_default() {
+                let cmd = Command::Kill { id };
+                let _ = c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default());
+            }
+            c
         }
     };
     *g = Some(c.clone());
     Ok(c)
+}
+
+/// How long a failed connect to a machine answers every other open with its
+/// error at once. The opens of a restore queue up behind one another, and
+/// each would otherwise wait out its own `ssh` to a machine that is down.
+const FAIL_FAST: Duration = Duration::from_secs(2);
+
+/// The last failed connect per machine: when it ended, and its error.
+static FAILED: LazyLock<Mutex<HashMap<String, (Instant, String)>>> = LazyLock::new(Default::default);
+
+/// Tabs closed while their machine was unreachable, killed on the next connect.
+static PENDING_KILLS: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
+
+/// Connects to `target`'s daemon if not connected yet, for the window to
+/// reattach that machine's tabs. Returns the thel version running there.
+pub fn connect(target: &str) -> Result<String, String> {
+    Ok(client(Some(target))?.build.clone())
+}
+
+/// Called when `machine`'s link ends: drops its client if `routes` are still
+/// that client's, and tells each terminal routed through it.
+fn link_lost(machine: &str, routes: &Arc<Mutex<HashMap<String, Channel<TermMsg>>>>) {
+    let cell = client_cell(Some(machine));
+    let gone = {
+        let mut g = cell.lock();
+        if g.as_ref().is_some_and(|c| Arc::ptr_eq(&c.routes, routes)) {
+            g.take()
+        } else {
+            None
+        }
+    };
+    drop(gone);
+    let lost: Vec<_> = routes.lock().drain().map(|(_, ch)| ch).collect();
+    for ch in lost {
+        let _ = ch.send(TermMsg::Lost);
+    }
 }
 
 /// The client for a call other than opening a terminal. Locally that is
@@ -3012,12 +3061,13 @@ fn start_client(
     reader: impl Read + AsRawFd + Send + 'static,
     write: Box<dyn Write + Send>,
     build: String,
+    machine: Machine,
     ssh: Option<Ssh>,
 ) -> Arc<DaemonClient> {
     let routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>> = Arc::new(Mutex::new(HashMap::new()));
     let read_routes = routes.clone();
-    let local = ssh.is_none();
-    std::thread::spawn(move || client_read_loop(reader, read_routes, BURST_WINDOW, local));
+    let machine = machine.map(String::from);
+    std::thread::spawn(move || client_read_loop(reader, read_routes, BURST_WINDOW, machine));
     Arc::new(DaemonClient {
         write: Mutex::new(write),
         routes,
@@ -3199,16 +3249,23 @@ pub fn detach(machine: Machine, id: &str) -> Result<(), String> {
 /// Terminate a tab's process and forget it (the user closed the tab, or the
 /// window it belonged to). Without an established connection there is no daemon
 /// holding the tab, so this is a no-op rather than a reason to spawn one.
-// ponytail: a remote tab closed while its machine is unreachable keeps
-// running there; queue the kill for the reconnect if that bites.
+/// A remote tab closed while its machine is unreachable is killed on the
+/// next connect to it.
 pub fn kill(machine: Machine, id: &str) -> Result<(), String> {
     let cached = client_cell(machine).lock().clone();
     let Some(c) = cached else {
+        if let Some(m) = machine {
+            PENDING_KILLS.lock().entry(m.to_string()).or_default().push(id.to_string());
+        }
         return Ok(());
     };
     c.routes.lock().remove(id);
     let cmd = Command::Kill { id: id.to_string() };
-    on_client_error(machine, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
+    let sent = c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default());
+    if let (Err(_), Some(m)) = (&sent, machine) {
+        PENDING_KILLS.lock().entry(m.to_string()).or_default().push(id.to_string());
+    }
+    on_client_error(machine, sent)
 }
 
 /// Connect, handshake, send one command. A short-lived connection of its own
@@ -3569,12 +3626,16 @@ fn readable_within(fd: RawFd, timeout: Duration) -> bool {
     unsafe { libc::poll(&mut p, 1, ms) > 0 }
 }
 
+/// Routes one daemon connection's frames to its terminals until it ends.
+/// `machine` is the SSH target for another machine's daemon, None for this
+/// one's.
 fn client_read_loop(
     r: impl Read + AsRawFd,
     routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>>,
     window: Duration,
-    local: bool,
+    machine: Option<String>,
 ) {
+    let local = machine.is_none();
     let fd = r.as_raw_fd();
     let mut r = io::BufReader::with_capacity(COALESCE_MAX, r);
     let mut last_flush = Instant::now() - window;
@@ -3682,6 +3743,9 @@ fn client_read_loop(
             },
             _ => break, // EOF / error: daemon gone
         }
+    }
+    if let Some(m) = machine {
+        link_lost(&m, &routes);
     }
 }
 
@@ -4406,9 +4470,10 @@ mod tests {
 
         // What ssh_connect hands over, with the bridge standing in for ssh.
         let (mut tx, mut rx) = bridged(&d);
+        let link = tx.try_clone().unwrap();
         let build = handshake(&mut rx, &mut tx, None).unwrap();
         rx.set_read_timeout(None).unwrap();
-        *client_cell(mac).lock() = Some(start_client(rx, Box::new(tx), build, None));
+        *client_cell(mac).lock() = Some(start_client(rx, Box::new(tx), build, mac, None));
         let got = Arc::new(Mutex::new(String::new()));
         let sink = got.clone();
         let ch = Channel::new(move |body| {
@@ -4434,7 +4499,16 @@ mod tests {
         until("the remote tab's output", || got.lock().contains("got-hi"));
         assert!(input(Some("another-mac"), "r", b"x").is_err());
 
-        *client_cell(mac).lock() = None;
+        // The link breaks, as when ssh dies: the tab hears of it, the
+        // machine is no longer connected, and the tab keeps running there.
+        link.shutdown(std::net::Shutdown::Both).unwrap();
+        until("the lost link", || got.lock().contains(r#"{"kind":"lost"}"#));
+        assert!(client_cell(mac).lock().is_none());
+        assert!(input(mac, "r", b"x").unwrap_err().contains("not connected"));
+        assert!(d.tabs.lock().contains_key("r"));
+
+        kill(mac, "r").unwrap();
+        assert_eq!(PENDING_KILLS.lock().remove("test-mac"), Some(vec!["r".to_string()]));
         d.kill("r");
     }
 
@@ -5787,7 +5861,7 @@ mod tests {
         let (mut w, r) = UnixStream::pair().unwrap();
         w.write_all(&wire).unwrap();
         drop(w);
-        client_read_loop(r, routes, BURST_WINDOW, true);
+        client_read_loop(r, routes, BURST_WINDOW, None);
         let got = got.lock();
         let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
         assert_eq!(
@@ -5824,7 +5898,7 @@ mod tests {
         let count = frames.len();
         let writer = std::thread::spawn(move || frames.iter().for_each(|f| w.write_all(f).unwrap()));
         let t = Instant::now();
-        client_read_loop(r, routes, BURST_WINDOW, true);
+        client_read_loop(r, routes, BURST_WINDOW, None);
         writer.join().unwrap();
         eprintln!(
             "[bench_output_burst] {} MB in {count} frames: {} webview messages, {:?}",
@@ -5849,7 +5923,7 @@ mod tests {
         // Wide, so a sleep that overruns, as on macOS CI, can't move a write
         // across it.
         let window = Duration::from_secs(1);
-        let reader = std::thread::spawn(move || client_read_loop(r, routes, window, true));
+        let reader = std::thread::spawn(move || client_read_loop(r, routes, window, None));
         let mut send = |s: &str| w.write_all(&frame_bytes(OUTPUT, &id_payload("a", s.as_bytes()))).unwrap();
         let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
         send("1");
