@@ -1,0 +1,211 @@
+# Remote machines (design)
+
+Status: proposal, nothing built yet.
+
+## Goal
+
+From the thel window on one computer (e.g. Linux), open and use sessions
+that run on another computer (e.g. a Mac) next to the local ones: same
+sidebar, tabs, busy state, notifications, ports and usage. Sessions on the
+remote machine keep running when the window closes, the network drops, or
+the laptop sleeps, as local sessions do today.
+
+Non-goals for the first version:
+
+- Remote git, worktrees, path completion and file drops (see the table
+  below: hidden for remote sessions at first).
+- Remote sessions on the phone and browser pages.
+- Windows, which has no daemon.
+- Anything that listens on a network port. SSH is the only way in.
+
+## Prior art
+
+Herdr, WezTerm and Zed all do the same thing: SSH is only the pipe and the
+login, and the state lives in the tool's own server on the remote machine.
+
+| | Herdr | WezTerm SSH domains | Zed remote |
+|---|---|---|---|
+| Remote side | herdr server owns the panes | `wezterm-mux-server` | headless Zed server |
+| Pipe | OpenSSH, private control socket per attach, keepalives | SSH to the mux's Unix socket | `ssh` ControlMaster, proxy mode starts or reattaches the daemon |
+| Install | uses a compatible binary on the remote PATH, else copies or downloads one, only after asking | by hand | downloads on the remote, or uploads over SSH |
+| Versions | capabilities, not equal versions; never restarts the server on a version difference alone | must match | must match |
+| Network drop | retry with backoff up to 2 min, last state stays visible but dimmed | reattach | reattach |
+
+Herdr's "saved machines" mode is the closest to this design: machines in
+the background send only agent states and notifications, not their screens.
+
+Sources: <https://herdr.dev/docs/persistence-remote/>,
+<https://herdr.dev/docs/connecting-machines/>,
+<https://wezterm.org/multiplexing.html>,
+<https://zed.dev/docs/remote-development>.
+
+## Why it fits thel
+
+The daemon ([daemon.md](daemon.md)) already owns everything that makes a
+session persistent, and most of what the sidebar shows:
+
+- opening, typing, resizing, detaching, killing and reattaching with replay;
+- busy, idle, listening ports, CPU and memory usage, cwd, stopping a
+  listener;
+- `thel notify` forwarding, agent-session events, the session CLI and its
+  approvals.
+
+It runs on macOS. What is missing is a way to reach a daemon that is not on
+this machine's Unix socket, and a GUI that can hold more than one daemon
+connection.
+
+## Design
+
+### Transport: `thel bridge` over SSH
+
+```
+Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── Mac daemon
+```
+
+- `thel bridge` is a new command of the same binary, listed in `--help` as
+  meant for another thel over SSH, so a user can run it by hand when a
+  connection fails. It starts the daemon if none runs, as the GUI does
+  today, then opens a fresh connection to the socket and copies bytes
+  between it and its stdin/stdout. It does not parse frames, so the
+  handshake is the GUI's own.
+- The GUI starts `ssh -T -o BatchMode=yes -o ServerAliveInterval=15
+  -o ServerAliveCountMax=3 -o ControlMaster=auto -o ControlPath=<private
+  dir>/%C -o ControlPersist=60 <host> thel bridge`. The host is anything
+  `~/.ssh/config` knows. Auth, keys, jump hosts and known_hosts stay with
+  OpenSSH. `BatchMode` means a key that needs a passphrase must be in the
+  agent; the error says so.
+- The frame protocol stays as it is. A frame stream over a pipe is the same
+  as over the socket.
+- No agent forwarding, no port forwarding, nothing copied to the remote.
+- `thel` must be on the remote PATH for a non-interactive SSH shell. On
+  macOS the Homebrew cask puts it in `/opt/homebrew/bin`, which a
+  non-login shell may not have, so the GUI also tries
+  `/opt/homebrew/bin/thel` and `/usr/local/bin/thel` before giving up.
+
+### Install and versions
+
+- thel never installs, updates or restarts the remote daemon on its own.
+  A missing `thel` shows "Install thel on <host>" with the brew command.
+  Copying the local binary across does not work between Linux and macOS.
+- The handshake sends `Hello { protocol, build }` and the daemon rejects a
+  different protocol number. Locally that triggers the restart prompt.
+  Remotely it must not: restarting the remote daemon kills its sessions,
+  and the two machines upgrade at different times. First version: on a
+  mismatch the machine shows "thel on <host> is version X, this window
+  needs Y" and stays disconnected.
+- Later, if mismatches turn out common: add a capability list to `Hello`
+  and keep old frames working, as Herdr does. Not needed to start.
+
+### GUI: one client per machine
+
+- `DaemonClient` is a single global today (`client_cell()` in
+  `daemon.rs`). It becomes a map from machine id to client. The local
+  daemon is machine `local` and keeps its current code path.
+- Each remote client owns its `ssh` child process, a writer, and a
+  `client_read_loop` thread on the child's stdout. The read loop is
+  unchanged.
+- Every Tauri command that talks to the daemon (`create_session`,
+  `write_session`, `resize_session`, `close_session`, `session_usage`,
+  `stop_port_process`, `terminal_cwd`, `answer_session`, ...) gets a
+  machine argument. Terminal ids are random, so they stay unique without
+  a host prefix, but routing goes by machine.
+- `SESSION_REPLAY` (the commands replayed on reconnect) becomes per
+  machine.
+
+### Data model and UI
+
+- `Session` gets `machine?: string`, absent for local. A session lives on
+  one machine; all its terminals run there. Saved with the layout as
+  today.
+- Machines are saved per profile: id, label, SSH target. No keys or
+  passwords, ever.
+- New session dialog: a machine picker next to the folder field. The
+  folder is a remote path, typed as text in the first version.
+- Sidebar: a remote session shows the machine's label. The grouping by
+  folder groups by machine first, so `/work/thel` on two machines does
+  not merge.
+- Settings > Machines: add (SSH target, label), test connection, remove.
+
+### Connection loss
+
+- When the bridge dies, the machine's sessions stay in the sidebar,
+  dimmed, with their last known state. Their panes show "Reconnecting to
+  <host>..." over the last screen.
+- Retry with backoff: 1 s, doubling, up to 2 min. A wake from sleep or a
+  network change retries at once. Every reconnect replays the screens as
+  a daemon restart does today, so nothing new is needed on the daemon.
+- The bridge stays up while any session of that machine is in the
+  window, shown or not, since background sessions still need busy and
+  notification events. Unlike Herdr, it does not close when idle.
+
+### Traffic for sessions you are not looking at
+
+Tabs not on screen already open with `replay: "title"` and keep getting
+busy, idle, ports and notify events. That is what Herdr's background
+machines do. Before building, measure whether such a client still gets
+`OUTPUT` frames for those tabs. If it does, add a "state only" open mode,
+so a remote machine with a few chatty agents does not stream their output
+over a phone hotspot.
+
+### What runs where
+
+| Feature | Today | Remote session, first version |
+|---|---|---|
+| Terminal I/O, replay, resize | daemon | works |
+| Busy, idle, agent state, `thel notify` | daemon | works; notifications show on the local desktop |
+| Ports, CPU and memory, stop listener | daemon | works |
+| Session CLI (`thel session ...`) and approvals | daemon, approval in the window | works; the approval dialog names the machine |
+| cwd | daemon | works |
+| Notes | GUI (`read_note`, `write_note`), daemon watch | stay local; notes are about the session, not the files |
+| Git branch, merged mark, branch states | GUI (`git::*`) | hidden |
+| Worktrees, create folder | GUI (`git::*`) | hidden |
+| Folder picker, path completion | GUI (`complete_dir`, `dir_exists`) | typed path, checked on open |
+| Drop files into a terminal, paste images | GUI paths | disabled; later, copy to a remote temp file as Herdr does |
+| Open `localhost:PORT` | GUI (`open_url`) | hidden; later, an `ssh -L` forward on demand |
+| Launchers | GUI starts them in the local daemon | run on the session's machine; the cwd is a remote path |
+| Resource panel | daemon usage | remote sessions under the machine's name |
+| Phone and browser pages | GUI web server | remote sessions not shown |
+
+Later versions can move git and path completion behind new daemon
+commands, so they work the same for every machine.
+
+### Security
+
+- Nothing new listens anywhere. The remote daemon keeps its 0700 runtime
+  dir, 0600 socket and peer uid check; the bridge connects as the SSH
+  user, who is the daemon's owner.
+- Whoever can SSH into the Mac as that user can already run commands
+  there, so the bridge grants nothing new.
+- The local GUI trusts output and events from the remote daemon as much
+  as from the local one. The notify command runs for remote sessions too,
+  with `THEL_MACHINE` set to the machine's label (empty for local), so the
+  user's command can filter. Remote output only picks the message text,
+  passed in the environment as for local sessions, never in the command
+  line.
+- No agent forwarding by default. Users who want git over SSH on the
+  remote set it in `~/.ssh/config` themselves.
+
+## Steps
+
+1. `thel bridge`, plus a test that runs the GUI side against
+   `sh -c 'thel bridge'` with its own runtime dir (no real SSH needed).
+2. Per-machine clients in `daemon.rs` and the machine argument on the
+   Tauri commands. No UI yet; existing tests must pass unchanged.
+3. `Session.machine`, persistence, Settings > Machines, the picker in the
+   new session dialog, sidebar label and grouping. Playwright tests on
+   the mock backend with a fake second machine.
+4. Disconnect, dim, backoff, reconnect. A test that kills the bridge.
+5. Hide the GUI-local features for remote sessions (the table above).
+6. Measure background traffic; add the state-only open mode if needed.
+
+## Decisions
+
+- Notify commands run for remote sessions, with `THEL_MACHINE` set.
+- Launchers follow the session: they run on the machine of the session
+  they start in, and their folder is a path on that machine.
+- Versions: same protocol number, as locally. No capability list until
+  mismatches turn out common.
+- The Mac's own thel window and another machine's window may show the
+  same Mac sessions at once. The daemon already supports several clients
+  per tab (size and query-reply rules in [daemon.md](daemon.md)). Step 1
+  adds a test for two clients on one tab through the bridge.
