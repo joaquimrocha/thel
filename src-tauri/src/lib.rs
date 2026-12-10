@@ -107,6 +107,18 @@ async fn live_terminals(machine: Option<String>, ids: Vec<String>) -> Vec<String
     }
 }
 
+/// Reaches thel on the machine at SSH target `target` and returns its version.
+#[tauri::command]
+async fn test_machine(target: String) -> Result<String, String> {
+    #[cfg(unix)]
+    return blocking(move || daemon::test_machine(&target)).await;
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        Err("remote machines need the session daemon, which this platform lacks".into())
+    }
+}
+
 /// CPU time, memory and listening ports of each terminal's process tree.
 /// Sampled only while the usage panel is open; the /proc walk runs off the
 /// main thread, where it would compete with terminal input.
@@ -1000,6 +1012,7 @@ pub fn run() {
             close_session,
             terminal_status,
             live_terminals,
+            test_machine,
             session_usage,
             stop_port_process,
             watch_sessions,
