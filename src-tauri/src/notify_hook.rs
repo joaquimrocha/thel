@@ -33,6 +33,7 @@ pub const SAMPLE: &[(&str, &str)] = &[
     ("THEL_SESSION", "test"),
     ("THEL_TERMINAL", "test"),
     ("THEL_COUNT", "1"),
+    ("THEL_MACHINE", ""),
 ];
 
 /// Keeps only names matching `THEL_[A-Z_]+`, drops control characters (C0,

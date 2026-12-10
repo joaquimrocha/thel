@@ -127,6 +127,7 @@ export function notify(
         body: kindLabel(kind, detail),
         sessionId: s.id,
         terminalId,
+        machine: s.machine ?? "",
       });
       return;
     }

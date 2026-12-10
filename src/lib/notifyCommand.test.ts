@@ -32,6 +32,7 @@ const item = (body: string) => ({
   body,
   sessionId: "s",
   terminalId: "t",
+  machine: "",
 });
 
 beforeEach(() => {
@@ -79,6 +80,7 @@ describe("notification command", () => {
       THEL_BODY: "a",
       THEL_COUNT: "1",
       THEL_KIND: "message",
+      THEL_MACHINE: "",
     });
   });
 
@@ -92,6 +94,16 @@ describe("notification command", () => {
     queueNotifyCommand({ ...item("b"), terminalId: "t 1" });
     await vi.advanceTimersByTimeAsync(10_000);
     expect(calls[1].args.vars.THEL_URL).toBe("https://box.tail1.ts.net:7339/#/t/t%201");
+  });
+
+  it("names the machine of a remote session, with no page link", async () => {
+    const { queueNotifyCommand } = await load();
+    focus.focused = false;
+    web.url = "https://box.tail1.ts.net:7339/";
+    queueNotifyCommand({ ...item("a"), machine: "mac" });
+    await vi.advanceTimersByTimeAsync(1_200);
+    expect(calls[0].args.vars.THEL_MACHINE).toBe("mac");
+    expect(calls[0].args.vars).not.toHaveProperty("THEL_URL");
   });
 
   it("skips a terminal on screen on the browser page", async () => {

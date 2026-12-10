@@ -132,7 +132,8 @@ thel runs it with `/bin/sh -c`, with the notification in these variables:
 | `THEL_KIND` | `bell`, `idle` (command finished), `waiting` (agent waiting) or `message` |
 | `THEL_SESSION`, `THEL_TERMINAL` | the session and terminal ids |
 | `THEL_COUNT` | how many notifications this run stands for |
-| `THEL_URL` | the terminal on thel's [browser page](phone.md), while browser access is on; unset otherwise |
+| `THEL_MACHINE` | the SSH host of a [remote session](remote-machines.md); empty for this computer |
+| `THEL_URL` | the terminal on thel's [browser page](phone.md), while browser access is on and the session is on this computer; unset otherwise |
 
 With browser access on, a tap on the push can open the terminal on your
 phone:

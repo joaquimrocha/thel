@@ -211,8 +211,8 @@ commands, so they work the same for every machine.
   there, so the bridge grants nothing new.
 - The local GUI trusts output and events from the remote daemon as much
   as from the local one. The notify command runs for remote sessions too,
-  with `THEL_MACHINE` set to the machine's label (empty for local), so the
-  user's command can filter. Remote output only picks the message text,
+  with `THEL_MACHINE` set to the machine's SSH host (empty for local), so
+  the user's command can filter. Remote output only picks the message text,
   passed in the environment as for local sessions, never in the command
   line.
 - No agent forwarding by default. Users who want git over SSH on the
@@ -237,6 +237,8 @@ Gaps left by step 5, to close in later steps:
   machine's daemon. A remote client sends no session replay and drops
   those events. `thel notify` in a remote terminal does reach the window,
   as an event of that terminal.
+- The notify command gets no `THEL_URL` for a remote session, as the
+  browser page does not list it.
 - Agent plugin placeholders are not filled in for remote terminals: the
   plugin files are on this machine.
 - Each remote query (busy, usage, cwd, stop a listener) runs its own
@@ -253,7 +255,6 @@ Gaps left by step 5, to close in later steps:
 - The browser page does not list remote sessions.
 - A drop is only noticed when ssh's keepalive gives up, about 45 s;
   input typed meanwhile is lost.
-- `THEL_MACHINE` is not set yet for the notify command.
 - App launchers (no login shell) refuse to run in a remote session. The
   agent's own resume (without a launcher resume command) is skipped there,
   as its plugin files are on this computer.

@@ -9,6 +9,8 @@ export interface NotifyCommandItem {
   body: string;
   sessionId: string;
   terminalId: string;
+  /** The SSH target the session runs on, "" for this computer. */
+  machine: string;
 }
 
 // A burst (several terminals finishing at once) becomes one run.
@@ -78,7 +80,9 @@ async function flush(): Promise<void> {
       THEL_SESSION: last.sessionId,
       THEL_TERMINAL: last.terminalId,
       THEL_COUNT: String(items.length),
-      ...(page && { THEL_URL: `${page}#/t/${encodeURIComponent(last.terminalId)}` }),
+      THEL_MACHINE: last.machine,
+      // The browser page lists only this computer's sessions.
+      ...(page && !last.machine && { THEL_URL: `${page}#/t/${encodeURIComponent(last.terminalId)}` }),
     },
   }).catch((e) => console.warn("[thel] notification command:", e));
 }
