@@ -184,8 +184,8 @@ export function killTerminalWindow(id: string) {
 export const spawnDetached = (command: string, args: string[], cwd?: string) =>
   invoke<void>("spawn_detached", { command, args, cwd });
 
-/** Reaches thel on the machine at SSH target `target` over a fresh SSH
- * connection. Resolves to its version; rejects with what went wrong. */
+/** Reaches thel on the machine at SSH target `target` over SSH, through a
+ * shared connection if one is open. Resolves to its version; rejects with what went wrong. */
 export const testMachine = (target: string) => invoke<string>("test_machine", { target });
 
 /** Probe the session daemon at startup: "ok" | "skew" (incompatible version
