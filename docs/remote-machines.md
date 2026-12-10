@@ -152,9 +152,11 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
   once with the same error, so a restore's opens don't each wait out
   their own `ssh`.
 - A tab closed while its machine is down is killed on the next connect.
+  The window keeps retrying for that even once no session uses the
+  machine. The queue is in memory, so quitting thel before then forgets
+  those kills.
 - On reconnect, terminals the machine no longer runs (it rebooted) wait
-  until shown, as after a reboot here. Retries stop once no session of
-  the window uses the machine.
+  until shown, as after a reboot here.
 - A lost link stops the waiting-for-input guess for its terminals, which
   would otherwise read the silence as an agent waiting.
 - The bridge stays up while any session of that machine is in the
@@ -237,8 +239,8 @@ Gaps left by step 5, to close in later steps:
 - Each remote query (busy, usage, cwd, stop a listener) runs its own
   `ssh ... thel bridge` over the shared SSH connection, and only while the
   machine is connected.
-- A tab closed while its machine is down is only killed if this window
-  connects to that machine again.
+- Kills queued for a machine that is down are lost if thel quits before
+  it is back.
 - On restore, every remote terminal counts as running, so its background
   listener connects at once. A machine that is down leaves those terminals
   without events until step 4 retries.

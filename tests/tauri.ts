@@ -196,7 +196,7 @@ function install(config: MockConfig) {
   // --- app commands ---
   function appInvoke(cmd: string, args: Record<string, unknown>): unknown {
     const m = (w.__MOCK__ || {}) as MockConfig;
-    const machine = (args.machine ?? (args.opts as { machine?: string } | undefined)?.machine) as
+    const machine = (args.machine ?? args.target ?? (args.opts as { machine?: string } | undefined)?.machine) as
       | string
       | undefined;
     // Each call sent to another machine's daemon: [command, machine].

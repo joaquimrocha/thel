@@ -51,18 +51,12 @@ export async function retryMachine(machine: string) {
   const r = retries.get(machine);
   if (!r || r.trying) return;
   window.clearTimeout(r.timer);
-  const terminals = terminalsOn(machine);
-  if (terminals.length === 0) {
-    // ponytail: tabs closed while it was down stay queued for a kill that
-    // only a later session on it sends.
-    retries.delete(machine);
-    const { [machine]: _, ...still } = useMachineLinks.getState().down;
-    useMachineLinks.setState({ down: still });
-    return;
-  }
   r.trying = true;
   try {
+    // Kept up even once no session uses the machine: the connect is what
+    // kills the tabs closed while it was down.
     await connectMachine(machine);
+    const terminals = terminalsOn(machine);
     // After a reboot there, the terminals it no longer runs wait until shown,
     // as after one here, instead of all starting again at once.
     const ids = terminals.filter((t) => !t.exited).map((t) => t.id);
