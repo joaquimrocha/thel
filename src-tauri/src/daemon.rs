@@ -3126,7 +3126,8 @@ fn ssh_connect(target: &str) -> Result<Bridged, String> {
     }
     let mut cmd = std::process::Command::new("ssh");
     cmd.args(["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"])
-        .arg("-o")
+        // Tabs not on screen still get all their output, which compresses well.
+        .args(["-o", "Compression=yes", "-o"])
         .arg(format!("ConnectTimeout={SSH_CONNECT_TIMEOUT_SECS}"));
     // One SSH connection carries the window's link and every query; it goes
     // in the daemon's own private dir.

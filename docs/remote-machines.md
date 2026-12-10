@@ -1,6 +1,6 @@
 # Remote machines (design)
 
-Status: steps 1 to 5 built (see Steps).
+Status: steps 1 to 6 built (see Steps).
 
 ## Goal
 
@@ -69,8 +69,9 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
   between it and its stdin/stdout. It does not parse frames, so the
   handshake is the GUI's own.
 - The GUI starts `ssh -T -o BatchMode=yes -o ServerAliveInterval=15
-  -o ServerAliveCountMax=3 -o ControlMaster=auto -o ControlPath=<private
-  dir>/%C -o ControlPersist=60 <host> thel bridge`. The host is anything
+  -o ServerAliveCountMax=3 -o Compression=yes -o ControlMaster=auto
+  -o ControlPath=<private dir>/%C -o ControlPersist=60 <host> thel
+  bridge`. The host is anything
   `~/.ssh/config` knows. Auth, keys, jump hosts and known_hosts stay with
   OpenSSH. `BatchMode` means a key that needs a passphrase must be in the
   agent; the error says so.
@@ -162,12 +163,21 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
 
 ### Traffic for sessions you are not looking at
 
-Tabs not on screen already open with `replay: "title"` and keep getting
-busy, idle, ports and notify events. That is what Herdr's background
-machines do. Before building, measure whether such a client still gets
-`OUTPUT` frames for those tabs. If it does, add a "state only" open mode,
-so a remote machine with a few chatty agents does not stream their output
-over a phone hotspot.
+Tabs not on screen open with `replay: "title"` and keep getting busy,
+idle, ports and notify events. The title mode only skips the scrollback
+on attach: the daemon sends every output chunk to every subscriber, so a
+background tab streams all its output.
+
+The window needs that output. Its background listener reads the title,
+OSC notifications and progress, the bell, OSC 52 clipboard writes and
+output triggers from it, and guesses "waiting" from its bursts.
+
+So the bridge's ssh compresses instead (`Compression=yes`), and every
+feature keeps working for background remote tabs. If that is still too
+much over a phone hotspot, a "state only" open mode would need the
+daemon to report the title, OSC notifications, progress, bell and
+clipboard itself, and would drop triggers and the waiting guess for
+those tabs.
 
 ### What runs where
 
