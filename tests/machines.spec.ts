@@ -114,3 +114,36 @@ test("a restored session on a machine reconnects its terminals there", async ({ 
     .toMatchObject({ machine: "mac" });
   expect((await mock(page)).spawns.tlocal.machine).toBeUndefined();
 });
+
+test("closing a session on a machine kills its terminals there", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const row = page.locator("[data-session-list] [data-row-id]").filter({ hasText: "work" });
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Close session" }).click();
+  await expect
+    .poll(async () => (await mock(page)).remoteCalls)
+    .toContainEqual(["kill_terminal_window", "mac"]);
+});
+
+test("a machine that can't be reached is tried again when shown again", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page, { machineError: "mac: Connection timed out" });
+  await createSession(page);
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const opens = async () =>
+    ((await mock(page)).remoteCalls ?? []).filter((c: string[]) => c[0] === "create_session").length;
+  await expect.poll(opens).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  const failed = await opens();
+
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
+  const rows = page.locator("[data-session-list] [data-row-id]");
+  await rows.filter({ hasNotText: "work" }).click();
+  await rows.filter({ hasText: "work" }).click();
+  await expect.poll(opens).toBeGreaterThan(failed);
+});
