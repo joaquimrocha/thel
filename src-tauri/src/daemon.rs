@@ -3535,6 +3535,48 @@ fn connect_or_spawn() -> Result<(UnixStream, String), String> {
     Err("thel daemon did not become ready".into())
 }
 
+/// `thel bridge`: starts the daemon if none runs, then passes bytes both ways
+/// between stdin/stdout and a fresh connection to it. A thel window on
+/// another machine runs this over SSH and speaks the frame protocol through
+/// it, handshake included, so a version mismatch reaches that window as is.
+/// Returns the process exit code.
+pub fn bridge() -> i32 {
+    if matches!(probe_existing(), Probe::None) {
+        if let Err(e) = connect_or_spawn() {
+            eprintln!("thel bridge: {e}");
+            return 1;
+        }
+    }
+    let sock = match UnixStream::connect(socket_path()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("thel bridge: {e}");
+            return 1;
+        }
+    };
+    use std::os::fd::AsFd;
+    // Files on fds 0 and 1, not io::Stdout, which holds bytes back until a
+    // newline.
+    let (Ok(input), Ok(output)) = (io::stdin().as_fd().try_clone_to_owned(), io::stdout().as_fd().try_clone_to_owned())
+    else {
+        return 1;
+    };
+    pipe(std::fs::File::from(input), std::fs::File::from(output), sock);
+    0
+}
+
+/// Copies `input` to `sock` and `sock` to `output` until the daemon closes.
+/// The end of `input` half-closes `sock`, so the daemon sees its client
+/// leave and closes in turn.
+fn pipe(mut input: impl Read + Send + 'static, mut output: impl Write, sock: UnixStream) {
+    let Ok(mut w) = sock.try_clone() else { return };
+    std::thread::spawn(move || {
+        let _ = io::copy(&mut input, &mut w);
+        let _ = w.shutdown(Shutdown::Write);
+    });
+    let _ = io::copy(&mut &sock, &mut output);
+}
+
 /// Probe the running daemon for the GUI's startup check: "ok", "skew" (an
 /// incompatible version is running), or "none" (nothing to talk to yet).
 pub fn check() -> &'static str {
@@ -4094,6 +4136,60 @@ mod tests {
         report("agy", a, "turn");
         report("agy", b, "turn");
         assert_eq!(kept().as_deref(), Some(b));
+        d.kill("t");
+    }
+
+    /// A client of `d` through [`pipe`], as `thel bridge` gives a window on
+    /// another machine: the window's ends of the bridge's stdin and stdout.
+    fn bridged(d: &Arc<Daemon>) -> (UnixStream, UnixStream) {
+        let (a, b) = UnixStream::pair().unwrap();
+        let d = d.clone();
+        std::thread::spawn(move || handle_client(a, d));
+        let (stdin_w, stdin_r) = UnixStream::pair().unwrap();
+        let (stdout_w, stdout_r) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || pipe(stdin_r, stdout_w, b));
+        stdout_r.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        (stdin_w, stdout_r)
+    }
+
+    fn output_until(c: &mut UnixStream, text: &str) {
+        let mut seen = Vec::new();
+        while find(&seen, text.as_bytes()).is_none() {
+            let (ty, p) = read_frame(c).unwrap_or_else(|e| panic!("waiting for {text:?}: {e}"));
+            if let (OUTPUT, Some((_, data))) = (ty, parse_id_payload(&p)) {
+                seen.extend_from_slice(data);
+            }
+        }
+    }
+
+    #[test]
+    fn a_window_through_the_bridge_shares_a_tab_with_a_local_one() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "read x; echo got-$x; sleep 30".to_string()];
+        d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
+        let (mut tx, mut rx) = bridged(&d);
+        let hello = Hello { protocol: PROTOCOL_VERSION, build: build_version() };
+        write_frame(&mut tx, CONTROL, &serde_json::to_vec(&hello).unwrap()).unwrap();
+        let (_, p) = read_frame(&mut rx).unwrap();
+        assert!(parse_json::<HelloReply>(&p).unwrap().ok);
+        open_pane(&mut tx, "t", 80, 24);
+        let mut local = connect(&d);
+        open_pane(&mut local, "t", 80, 24);
+
+        type_into(&mut tx, "t", b"hi\r");
+        output_until(&mut rx, "got-hi");
+        output_until(&mut local, "got-hi");
+
+        // The remote window going away (its SSH closing stdin) ends the
+        // bridge, and the tab keeps running for the local one.
+        drop(tx);
+        let end = loop {
+            if let Err(e) = read_frame(&mut rx) {
+                break e;
+            }
+        };
+        assert_eq!(end.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(d.tabs.lock().contains_key("t"));
         d.kill("t");
     }
 
