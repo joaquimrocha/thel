@@ -1297,11 +1297,15 @@ function SessionRow({
           label: "Copy path",
           run: () => copyFolderPath(session.cwd!),
         },
-        {
-          label: "Open folder",
-          leavesFocus: true,
-          run: () => openFolder(session.cwd!),
-        },
+        ...(session.machine
+          ? []
+          : [
+              {
+                label: "Open folder",
+                leavesFocus: true,
+                run: () => openFolder(session.cwd!),
+              },
+            ]),
       ]
     : [];
   const port = session.port;
@@ -1311,7 +1315,12 @@ function SessionRow({
     ? [
         {
           label: "Duplicate",
-          run: () => void createSessionInDir({ cwd: session.cwd!, repoRoot: session.repoRoot }),
+          run: () =>
+            void createSessionInDir({
+              cwd: session.cwd!,
+              repoRoot: session.repoRoot,
+              machine: session.machine,
+            }),
         },
       ]
     : [];
