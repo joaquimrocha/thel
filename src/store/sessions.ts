@@ -490,7 +490,9 @@ export interface SessionState {
   setPorts: (terminalId: string, ports: ListenPort[]) => void;
   setIdle: (terminalId: string, value: boolean) => void;
   // Waking a terminal lets it start, and keeps a later markDormant off it.
-  markDormant: (terminalIds: string[]) => void;
+  // With `force`, also the ones woken before, as when their machine lost
+  // them.
+  markDormant: (terminalIds: string[], force?: boolean) => void;
   // Ends the programs of session `id` and leaves its terminals dormant, so
   // they start again, resuming agents, when it is shown. Shows the nearest
   // session that runs something instead, if `id` is on screen.
@@ -1064,11 +1066,11 @@ export const useSessions = create<SessionState>((set, get) => ({
     });
     for (const t of live) void killTerminalWindow(t);
   },
-  markDormant: (terminalIds) =>
+  markDormant: (terminalIds, force) =>
     set((s) => {
       const ids = new Set(terminalIds);
       const sessions = updateTerminals(s.sessions, (t) =>
-        ids.has(t.id) && t.dormant === undefined ? { ...t, dormant: true } : t,
+        ids.has(t.id) && (force ? !t.dormant : t.dormant === undefined) ? { ...t, dormant: true } : t,
       );
       return sessions === s.sessions ? s : { sessions };
     }),

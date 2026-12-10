@@ -151,6 +151,11 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
   once with the same error, so a restore's opens don't each wait out
   their own `ssh`.
 - A tab closed while its machine is down is killed on the next connect.
+- On reconnect, terminals the machine no longer runs (it rebooted) wait
+  until shown, as after a reboot here. Retries stop once no session of
+  the window uses the machine.
+- A lost link stops the waiting-for-input guess for its terminals, which
+  would otherwise read the silence as an agent waiting.
 - The bridge stays up while any session of that machine is in the
   window, shown or not, since background sessions still need busy and
   notification events. Unlike Herdr, it does not close when idle.
@@ -230,6 +235,9 @@ Gaps left by step 4, to close in later steps:
 - If the remote daemon restarted, every remote terminal starts its
   launcher again at restore, where local ones stay dormant until shown.
 - `thel session` does not list remote sessions.
+- The browser page does not list remote sessions.
+- A drop is only noticed when ssh's keepalive gives up, about 45 s;
+  input typed meanwhile is lost.
 - App launchers (no login shell) refuse to run in a remote session.
 
 ## Decisions
