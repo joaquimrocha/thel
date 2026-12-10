@@ -69,39 +69,42 @@ async fn create_session(opts: CreateOpts, on_data: Channel<TermMsg>) -> Result<(
     blocking(move || pty::create(opts, on_data)).await
 }
 
+// In the terminal commands, `machine` is the SSH target of the machine whose
+// daemon runs the terminal, left out for this machine.
+
 #[tauri::command]
-async fn write_session(id: String, data: String) -> Result<(), String> {
-    blocking(move || pty::write(&id, &data)).await
+async fn write_session(machine: Option<String>, id: String, data: String) -> Result<(), String> {
+    blocking(move || pty::write(machine.as_deref(), &id, &data)).await
 }
 
 #[tauri::command]
-async fn resize_session(id: String, cols: u16, rows: u16) -> Result<(), String> {
-    blocking(move || pty::resize(&id, cols, rows)).await
+async fn resize_session(machine: Option<String>, id: String, cols: u16, rows: u16) -> Result<(), String> {
+    blocking(move || pty::resize(machine.as_deref(), &id, cols, rows)).await
 }
 
 #[tauri::command]
-async fn close_session(id: String) -> Result<(), String> {
-    blocking(move || pty::close(&id)).await
+async fn close_session(machine: Option<String>, id: String) -> Result<(), String> {
+    blocking(move || pty::close(machine.as_deref(), &id)).await
 }
 
 #[tauri::command]
-async fn terminal_status(id: String) -> TermStatus {
-    blocking(move || pty::status(&id)).await
+async fn terminal_status(machine: Option<String>, id: String) -> TermStatus {
+    blocking(move || pty::status(machine.as_deref(), &id)).await
 }
 
 /// The ones among `ids` the daemon is running. A restored terminal left out
 /// would start a new process on attach, so the GUI waits until it is shown.
 #[tauri::command]
-async fn live_terminals(ids: Vec<String>) -> Vec<String> {
+async fn live_terminals(machine: Option<String>, ids: Vec<String>) -> Vec<String> {
     #[cfg(unix)]
     return blocking(move || {
-        let live = daemon::statuses();
+        let live = daemon::statuses(machine.as_deref());
         ids.into_iter().filter(|id| live.contains_key(id)).collect()
     })
     .await;
     #[cfg(not(unix))]
     {
-        let _ = ids;
+        let _ = (machine, ids);
         Vec::new()
     }
 }
@@ -110,15 +113,18 @@ async fn live_terminals(ids: Vec<String>) -> Vec<String> {
 /// Sampled only while the usage panel is open; the /proc walk runs off the
 /// main thread, where it would compete with terminal input.
 #[tauri::command]
-async fn session_usage(ids: Vec<String>) -> std::collections::HashMap<String, pty::TabUsage> {
-    blocking(move || pty::usage(&ids)).await
+async fn session_usage(
+    machine: Option<String>,
+    ids: Vec<String>,
+) -> std::collections::HashMap<String, pty::TabUsage> {
+    blocking(move || pty::usage(machine.as_deref(), &ids)).await
 }
 
 /// Stops (SIGTERM) a process listening on a port in `terminal`'s tree, from the
 /// session usage dialog. Errors when the pid no longer listens there.
 #[tauri::command]
-async fn stop_port_process(terminal: String, pid: u32) -> Result<(), String> {
-    blocking(move || pty::stop_listener(&terminal, pid)).await
+async fn stop_port_process(machine: Option<String>, terminal: String, pid: u32) -> Result<(), String> {
+    blocking(move || pty::stop_listener(machine.as_deref(), &terminal, pid)).await
 }
 
 /// Has the daemon send this GUI its `thel session` events: the terminals it
@@ -187,15 +193,15 @@ fn report_window(window: tauri::Window, report: Option<serde_json::Value>) {
 
 /// Permanently destroy a terminal (the user closed the tab, or its window).
 #[tauri::command]
-async fn kill_terminal_window(id: String) {
-    blocking(move || pty::kill_window(&id)).await
+async fn kill_terminal_window(machine: Option<String>, id: String) {
+    blocking(move || pty::kill_window(machine.as_deref(), &id)).await
 }
 
 /// Where a terminal's shell currently is, so a new terminal can open there.
 /// Means a round trip to the daemon over the socket.
 #[tauri::command]
-async fn terminal_cwd(id: String) -> Option<String> {
-    blocking(move || pty::cwd(&id)).await
+async fn terminal_cwd(machine: Option<String>, id: String) -> Option<String> {
+    blocking(move || pty::cwd(machine.as_deref(), &id)).await
 }
 
 /// (Re)build the native macOS menu bar from the frontend's current profile list.

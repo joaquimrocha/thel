@@ -2926,12 +2926,18 @@ impl Scrollback {
     }
 }
 
-// ---- GUI side: a single multiplexed connection to the daemon --------------
+// ---- GUI side: one multiplexed connection per machine's daemon -------------
+
+/// The machine a GUI call is for: None for this one, else an SSH target as
+/// `ssh` takes it (a host or an alias from `~/.ssh/config`).
+pub type Machine<'a> = Option<&'a str>;
 
 struct DaemonClient {
-    write: Mutex<UnixStream>,
+    write: Mutex<Box<dyn Write + Send>>,
     routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>>,
     build: String,
+    /// The `ssh` carrying a remote machine's connection.
+    _ssh: Option<Ssh>,
 }
 
 impl DaemonClient {
@@ -2941,40 +2947,192 @@ impl DaemonClient {
     }
 }
 
-fn client_cell() -> &'static Mutex<Option<Arc<DaemonClient>>> {
-    static C: OnceLock<Mutex<Option<Arc<DaemonClient>>>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(None))
+/// An `ssh ... thel bridge` process, killed when dropped, which ends the
+/// connection it carries.
+struct Ssh(std::process::Child);
+
+impl Drop for Ssh {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
-fn client() -> Result<Arc<DaemonClient>, String> {
-    let mut g = client_cell().lock();
+type ClientCell = Arc<Mutex<Option<Arc<DaemonClient>>>>;
+
+/// The machine's slot for its client. Each machine has its own lock, so an
+/// `ssh` that hangs while connecting holds up only that machine.
+fn client_cell(machine: Machine) -> ClientCell {
+    static C: LazyLock<Mutex<HashMap<Option<String>, ClientCell>>> = LazyLock::new(Default::default);
+    C.lock().entry(machine.map(String::from)).or_default().clone()
+}
+
+/// The machine's client, connecting first if it has none. Locally that also
+/// starts the daemon when none runs.
+fn client(machine: Machine) -> Result<Arc<DaemonClient>, String> {
+    let cell = client_cell(machine);
+    let mut g = cell.lock();
     if let Some(c) = g.as_ref() {
         return Ok(c.clone());
     }
-    let (stream, build) = connect_or_spawn()?;
-    let reader = stream.try_clone().map_err(|e| e.to_string())?;
-    let routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>> = Arc::new(Mutex::new(HashMap::new()));
-    let read_routes = routes.clone();
-    std::thread::spawn(move || client_read_loop(reader, read_routes, BURST_WINDOW));
-    let c = Arc::new(DaemonClient {
-        write: Mutex::new(stream),
-        routes,
-        build,
-    });
-    for cmd in SESSION_REPLAY.lock().commands() {
-        // A failed send leaves this connection broken, and the next call that
-        // uses it drops it and reconnects, which replays again.
-        let _ = c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default());
-    }
+    let c = match machine {
+        None => {
+            let (stream, build) = connect_or_spawn()?;
+            let reader = stream.try_clone().map_err(|e| e.to_string())?;
+            let c = start_client(reader, Box::new(stream), build, None);
+            for cmd in SESSION_REPLAY.lock().commands() {
+                // A failed send leaves this connection broken, and the next call
+                // that uses it drops it and reconnects, which replays again.
+                let _ = c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default());
+            }
+            c
+        }
+        // No session replay: the notes dir, window directory and session CLI
+        // setting are this machine's.
+        Some(target) => {
+            let (r, w, build, ssh) = ssh_connect(target)?;
+            start_client(r, Box::new(w), build, Some(ssh))
+        }
+    };
     *g = Some(c.clone());
     Ok(c)
 }
 
-/// On a write/connection error, drop the cached client so the next call
-/// reconnects (and respawns the daemon if it died).
-fn on_client_error(res: Result<(), String>) -> Result<(), String> {
+/// The client for a call other than opening a terminal. Locally that is
+/// [`client`]. A remote machine is only connected by [`open`], so a dead link
+/// doesn't start an `ssh` per keystroke.
+fn client_in_use(machine: Machine) -> Result<Arc<DaemonClient>, String> {
+    match machine {
+        None => client(None),
+        Some(m) => client_cell(machine).lock().clone().ok_or_else(|| format!("not connected to {m}")),
+    }
+}
+
+fn start_client(
+    reader: impl Read + AsRawFd + Send + 'static,
+    write: Box<dyn Write + Send>,
+    build: String,
+    ssh: Option<Ssh>,
+) -> Arc<DaemonClient> {
+    let routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let read_routes = routes.clone();
+    let local = ssh.is_none();
+    std::thread::spawn(move || client_read_loop(reader, read_routes, BURST_WINDOW, local));
+    Arc::new(DaemonClient {
+        write: Mutex::new(write),
+        routes,
+        build,
+        _ssh: ssh,
+    })
+}
+
+/// What [`handshake`] says when the other end closed or stayed silent.
+const NO_ANSWER: &str = "no answer from thel there; it may be missing or older than `thel bridge`";
+
+/// Sends the hello on a fresh connection and reads the answer: the daemon's
+/// build, or why it refused, for the user. With `wait`, gives up when no
+/// answer starts within it.
+fn handshake<R: Read + AsRawFd>(r: &mut R, w: &mut impl Write, wait: Option<Duration>) -> Result<String, String> {
+    let hello = Hello { protocol: PROTOCOL_VERSION, build: build_version() };
+    write_frame(w, CONTROL, &serde_json::to_vec(&hello).unwrap_or_default()).map_err(|_| NO_ANSWER.to_string())?;
+    if wait.is_some_and(|wait| !readable_within(r.as_raw_fd(), wait)) {
+        return Err(NO_ANSWER.into());
+    }
+    let (ty, p) = read_frame(r).map_err(|_| NO_ANSWER.to_string())?;
+    match (ty, parse_json::<HelloReply>(&p)) {
+        (CONTROL, Some(reply)) if reply.ok => Ok(reply.build),
+        (CONTROL, Some(reply)) if reply.protocol != PROTOCOL_VERSION => Err(format!(
+            "thel there is version {} and speaks protocol {}, this window speaks {PROTOCOL_VERSION}; \
+             update thel so both match",
+            reply.build, reply.protocol
+        )),
+        _ => Err("the thel daemon refused the connection".into()),
+    }
+}
+
+/// How long `ssh` may take to reach a machine before giving up.
+const SSH_CONNECT_TIMEOUT_SECS: u32 = 10;
+
+/// How long the remote daemon may take to answer the hello: the SSH connect,
+/// then starting the daemon there if none runs.
+const BRIDGE_ANSWER: Duration = Duration::from_secs(20);
+
+type Bridged = (std::process::ChildStdout, std::process::ChildStdin, String, Ssh);
+
+/// Runs `thel bridge` on `target` over SSH and handshakes through it. OpenSSH
+/// does the auth, from the user's keys and `~/.ssh/config`; a key with a
+/// passphrase must be in the agent, as nothing can ask for it.
+fn ssh_connect(target: &str) -> Result<Bridged, String> {
+    if target.is_empty() || target.starts_with('-') {
+        return Err(format!("not an SSH host: {target:?}"));
+    }
+    let mut cmd = std::process::Command::new("ssh");
+    cmd.args(["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"])
+        .arg("-o")
+        .arg(format!("ConnectTimeout={SSH_CONNECT_TIMEOUT_SECS}"));
+    // One SSH connection carries the window's link and every query; it goes
+    // in the daemon's own private dir.
+    if dir_is_safe(&runtime_dir()) {
+        cmd.args(["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o"])
+            .arg(format!("ControlPath={}", runtime_dir().join("ssh-%C").display()));
+    }
+    // A non-login shell may not have where thel is installed on its PATH:
+    // ~/.local/bin, Homebrew's bins, or inside the macOS app.
+    cmd.arg("--").arg(target).arg(
+        "PATH=\"$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/thel.app/Contents/MacOS\" \
+         exec thel bridge",
+    );
+    bridge_over(cmd, BRIDGE_ANSWER).map_err(|e| format!("{target}: {e}"))
+}
+
+/// Runs `cmd`, which must end in a `thel bridge`, and handshakes through it,
+/// waiting up to `wait` for the answer. Fails with ssh's own message (what it
+/// printed on stderr) when the bridge never answers.
+fn bridge_over(mut cmd: std::process::Command, wait: Duration) -> Result<Bridged, String> {
+    use io::BufRead;
+    use std::process::Stdio;
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("could not run ssh: {e}"))?;
+    let (Some(mut w), Some(mut r)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err("could not run ssh".into());
+    };
+    // Read for the whole life of the process, so ssh never blocks on a full
+    // pipe or dies on a closed one. The start is kept to explain a failure.
+    let why = Arc::new(Mutex::new(String::new()));
+    let (ended, wait_end) = std::sync::mpsc::channel::<()>();
+    if let Some(stderr) = child.stderr.take() {
+        let why = why.clone();
+        std::thread::spawn(move || {
+            for line in io::BufReader::new(stderr).lines().map_while(Result::ok) {
+                eprintln!("[thel] ssh: {line}");
+                let mut why = why.lock();
+                if why.len() < 2048 {
+                    why.push_str(&line);
+                    why.push('\n');
+                }
+            }
+            drop(ended);
+        });
+    }
+    let ssh = Ssh(child);
+    match handshake(&mut r, &mut w, Some(wait)) {
+        Ok(build) => Ok((r, w, build, ssh)),
+        Err(e) => {
+            drop(ssh);
+            // A process ssh left behind (a shared-connection master) can hold
+            // stderr open, so don't wait for its end for long.
+            let _ = wait_end.recv_timeout(Duration::from_millis(500));
+            let why = why.lock().trim().to_string();
+            Err(if e == NO_ANSWER && !why.is_empty() { why } else { e })
+        }
+    }
+}
+
+/// On a write/connection error, drop the machine's client so the next call
+/// reconnects (and locally, respawns the daemon if it died).
+fn on_client_error(machine: Machine, res: Result<(), String>) -> Result<(), String> {
     if res.is_err() {
-        *client_cell().lock() = None;
+        *client_cell(machine).lock() = None;
     }
     res
 }
@@ -2982,12 +3140,14 @@ fn on_client_error(res: Result<(), String>) -> Result<(), String> {
 /// Establish the daemon connection at GUI startup (spawning if needed) and keep
 /// it open for the GUI's lifetime. Returns the daemon's build string.
 pub fn ensure() -> Result<String, String> {
-    Ok(client()?.build.clone())
+    Ok(client(None)?.build.clone())
 }
 
-/// Open (or reattach to) a tab for `opts.id`, routing its output to `on_data`.
+/// Open (or reattach to) a tab for `opts.id` on `opts.machine`, routing its
+/// output to `on_data`.
 pub fn open(opts: &CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> {
-    let c = client()?;
+    let machine = opts.machine.as_deref();
+    let c = client(machine)?;
     c.routes.lock().insert(opts.id.clone(), on_data);
     let cmd = Command::Open {
         id: opts.id.clone(),
@@ -3004,43 +3164,45 @@ pub fn open(opts: &CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> 
     if res.is_err() {
         c.routes.lock().remove(&opts.id);
     }
-    on_client_error(res)
+    on_client_error(machine, res)
 }
 
-pub fn input(id: &str, data: &[u8]) -> Result<(), String> {
-    let c = client()?;
-    on_client_error(c.send_frame(INPUT, &id_payload(id, data)))
+pub fn input(machine: Machine, id: &str, data: &[u8]) -> Result<(), String> {
+    let c = client_in_use(machine)?;
+    on_client_error(machine, c.send_frame(INPUT, &id_payload(id, data)))
 }
 
-pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
-    let c = client()?;
+pub fn resize(machine: Machine, id: &str, cols: u16, rows: u16) -> Result<(), String> {
+    let c = client_in_use(machine)?;
     let cmd = Command::Resize {
         id: id.to_string(),
         cols,
         rows,
     };
-    on_client_error(c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
+    on_client_error(machine, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
 }
 
 /// Stop receiving a tab's output but leave it running (pane unmount / app quit).
-pub fn detach(id: &str) -> Result<(), String> {
-    let c = client()?;
+pub fn detach(machine: Machine, id: &str) -> Result<(), String> {
+    let c = client_in_use(machine)?;
     c.routes.lock().remove(id);
     let cmd = Command::Detach { id: id.to_string() };
-    on_client_error(c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
+    on_client_error(machine, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
 }
 
 /// Terminate a tab's process and forget it (the user closed the tab, or the
 /// window it belonged to). Without an established connection there is no daemon
 /// holding the tab, so this is a no-op rather than a reason to spawn one.
-pub fn kill(id: &str) -> Result<(), String> {
-    let cached = client_cell().lock().clone();
+// ponytail: a remote tab closed while its machine is unreachable keeps
+// running there; queue the kill for the reconnect if that bites.
+pub fn kill(machine: Machine, id: &str) -> Result<(), String> {
+    let cached = client_cell(machine).lock().clone();
     let Some(c) = cached else {
         return Ok(());
     };
     c.routes.lock().remove(id);
     let cmd = Command::Kill { id: id.to_string() };
-    on_client_error(c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
+    on_client_error(machine, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
 }
 
 /// Connect, handshake, send one command. A short-lived connection of its own
@@ -3082,10 +3244,27 @@ fn query<T: DeserializeOwned>(cmd: &Command) -> Result<T, String> {
     }
 }
 
+/// [`query`] on `machine`. A remote machine must be connected already, so a
+/// poll of one that is down doesn't start an `ssh` each time.
+// ponytail: one `ssh` per remote query, cheap over the shared SSH connection;
+// a second long-lived link per machine if the usage panel's poll shows up.
+fn query_on<T: DeserializeOwned>(machine: Machine, cmd: &Command) -> Result<T, String> {
+    let Some(target) = machine else { return query(cmd) };
+    if client_cell(machine).lock().is_none() {
+        return Err(format!("not connected to {target}"));
+    }
+    let (mut r, mut w, _, _ssh) = ssh_connect(target)?;
+    write_frame(&mut w, CONTROL, &serde_json::to_vec(cmd).unwrap_or_default()).map_err(|e| e.to_string())?;
+    match read_frame(&mut r) {
+        Ok((CONTROL, p)) => parse_json::<T>(&p).ok_or_else(|| "garbled reply".into()),
+        _ => Err(format!("thel on {target} hung up")),
+    }
+}
+
 /// Busy state of every daemon tab, for the GUI's working-dot poll. Empty on any
 /// error rather than failing the whole status poll.
-pub fn statuses() -> std::collections::HashMap<String, bool> {
-    query::<StatusReply>(&Command::Status)
+pub fn statuses(machine: Machine) -> std::collections::HashMap<String, bool> {
+    query_on::<StatusReply>(machine, &Command::Status)
         .map(|r| r.busy)
         .unwrap_or_default()
 }
@@ -3093,25 +3272,27 @@ pub fn statuses() -> std::collections::HashMap<String, bool> {
 /// CPU time and memory of every daemon tab, and the listening ports of the tabs
 /// with any, for the GUI's usage panel. Empty on any error, so the panel shows
 /// the terminals without numbers rather than failing.
-pub fn usages() -> (
+pub fn usages(
+    machine: Machine,
+) -> (
     std::collections::HashMap<String, crate::pty::Usage>,
     std::collections::HashMap<String, Vec<crate::pty::ListenPort>>,
 ) {
-    query::<UsageReply>(&Command::Usage)
+    query_on::<UsageReply>(machine, &Command::Usage)
         .map(|r| (r.usage, r.ports))
         .unwrap_or_default()
 }
 
 /// Where a daemon-owned tab's shell currently is.
-pub fn cwd(id: &str) -> Option<String> {
-    query::<CwdReply>(&Command::Cwd { id: id.to_string() }).ok()?.cwd
+pub fn cwd(machine: Machine, id: &str) -> Option<String> {
+    query_on::<CwdReply>(machine, &Command::Cwd { id: id.to_string() }).ok()?.cwd
 }
 
 /// Stops (SIGTERM) `pid` if it listens on a port in tab `id`'s process tree.
 /// Errors carry a message for the user.
-pub fn stop_listener(id: &str, pid: u32) -> Result<(), String> {
+pub fn stop_listener(machine: Machine, id: &str, pid: u32) -> Result<(), String> {
     let cmd = Command::StopListener { id: id.to_string(), pid };
-    let reply = query::<StopReply>(&cmd).map_err(|_| "The terminal daemon did not answer")?;
+    let reply = query_on::<StopReply>(machine, &cmd).map_err(|_| "The terminal daemon did not answer")?;
     reply.error.map_or(Ok(()), Err)
 }
 
@@ -3167,8 +3348,8 @@ fn session_event(name: &'static str, payload: impl Serialize) {
 
 /// Sends `cmd` on the GUI's connection.
 fn send_command(cmd: &Command) -> Result<(), String> {
-    let c = client()?;
-    on_client_error(c.send_frame(CONTROL, &serde_json::to_vec(cmd).unwrap_or_default()))
+    let c = client(None)?;
+    on_client_error(None, c.send_frame(CONTROL, &serde_json::to_vec(cmd).unwrap_or_default()))
 }
 
 /// Has the daemon send this GUI `thel session` events: every terminal started
@@ -3192,25 +3373,25 @@ pub fn report_sessions(window: String, sessions: Vec<DirSession>) -> Result<(), 
     // Sent under the replay lock, so two reports reach the daemon in the order
     // they were recorded and the last one wins on both sides. The client
     // comes first: a reconnect takes the replay lock after the client's.
-    let c = client()?;
+    let c = client(None)?;
     let mut replay = SESSION_REPLAY.lock();
     replay.directory.insert(window.clone(), sessions.clone());
     let res = c.send_frame(CONTROL, &serde_json::to_vec(&Command::Directory { window, sessions }).unwrap_or_default());
     drop(replay);
-    on_client_error(res)
+    on_client_error(None, res)
 }
 
 /// Tells the daemon whether programs in the tabs may use `thel session`.
 pub fn allow_session_cli(enabled: bool) -> Result<(), String> {
     // Sent under the replay lock, for the same reason as report_sessions.
-    let c = client()?;
+    let c = client(None)?;
     let mut replay = SESSION_REPLAY.lock();
     replay.session_cli = enabled;
     let res = c.send_frame(CONTROL, &serde_json::to_vec(&Command::SessionCli { enabled }).unwrap_or_default());
     drop(replay);
     // It says what programs may do, so a failed send reconnects now, which
     // sends it again, rather than with whatever the GUI sends next.
-    on_client_error(res).or_else(|e| client().map(drop).map_err(|_| e))
+    on_client_error(None, res).or_else(|e| client(None).map(drop).map_err(|_| e))
 }
 
 /// Send a `thel session` request and wait for the daemon's answer.
@@ -3382,7 +3563,12 @@ fn readable_within(fd: RawFd, timeout: Duration) -> bool {
     unsafe { libc::poll(&mut p, 1, ms) > 0 }
 }
 
-fn client_read_loop(r: UnixStream, routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>>, window: Duration) {
+fn client_read_loop(
+    r: impl Read + AsRawFd,
+    routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>>,
+    window: Duration,
+    local: bool,
+) {
     let fd = r.as_raw_fd();
     let mut r = io::BufReader::with_capacity(COALESCE_MAX, r);
     let mut last_flush = Instant::now() - window;
@@ -3470,6 +3656,16 @@ fn client_read_loop(r: UnixStream, routes: Arc<Mutex<HashMap<String, Channel<Ter
                 Some(Event::Error { id, message }) => {
                     eprintln!("[thel] daemon error for {id}: {message}");
                 }
+                // `thel session` is this machine's alone; another machine's
+                // events would name sessions and notes this window doesn't have.
+                Some(
+                    Event::Adopt { .. }
+                    | Event::Claimed { .. }
+                    | Event::Approve { .. }
+                    | Event::Resolved { .. }
+                    | Event::Note(_)
+                    | Event::Close(_),
+                ) if !local => {}
                 Some(Event::Adopt { adopt }) => session_event("thel-session-adopt", adopt),
                 Some(Event::Claimed { terminal }) => session_event("thel-session-claimed", terminal),
                 Some(Event::Approve { approval }) => session_event("thel-session-approve", approval),
@@ -3619,7 +3815,7 @@ pub fn restart() -> Result<(), String> {
     kill_stray_daemons();
     let _ = std::fs::remove_file(socket_path());
     let _ = std::fs::remove_file(pid_path());
-    *client_cell().lock() = None; // force a fresh connect/spawn next time
+    *client_cell(None).lock() = None; // force a fresh connect/spawn next time
     Ok(())
 }
 
@@ -4191,6 +4387,90 @@ mod tests {
         assert_eq!(end.kind(), io::ErrorKind::UnexpectedEof);
         assert!(d.tabs.lock().contains_key("t"));
         d.kill("t");
+    }
+
+    #[test]
+    fn a_remote_machine_gets_its_own_client_once_connected() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "read x; echo got-$x; sleep 30".to_string()];
+        d.open("r", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
+        let mac = Some("test-mac");
+        // Typing doesn't connect a remote machine; only opening a terminal does.
+        assert!(input(mac, "r", b"x").unwrap_err().contains("not connected"));
+
+        // What ssh_connect hands over, with the bridge standing in for ssh.
+        let (mut tx, mut rx) = bridged(&d);
+        let build = handshake(&mut rx, &mut tx, None).unwrap();
+        rx.set_read_timeout(None).unwrap();
+        *client_cell(mac).lock() = Some(start_client(rx, Box::new(tx), build, None));
+        let got = Arc::new(Mutex::new(String::new()));
+        let sink = got.clone();
+        let ch = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                sink.lock().push_str(&json);
+            }
+            Ok(())
+        });
+        let opts = CreateOpts {
+            id: "r".into(),
+            command: "sh".into(),
+            args: Vec::new(),
+            cwd: None,
+            env: None,
+            cols: 80,
+            rows: 24,
+            replay: Replay::Screen,
+            scrollback: None,
+            machine: mac.map(String::from),
+        };
+        open(&opts, ch).unwrap();
+        input(mac, "r", b"hi\r").unwrap();
+        until("the remote tab's output", || got.lock().contains("got-hi"));
+        assert!(input(Some("another-mac"), "r", b"x").is_err());
+
+        *client_cell(mac).lock() = None;
+        d.kill("r");
+    }
+
+    fn sh(script: &str) -> std::process::Command {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    #[test]
+    fn a_bridge_that_fails_reports_what_ssh_printed() {
+        let started = Instant::now();
+        let e = bridge_over(sh("echo 'sh: thel: not found' >&2; exit 127"), Duration::from_secs(5)).err().unwrap();
+        assert_eq!(e, "sh: thel: not found");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_bridge_that_never_answers_gives_up_in_time() {
+        // A leftover process holding stdout and stderr open, as an ssh
+        // connection master may, must not keep the window waiting.
+        let started = Instant::now();
+        let e = bridge_over(sh("(sleep 5) & echo 'banner' >&2; exec sleep 5"), Duration::from_millis(300)).err().unwrap();
+        assert_eq!(e, "banner");
+        let e = bridge_over(sh("(sleep 5) & exec sleep 5"), Duration::from_millis(300)).err().unwrap();
+        assert_eq!(e, NO_ANSWER);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    /// The real thing: `THEL_TEST_SSH_HOST=mac cargo test --lib
+    /// connects_to_a_real_host -- --ignored`, with thel built from this
+    /// commit on that host.
+    #[test]
+    #[ignore]
+    fn connects_to_a_real_host() {
+        let host = std::env::var("THEL_TEST_SSH_HOST").expect("THEL_TEST_SSH_HOST");
+        let (mut r, mut w, build, _ssh) = ssh_connect(&host).unwrap();
+        assert!(!build.is_empty());
+        write_frame(&mut w, CONTROL, &serde_json::to_vec(&Command::Usage).unwrap()).unwrap();
+        let (ty, p) = read_frame(&mut r).unwrap();
+        assert_eq!(ty, CONTROL);
+        assert!(parse_json::<UsageReply>(&p).is_some());
     }
 
     #[test]
@@ -5501,7 +5781,7 @@ mod tests {
         let (mut w, r) = UnixStream::pair().unwrap();
         w.write_all(&wire).unwrap();
         drop(w);
-        client_read_loop(r, routes, BURST_WINDOW);
+        client_read_loop(r, routes, BURST_WINDOW, true);
         let got = got.lock();
         let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
         assert_eq!(
@@ -5538,7 +5818,7 @@ mod tests {
         let count = frames.len();
         let writer = std::thread::spawn(move || frames.iter().for_each(|f| w.write_all(f).unwrap()));
         let t = Instant::now();
-        client_read_loop(r, routes, BURST_WINDOW);
+        client_read_loop(r, routes, BURST_WINDOW, true);
         writer.join().unwrap();
         eprintln!(
             "[bench_output_burst] {} MB in {count} frames: {} webview messages, {:?}",
@@ -5563,7 +5843,7 @@ mod tests {
         // Wide, so a sleep that overruns, as on macOS CI, can't move a write
         // across it.
         let window = Duration::from_secs(1);
-        let reader = std::thread::spawn(move || client_read_loop(r, routes, window));
+        let reader = std::thread::spawn(move || client_read_loop(r, routes, window, true));
         let mut send = |s: &str| w.write_all(&frame_bytes(OUTPUT, &id_payload("a", s.as_bytes()))).unwrap();
         let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
         send("1");
