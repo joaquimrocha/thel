@@ -64,6 +64,10 @@ test("a session on a machine runs its terminals there", async ({ page }) => {
   await expect
     .poll(async () => (await mock(page)).reported?.map((r: { name: string }) => r.name))
     .toEqual(["~"]);
+  // Nor is the browser page, which opens terminals on this computer's daemon.
+  await expect
+    .poll(async () => (await mock(page)).windowReport?.sessions?.map((r: { name: string }) => r.name))
+    .toEqual(["~"]);
 
   await expect
     .poll(() =>
@@ -186,4 +190,39 @@ test("a lost machine dims its sessions, retries, and reattaches once back", asyn
   await expect(down).toHaveCount(0);
   await expect(row.locator("[data-machine]")).toHaveText("mac");
   await expect.poll(opens).toBeGreaterThan(before);
+
+  // The reattached pane takes typing again.
+  const writes = async () =>
+    ((await mock(page)).remoteCalls ?? []).filter((c: string[]) => c[0] === "write_session").length;
+  const typed = await writes();
+  await page.locator("[data-terminal-pane] .xterm").first().click();
+  await page.keyboard.type("y");
+  await expect.poll(writes).toBeGreaterThan(typed);
+});
+
+test("terminals a rebooted machine no longer runs wait until shown", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.locator("[data-terminal-pane] .xterm-helper-textarea")).toBeFocused();
+  await page.keyboard.press("Control+Shift+T");
+  const tabs = page.getByTestId("terminal-tab");
+  await expect(tabs).toHaveCount(2);
+  const hidden = (await tabs.first().getAttribute("data-tab-id"))!;
+  const opensOf = async (id: string) =>
+    Object.keys((await mock(page)).spawns ?? {}).includes(id);
+  await expect.poll(() => opensOf(hidden)).toBe(true);
+
+  await page.evaluate(() => {
+    const m = (window as unknown as { __MOCK__: Mock }).__MOCK__;
+    m.machineRebooted = true;
+    m.spawns = {};
+  });
+  expect(await loseMac(page)).toBe(2);
+  await expect(page.getByTestId("machine-down")).toHaveCount(0, { timeout: 10_000 });
+  const shown = (await tabs.nth(1).getAttribute("data-tab-id"))!;
+  await expect.poll(() => opensOf(shown)).toBe(true);
+  await page.waitForTimeout(500);
+  expect(await opensOf(hidden)).toBe(false);
 });

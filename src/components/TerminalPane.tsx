@@ -29,7 +29,7 @@ import {
   type Terminal as TerminalTab,
 } from "@/store/sessions";
 import { ActionTooltip } from "./ActionTooltip";
-import { machineLost } from "@/store/machineLinks";
+import { machineLost, retryMachine, useMachineLinks } from "@/store/machineLinks";
 import { useUI } from "@/store/ui";
 import { onSplitDragEnd, splitDragging } from "@/lib/splitDrag";
 import { notify, useNotifications } from "@/store/notifications";
@@ -964,7 +964,11 @@ export const TerminalPane = memo(function TerminalPane({
     // work happened; once it holds still for AGENT_QUIET_MS, notify once. A
     // busy-but-static screen from the start (an editor sitting open) never
     // "saw work", so it doesn't fire. Skips reattach replay and bell handling.
+    // A broken link goes quiet like an agent waiting for input, so nothing
+    // after it may count as that.
+    let linkLost = false;
     const agentCheckTick = () => {
+      if (linkLost) return;
       if (watched() || !activity.isBusy() || !activity.isReplaySettled()) {
         lastScreen.current = screenText();
         screenChangedAt.current = Date.now();
@@ -1038,6 +1042,8 @@ export const TerminalPane = memo(function TerminalPane({
         } else if (msg.kind === "idle") {
           useSessions.getState().setIdle(tab.id, msg.idle);
         } else if (msg.kind === "lost") {
+          linkLost = true;
+          activity.dispose();
           const machine = terminalMachine(tab.id);
           if (machine) machineLost(machine);
         } else {
@@ -1047,6 +1053,8 @@ export const TerminalPane = memo(function TerminalPane({
     )
       .then(() => {
         if (!closed) setAttached(true);
+        const machine = terminalMachine(tab.id);
+        if (machine && machine in useMachineLinks.getState().down) void retryMachine(machine);
       })
       .catch((e) => {
         if (closed) return;

@@ -2946,7 +2946,9 @@ static PENDING_KILLS: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::
 
 /// Connects to `target`'s daemon if not connected yet, for the window to
 /// reattach that machine's tabs. Returns the thel version running there.
+/// Unlike an open, it always tries: the user may have asked for it.
 pub fn connect(target: &str) -> Result<String, String> {
+    FAILED.lock().remove(target);
     Ok(client(Some(target))?.build.clone())
 }
 

@@ -533,6 +533,10 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
         } else if (msg.kind === "idle") {
           setIdle(terminal.id, msg.idle);
         } else if (msg.kind === "lost") {
+          // A broken link goes quiet like an agent waiting for input.
+          closed = true;
+          window.clearTimeout(agentTimer.current);
+          activity.dispose();
           if (terminal.machine) machineLost(terminal.machine);
         } else {
           closeTerminal(terminal.id);
