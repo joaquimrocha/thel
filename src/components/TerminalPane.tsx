@@ -41,7 +41,7 @@ import {
 } from "@/lib/termActivity";
 import { appFocused, onFocusGained } from "@/lib/focus";
 import { isMac } from "@/lib/platform";
-import { findPaths, locate, openPath, wrappedLine } from "@/lib/pathLinks";
+import { findPaths, locate, openPath, urlElsewhere, wrappedLine } from "@/lib/pathLinks";
 import { findHints, type Hint, type WrappedLine } from "@/lib/hints";
 import {
   copyText,
@@ -189,9 +189,10 @@ const savedScroll = new Map<string, number>();
 // Paste the clipboard into the terminal, shared by the paste shortcut and menu.
 // Copied files paste as their shell-quoted paths. Checked before text because
 // file managers set both (the text form is file:// URIs, useless in a shell).
-function pasteIntoTerm(term: Terminal) {
+// A terminal on another machine gets only text: the files are on this one.
+function pasteIntoTerm(term: Terminal, remote: boolean) {
   void (async () => {
-    const files = await clipboardFiles();
+    const files = remote ? [] : await clipboardFiles();
     if (files.length) {
       term.paste(files.map(shellQuote).join(" "));
       return;
@@ -242,6 +243,7 @@ function pasteChecked(term: Terminal, t: string) {
 // tracks the URL under the pointer and the pointer event (null on leave), for
 // the target badge and the context menu's "Copy URL".
 function createXterm(
+  id: string,
   container: HTMLDivElement,
   zoom: number,
   onLinkHover: (uri: string | null, e?: MouseEvent) => void,
@@ -255,6 +257,8 @@ function createXterm(
   // the same bargain other terminals strike.
   const openLink = (e: MouseEvent, uri: string) => {
     if (e.button !== 0 || !(isMac ? e.metaKey : e.ctrlKey)) return;
+    const elsewhere = urlElsewhere(terminalMachine(id), uri);
+    if (elsewhere) return void toast(elsewhere);
     // Say so when it doesn't open. A refused scheme, or a desktop with nothing
     // registered for one, is otherwise a click that does nothing at all, which
     // reads as a broken link rather than an unhandled one.
@@ -451,6 +455,7 @@ export const TerminalPane = memo(function TerminalPane({
     // its real exit must NOT mark the (re-spawned) terminal as exited.
     let closed = false;
     const { term, fit, search } = createXterm(
+      tab.id,
       containerRef.current!,
       zoomRef.current,
       showLink,
@@ -471,6 +476,8 @@ export const TerminalPane = memo(function TerminalPane({
     // by a cell.
     term.registerLinkProvider({
       provideLinks: (y, done) => {
+        // Paths name the files of the machine the terminal runs on.
+        if (terminalMachine(tab.id)) return done(undefined);
         const { first, parts, cols } = wrappedLine(term.buffer.active, y - 1, term.cols);
         const text = parts.join("");
         // 1-based cell of character `i`, as xterm's link ranges count.
@@ -767,7 +774,9 @@ export const TerminalPane = memo(function TerminalPane({
           notifyCopied("raw");
         } else if ("url" in hit.target) {
           const { url } = hit.target;
-          void openUrl(url).catch(() => toast(`Couldn't open ${url}`));
+          const elsewhere = urlElsewhere(terminalMachine(tab.id), url);
+          if (elsewhere) toast(elsewhere);
+          else void openUrl(url).catch(() => toast(`Couldn't open ${url}`));
         } else {
           void openPath(tab.id, hit.target.path);
         }
@@ -839,7 +848,7 @@ export const TerminalPane = memo(function TerminalPane({
       "terminal-copy-mode": () => enterCopy(),
       "terminal-scroll-top": () => term.scrollToTop(),
       "terminal-scroll-bottom": () => term.scrollToBottom(),
-      "terminal-paste": () => pasteIntoTerm(term),
+      "terminal-paste": () => pasteIntoTerm(term, !!terminalMachine(tab.id)),
       "prev-prompt": () => jumpToPrompt(-1),
       "next-prompt": () => jumpToPrompt(1),
     };
@@ -1222,6 +1231,8 @@ export const TerminalPane = memo(function TerminalPane({
       const y = e.payload.position.y / window.devicePixelRatio;
       if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom)
         return;
+      const machine = terminalMachine(tab.id);
+      if (machine) return void toast(`Dropped files stay on this computer; the terminal runs on ${machine}`);
       term.paste(e.payload.paths.map(shellQuote).join(" "));
       term.focus();
     });
@@ -1489,7 +1500,7 @@ export const TerminalPane = memo(function TerminalPane({
     if (termRef.current) copyTermSelection(termRef.current, mode);
   };
   const pasteClipboard = () => {
-    if (termRef.current) pasteIntoTerm(termRef.current);
+    if (termRef.current) pasteIntoTerm(termRef.current, !!terminalMachine(tab.id));
   };
   const menuY = useRef<number | null>(null);
   // The other panes on screen in this session, as the menu opens.
