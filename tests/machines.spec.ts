@@ -200,6 +200,30 @@ test("a lost machine dims its sessions, retries, and reattaches once back", asyn
   await expect.poll(writes).toBeGreaterThan(typed);
 });
 
+test("a session closed while its machine is down is killed once it is back", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const connects = async () =>
+    ((await mock(page)).remoteCalls ?? []).filter((c: string[]) => c[0] === "connect_machine").length;
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = "mac: Network is unreachable"));
+  expect(await loseMac(page)).toBeGreaterThan(0);
+  await expect(page.getByTestId("machine-down")).toContainText("mac: Network is unreachable");
+
+  const row = page.locator("[data-session-list] [data-row-id]").filter({ hasText: "work" });
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Close session" }).click();
+  await expect(row).toHaveCount(0);
+
+  // The daemon queues the kill until it reaches the machine, so the window
+  // keeps trying it with no session left there.
+  const before = await connects();
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
+  await expect.poll(connects, { timeout: 10_000 }).toBeGreaterThan(before);
+});
+
 test("terminals a rebooted machine no longer runs wait until shown", async ({ page }) => {
   await withMachines(page);
   await gotoApp(page);
