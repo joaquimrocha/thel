@@ -367,6 +367,31 @@ fn branch_states_sync(cwd: &str, branches: Vec<String>) -> BranchStates {
     BranchStates { target: Some(target), states }
 }
 
+/// The GitHub page of the repo at `cwd`, from its `origin` remote, else its
+/// `upstream`. None when neither is on GitHub. Reads only the local config.
+#[tauri::command]
+pub async fn github_url(cwd: String) -> Option<String> {
+    crate::blocking(move || {
+        ["origin", "upstream"]
+            .into_iter()
+            .find_map(|r| github_repo(&git(&cwd, &["remote", "get-url", r])?))
+    })
+    .await
+}
+
+/// `https://github.com/OWNER/REPO` for a GitHub remote URL, in its HTTPS,
+/// `git@github.com:` or `ssh://` form.
+fn github_repo(url: &str) -> Option<String> {
+    let path = ["https://github.com/", "http://github.com/", "git@github.com:", "ssh://git@github.com/"]
+        .into_iter()
+        .find_map(|p| url.strip_prefix(p))?;
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let (owner, repo) = path.split_once('/')?;
+    let ok = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+    (ok(owner) && ok(repo)).then(|| format!("https://github.com/{owner}/{repo}"))
+}
+
 /// Delete the local `branch` of the repo at `repo_root`, only when
 /// branch_states says it is merged. Its commits may be gone from every
 /// branch after a squash merge, which is why this checks first instead of
@@ -824,6 +849,21 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&upstream);
         let _ = std::fs::remove_dir_all(&clone);
+    }
+
+    #[test]
+    fn github_repo_reads_each_url_form() {
+        for url in [
+            "https://github.com/o/r.git",
+            "https://github.com/o/r",
+            "git@github.com:o/r.git",
+            "ssh://git@github.com/o/r.git",
+        ] {
+            assert_eq!(github_repo(url).as_deref(), Some("https://github.com/o/r"), "{url}");
+        }
+        for url in ["https://gitlab.com/o/r.git", "git@github.com:o", "https://github.com/o/r/x", "/srv/r.git"] {
+            assert_eq!(github_repo(url), None, "{url}");
+        }
     }
 
     #[test]

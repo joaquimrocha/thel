@@ -580,3 +580,17 @@ test("a session whose branch is merged shows a merge mark", async ({ page }) => 
   await expect(feature.locator("[data-branch-icon]")).toHaveAttribute("aria-label", "Merged");
   await expect(rows(page).filter({ hasText: "notes" }).getByLabel("Merged")).toHaveCount(0);
 });
+
+test("a session in a GitHub repo can open the repo's page", async ({ page }) => {
+  const url = "https://github.com/o/thel";
+  await open(page, false, layout, "feature", { github: url });
+  await rows(page).filter({ hasText: "notes" }).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Copy path" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Open on GitHub" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.locator("[data-row-id='s1']").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open on GitHub" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __MOCK__: { lastOpenedUrl?: string } }).__MOCK__.lastOpenedUrl))
+    .toBe(url);
+});

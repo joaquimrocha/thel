@@ -78,6 +78,8 @@ export interface MockConfig {
     }[];
     // branch_states, by branch; the rest come back unknown.
     states?: Record<string, { merged: boolean; ahead: number; behind: number }>;
+    // github_url's answer.
+    github?: string;
     // update_base's note; set, the base is the remote copy's commit.
     updateNote?: string;
   };
@@ -434,6 +436,8 @@ function install(config: MockConfig) {
         );
         return { target: "origin/main", states };
       }
+      case "github_url":
+        return m.git?.github ?? null;
       case "update_base": {
         const store = w.__MOCK__ as Record<string, unknown>;
         store.updated = [...((store.updated as unknown[]) || []), args];

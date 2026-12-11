@@ -39,6 +39,7 @@ import {
 import { useProfiles, type Profile } from "@/store/profiles";
 import { abbreviatePath } from "@/lib/paths";
 import { createSessionInDir } from "@/lib/launch";
+import { openUrl } from "@/lib/pty";
 import { shortcutLabel, useKeybindings } from "@/store/keybindings";
 import {
   dropAnchor,
@@ -1308,6 +1309,8 @@ function SessionRow({
             ]),
       ]
     : [];
+  const github = session.githubUrl;
+  if (github) folder.push({ label: "Open on GitHub", leavesFocus: true, run: () => openUrl(github) });
   const port = session.port;
   if (port) folder.push({ label: `Copy port ${port}`, run: () => copySessionPort(port) });
   const repo = session.repoMain;

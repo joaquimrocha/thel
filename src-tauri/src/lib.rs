@@ -1118,6 +1118,7 @@ pub fn run() {
             git::branches,
             git::fetch_remote,
             git::branch_states,
+            git::github_url,
             git::delete_merged_branch,
             git::update_base,
             git::fetch_pull,
