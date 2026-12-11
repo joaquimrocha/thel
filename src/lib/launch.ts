@@ -1,6 +1,6 @@
 import { defaultShell, programExists, spawnDetached, terminalCwd } from "./pty";
 import { toast } from "sonner";
-import { branchStates, gitInfo } from "./git";
+import { branchStates, githubUrl, gitInfo } from "./git";
 import { abbreviatePath } from "./paths";
 import { isWindows } from "./platform";
 import {
@@ -201,23 +201,33 @@ export async function refreshSessionGit(sessionId: string) {
 }
 
 /** Mark the sessions whose branch is merged into their repo's default
- * branch. One git call per repo, cheap to repeat: each branch is checked
- * again only once it or the default branch moves. */
+ * branch, and find their repo's GitHub page. A few git calls per repo,
+ * cheap to repeat: each branch is checked again only once it or the default
+ * branch moves. */
 export async function refreshMerged() {
   const byRepo = new Map<string, Session[]>();
   const merged: Record<string, boolean> = {};
+  const github: Record<string, string> = {};
   for (const s of useSessions.getState().sessions) {
     merged[s.id] = false;
-    if (!s.repoMain || !s.branch) continue;
+    if (!s.repoMain) continue;
     byRepo.set(s.repoMain, [...(byRepo.get(s.repoMain) ?? []), s]);
   }
   await Promise.all(
     [...byRepo].map(async ([repo, list]) => {
-      const r = await branchStates(repo, [...new Set(list.map((s) => s.branch!))]).catch(() => null);
-      for (const s of list) merged[s.id] = !!r?.states?.[s.branch!]?.merged;
+      const names = [...new Set(list.flatMap((s) => s.branch ?? []))];
+      const [r, url] = await Promise.all([
+        branchStates(repo, names).catch(() => null),
+        githubUrl(repo).catch(() => null),
+      ]);
+      for (const s of list) {
+        merged[s.id] = !!s.branch && !!r?.states?.[s.branch]?.merged;
+        if (url) github[s.id] = url;
+      }
     }),
   );
   useSessions.getState().setSessionsMerged(merged);
+  useSessions.getState().setSessionsGithub(github);
 }
 
 /** Create a session anchored to a directory, with a first terminal. */

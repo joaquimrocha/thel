@@ -208,6 +208,8 @@ export interface Session {
   dirty?: boolean;
   // The branch's work is in the repo's default branch.
   merged?: boolean;
+  // The repo's page on GitHub.
+  githubUrl?: string;
   // Panes (flat) and the split tree that arranges them. activeGroupId is the
   // focused pane.
   groups: PaneGroup[];
@@ -416,6 +418,8 @@ export interface SessionState {
   ) => void;
   // Set `merged` on the sessions listed, by id.
   setSessionsMerged: (merged: Record<string, boolean>) => void;
+  // Set `githubUrl` on every session, from this map by id.
+  setSessionsGithub: (urls: Record<string, string>) => void;
 
   // groupId defaults to the session's active group.
   // Replace a session's panes and split tree, as a saved layout opens them.
@@ -680,6 +684,14 @@ export const useSessions = create<SessionState>((set, get) => ({
         sessions: s.sessions.map((ss) =>
           ss.id in merged && !!ss.merged !== merged[ss.id] ? { ...ss, merged: merged[ss.id] } : ss,
         ),
+      };
+    }),
+
+  setSessionsGithub: (urls) =>
+    set((s) => {
+      if (s.sessions.every((ss) => ss.githubUrl === urls[ss.id])) return s;
+      return {
+        sessions: s.sessions.map((ss) => (ss.githubUrl === urls[ss.id] ? ss : { ...ss, githubUrl: urls[ss.id] })),
       };
     }),
 
