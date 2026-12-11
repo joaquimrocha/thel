@@ -3068,14 +3068,45 @@ fn start_client(
 ) -> Arc<DaemonClient> {
     let routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>> = Arc::new(Mutex::new(HashMap::new()));
     let read_routes = routes.clone();
+    let remote = machine.is_some();
     let machine = machine.map(String::from);
-    std::thread::spawn(move || client_read_loop(reader, read_routes, BURST_WINDOW, machine));
-    Arc::new(DaemonClient {
+    let silence = remote.then_some(LINK_SILENCE);
+    std::thread::spawn(move || client_read_loop(reader, read_routes, BURST_WINDOW, machine, silence));
+    let c = Arc::new(DaemonClient {
         write: Mutex::new(write),
         routes,
         build,
         _ssh: ssh,
-    })
+    });
+    if remote {
+        let weak = Arc::downgrade(&c);
+        std::thread::spawn(move || ping_link(weak));
+    }
+    c
+}
+
+/// How often a link to another machine is pinged, so a dead one goes quiet
+/// in time for [`LINK_SILENCE`].
+const LINK_PING: Duration = Duration::from_secs(5);
+
+/// How long a link to another machine may stay silent before it counts as
+/// lost. ssh's own keepalive takes about 45 s; typing into a dead link before
+/// then is lost.
+const LINK_SILENCE: Duration = Duration::from_secs(10);
+
+/// Asks the daemon at the end of `client`'s link for something every
+/// [`LINK_PING`] until the client is gone. Any query will do: the reply,
+/// which the read loop ignores, is what keeps the link from looking silent.
+/// The empty id names no tab, so the daemon only answers that it has none.
+fn ping_link(client: std::sync::Weak<DaemonClient>) {
+    let ping = serde_json::to_vec(&Command::Cwd { id: String::new() }).unwrap_or_default();
+    loop {
+        std::thread::sleep(LINK_PING);
+        let Some(c) = client.upgrade() else { return };
+        if c.send_frame(CONTROL, &ping).is_err() {
+            return;
+        }
+    }
 }
 
 /// What [`handshake`] says when the other end closed or stayed silent.
@@ -3637,6 +3668,7 @@ fn client_read_loop(
     routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>>,
     window: Duration,
     machine: Option<String>,
+    silence: Option<Duration>,
 ) {
     let local = machine.is_none();
     let fd = r.as_raw_fd();
@@ -3653,6 +3685,10 @@ fn client_read_loop(
     let mut pending: Vec<(String, Channel<TermMsg>, String)> = Vec::new();
     let mut pending_len = 0;
     loop {
+        if let Some(s) = silence.filter(|&s| r.buffer().is_empty() && !readable_within(fd, s)) {
+            eprintln!("[thel] {} silent for {s:?}; its link counts as lost", machine.as_deref().unwrap_or("?"));
+            break;
+        }
         let frame = read_frame(&mut r);
         if let Ok((OUTPUT, p)) = &frame {
             if let Some((id, data)) = parse_id_payload(p) {
@@ -4513,6 +4549,24 @@ mod tests {
         kill(mac, "r").unwrap();
         assert_eq!(PENDING_KILLS.lock().remove("test-mac"), Some(vec!["r".to_string()]));
         d.kill("r");
+    }
+
+    #[test]
+    fn a_silent_link_to_another_machine_counts_as_lost() {
+        let (r, _w) = UnixStream::pair().unwrap();
+        let got = Arc::new(Mutex::new(String::new()));
+        let sink = got.clone();
+        let ch = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                sink.lock().push_str(&json);
+            }
+            Ok(())
+        });
+        let routes = Arc::new(Mutex::new(HashMap::from([("t".to_string(), ch)])));
+        let started = Instant::now();
+        client_read_loop(r, routes, BURST_WINDOW, Some("test-silent".into()), Some(Duration::from_millis(200)));
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        assert!(got.lock().contains(r#"{"kind":"lost"}"#));
     }
 
     fn sh(script: &str) -> std::process::Command {
@@ -5864,7 +5918,7 @@ mod tests {
         let (mut w, r) = UnixStream::pair().unwrap();
         w.write_all(&wire).unwrap();
         drop(w);
-        client_read_loop(r, routes, BURST_WINDOW, None);
+        client_read_loop(r, routes, BURST_WINDOW, None, None);
         let got = got.lock();
         let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
         assert_eq!(
@@ -5901,7 +5955,7 @@ mod tests {
         let count = frames.len();
         let writer = std::thread::spawn(move || frames.iter().for_each(|f| w.write_all(f).unwrap()));
         let t = Instant::now();
-        client_read_loop(r, routes, BURST_WINDOW, None);
+        client_read_loop(r, routes, BURST_WINDOW, None, None);
         writer.join().unwrap();
         eprintln!(
             "[bench_output_burst] {} MB in {count} frames: {} webview messages, {:?}",
@@ -5926,7 +5980,7 @@ mod tests {
         // Wide, so a sleep that overruns, as on macOS CI, can't move a write
         // across it.
         let window = Duration::from_secs(1);
-        let reader = std::thread::spawn(move || client_read_loop(r, routes, window, None));
+        let reader = std::thread::spawn(move || client_read_loop(r, routes, window, None, None));
         let mut send = |s: &str| w.write_all(&frame_bytes(OUTPUT, &id_payload("a", s.as_bytes()))).unwrap();
         let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
         send("1");

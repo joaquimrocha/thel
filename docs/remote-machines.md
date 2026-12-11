@@ -139,11 +139,11 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
 
 ### Connection loss
 
-- When the bridge dies (ssh's keepalive gives up after about 45 s of
-  silence), each terminal routed through it gets a `lost` message and
-  the machine's client is dropped. A failed open does the same. The
-  machine's sessions stay in the sidebar, dimmed, and their panes show
-  "Reconnecting to <host>..." over the last screen.
+- When the bridge dies, or stays silent for 10 s, each terminal routed
+  through it gets a `lost` message and the machine's client is dropped.
+  A failed open does the same. The machine's sessions stay in the
+  sidebar, dimmed, and their panes show "Reconnecting to <host>..." over
+  the last screen.
 - Retry with backoff: 1 s, doubling, up to 2 min. Coming back online or
   to the window retries at once, and so does "Retry now". Once back, the
   machine's panes and listeners remount and reattach, which replays
@@ -255,8 +255,10 @@ Gaps left by step 5, to close in later steps:
   launcher again at restore, where local ones stay dormant until shown.
 - `thel session` does not list remote sessions.
 - The browser page does not list remote sessions.
-- A drop is only noticed when ssh's keepalive gives up, about 45 s;
-  input typed meanwhile is lost.
+- A drop is noticed after 10 s without word from the machine. The window
+  asks it something every 5 s, so a live link is never that quiet. Input
+  typed in those 10 s may be lost: nothing tells whether it arrived, and
+  sending it again could run a command twice.
 - App launchers (no login shell) refuse to run in a remote session. The
   agent's own resume (without a launcher resume command) is skipped there,
   as its plugin files are on this computer.
