@@ -60,6 +60,10 @@ export interface BranchStates {
 export const branchStates = (cwd: string, names: string[]) =>
   invoke<BranchStates>("branch_states", { cwd, branches: names });
 
+/** The GitHub page of the repo at `cwd`, from its `origin` remote, else
+ * `upstream`; null when neither is on GitHub. */
+export const githubUrl = (cwd: string) => invoke<string | null>("github_url", { cwd });
+
 /** What update_base settled on: the base to start a new branch from, and
  * why it isn't the branch brought up to date, when it isn't. */
 export interface UpdatedBase {
