@@ -860,7 +860,7 @@ fn default_agent() -> String {
 }
 
 struct TabShared {
-    parser: vt100::Parser,
+    parser: Parser,
     // Raw output captured while on the normal screen, replayed on reattach so the
     // client has scrollback. Alt-screen output is excluded (it has no scrollback
     // and the VTE snapshot covers it).
@@ -888,24 +888,83 @@ struct TabShared {
     latest: Option<usize>,
 }
 
+/// A tab's screen parser.
+type Parser = vt100::Parser<Tracked>;
+
+fn nz(n: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN)
+}
+
+fn new_parser(rows: u16, cols: u16, scrollback: usize) -> Parser {
+    vt100::Parser::new_with_callbacks(nz(rows), nz(cols), scrollback, Tracked::default())
+}
+
+/// What a tab's parser keeps besides the screen: the title, and modes vt100
+/// ignores but a client needs restored. They are terminal-wide, as in xterm.
+// ponytail: a reset (RIS or DECSTR) leaves these as they were.
+#[derive(Default)]
+struct Tracked {
+    title: String,
+    no_wrap: bool,
+    insert: bool,
+    focus_reports: bool,
+}
+
+impl vt100::Callbacks for Tracked {
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        self.title = String::from_utf8_lossy(title).into_owned();
+    }
+
+    fn unhandled_csi(&mut self, _: &mut vt100::Screen, i1: Option<u8>, _: Option<u8>, params: &[&[u16]], c: char) {
+        let on = match c {
+            'h' => true,
+            'l' => false,
+            _ => return,
+        };
+        for p in params.iter().filter_map(|p| p.first()) {
+            match (i1, p) {
+                (Some(b'?'), 7) => self.no_wrap = !on,
+                (Some(b'?'), 1004) => self.focus_reports = on,
+                (None, 4) => self.insert = on,
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Tracked {
+    /// Escape codes that set a terminal's tracked modes to these.
+    fn modes_formatted(&self) -> String {
+        let hl = |on| if on { 'h' } else { 'l' };
+        format!("\x1b[?7{}\x1b[?1004{}\x1b[4{}", hl(!self.no_wrap), hl(self.focus_reports), hl(self.insert))
+    }
+
+    fn title_formatted(&self) -> Vec<u8> {
+        if self.title.is_empty() {
+            return Vec::new();
+        }
+        format!("\x1b]2;{}\x07", self.title).into_bytes()
+    }
+}
+
 /// The text on `parser`'s screen without trailing blanks, or its last `lines`
 /// lines, reaching back at most one screen into the scrollback.
-fn screen_text(parser: &mut vt100::Parser, lines: Option<usize>) -> String {
+fn screen_text(parser: &mut Parser, lines: Option<usize>) -> String {
     let (rows, cols) = parser.screen().size();
+    let (rows, cols) = (rows.get(), cols.get());
     let was = parser.screen().scrollback();
     let mut out: Vec<String> = Vec::new();
-    // vt100 0.15 panics on a scrollback offset past the screen height. Blank
-    // rows below the cursor don't count, so with `lines` take a whole screen
-    // back and cut after trimming.
+    // Blank rows below the cursor don't count, so with `lines` take up to a
+    // whole screen back and cut after trimming.
     let back = lines.map_or(0, |n| n.min(rows as usize));
     if back > 0 {
-        parser.set_scrollback(back);
+        parser.screen_mut().set_scrollback(back);
         let got = parser.screen().scrollback();
         out.extend(parser.screen().rows(0, cols).take(got));
-        parser.set_scrollback(0);
+        parser.screen_mut().set_scrollback(0);
     }
     out.extend(parser.screen().rows(0, cols));
-    parser.set_scrollback(was);
+    parser.screen_mut().set_scrollback(was);
     let end = out.iter().rposition(|l| !l.trim_end().is_empty()).map_or(0, |i| i + 1);
     let start = lines.map_or(0, |n| end.saturating_sub(n));
     out[start..end].iter().map(|l| format!("{}\n", l.trim_end())).collect()
@@ -919,7 +978,7 @@ fn screen_text(parser: &mut vt100::Parser, lines: Option<usize>) -> String {
 /// A cut scrollback can start inside a program's redraw, which only rewrites
 /// the cells that changed, so its raw bytes can leave most of the screen blank.
 /// The VTE screen then follows too. It drops attributes vt100 does not keep,
-/// like dim and links, so an uncut scrollback is left as it is, and a client
+/// like links and strikethrough, so an uncut scrollback is left as it is, and a client
 /// of another size gets none: the program redraws on the resize that follows.
 /// The repaint clears the screen in place, which keeps the scrollback.
 fn snapshot(sh: &TabShared, rows: u16, cols: u16) -> Vec<u8> {
@@ -934,12 +993,13 @@ fn snapshot(sh: &TabShared, rows: u16, cols: u16) -> Vec<u8> {
         // buffer and keeps it there when the program exits and restores that
         // buffer, leaving a dead pager's text under the shell prompt.
         out.extend_from_slice(b"\x1b[?1049h");
-        out.extend_from_slice(&screen.contents_formatted());
-    } else if cut && screen.size() == (rows, cols) {
-        out.extend_from_slice(&screen.contents_formatted());
+        out.extend_from_slice(screen.contents_formatted().as_bytes());
+    } else if cut && sh.parser.screen().size() == (nz(rows), nz(cols)) {
+        out.extend_from_slice(screen.contents_formatted().as_bytes());
     }
     if cut || screen.alternate_screen() {
-        out.extend_from_slice(&screen.input_mode_formatted());
+        out.extend_from_slice(screen.input_mode_formatted().as_bytes());
+        out.extend_from_slice(sh.parser.callbacks().modes_formatted().as_bytes());
     }
     out
 }
@@ -1692,7 +1752,7 @@ fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>, replay: Replay, 
     }
     let snap = match replay {
         Replay::Screen => snapshot(sh, size.0, size.1),
-        Replay::Title => sh.parser.screen().title_formatted(),
+        Replay::Title => sh.parser.callbacks().title_formatted(),
     };
     if snap.is_empty() {
         client.enqueue(Arc::new(frame_bytes(OUTPUT, &id_payload(id, &snap))));
@@ -1756,11 +1816,11 @@ fn used(sh: &mut TabShared, client: &Arc<Client>) {
 }
 
 fn set_size(master: &(dyn MasterPty + Send), sh: &mut TabShared, (cols, rows): (u16, u16)) {
-    if sh.parser.screen().size() == (rows, cols) {
+    if sh.parser.screen().size() == (nz(rows), nz(cols)) {
         return;
     }
     let _ = master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
-    sh.parser.set_size(rows, cols);
+    sh.parser.set_size(nz(rows), nz(cols));
 }
 
 /// Forgets what `client`, which no longer subscribes to the tab, left
@@ -1852,7 +1912,7 @@ impl Daemon {
         let shared = Arc::new(Mutex::new(TabShared {
             // No scrollback lines: only the visible screen and the title are
             // ever read from it, and each kept line costs every cell of a row.
-            parser: vt100::Parser::new(rows, cols, 0),
+            parser: new_parser(rows, cols, 0),
             scrollback: Scrollback::new(kept_lines(scrollback, rows)),
             subscribers: Vec::new(),
             busy: false,
@@ -1998,7 +2058,7 @@ impl Daemon {
             .iter()
             .map(|(id, t)| {
                 let sh = t.shared.lock();
-                TerminalInfo { id: id.clone(), session: None, title: sh.parser.screen().title().to_string(), busy: sh.busy }
+                TerminalInfo { id: id.clone(), session: None, title: sh.parser.callbacks().title.clone(), busy: sh.busy }
             })
             .collect();
         let dir = self.directory.lock();
@@ -4211,7 +4271,7 @@ mod tests {
 
     fn blank_tab() -> TabShared {
         TabShared {
-            parser: vt100::Parser::new(24, 80, 100),
+            parser: new_parser(24, 80, 100),
             scrollback: Scrollback::new(DEFAULT_SCROLLBACK_LINES),
             subscribers: Vec::new(),
             busy: false,
@@ -4332,11 +4392,32 @@ mod tests {
     #[test]
     fn a_replay_cut_inside_a_redraw_still_shows_the_whole_screen() {
         let sh = cut_mid_redraw();
-        let mut client = vt100::Parser::new(24, 80, 100);
+        let mut client = new_parser(24, 80, 100);
         client.process(&snapshot(&sh, 24, 80));
         assert_eq!(client.screen().contents(), sh.parser.screen().contents());
         assert!(client.screen().contents().contains("project: thel"));
         assert!(client.screen().bracketed_paste(), "bracketed paste lost with the cut");
+    }
+
+    #[test]
+    fn alt_screen_snapshot_keeps_dim_text_the_title_and_modes_vt100_ignores() {
+        let program = b"\x1b]2;prog\x07\x1b[?1049h\x1b[?1004h\x1b[?7l\x1b[4h\x1b[?2004h\x1b[?2004l\x1b[2mfaint";
+        let sh = tab_with(b"$ prog\r\n", program);
+        assert_eq!(sh.parser.callbacks().title_formatted(), b"\x1b]2;prog\x07");
+
+        let mut client = new_parser(24, 80, 0);
+        client.process(&snapshot(&sh, 24, 80));
+        assert!(client.screen().cell(0, 0).unwrap().dim());
+        let t = client.callbacks();
+        assert!(t.focus_reports && t.no_wrap && t.insert);
+
+        let mut sh = sh;
+        sh.parser.process(b"\x1b[?1004l\x1b[?7h\x1b[4l");
+        let mut client = new_parser(24, 80, 0);
+        client.process(b"\x1b[?1004h\x1b[?7l\x1b[4h");
+        client.process(&snapshot(&sh, 24, 80));
+        let t = client.callbacks();
+        assert!(!t.focus_reports && !t.no_wrap && !t.insert);
     }
 
     #[test]
@@ -4378,7 +4459,8 @@ mod tests {
 
     /// The tab's (rows, cols).
     fn size_of(d: &Daemon, id: &str) -> (u16, u16) {
-        d.tabs.lock()[id].shared.lock().parser.screen().size()
+        let (rows, cols) = d.tabs.lock()[id].shared.lock().parser.screen().size();
+        (rows.get(), cols.get())
     }
 
     fn printed(d: &Daemon, id: &str) -> String {
@@ -5263,7 +5345,7 @@ mod tests {
 
     #[test]
     fn screen_text_reads_the_screen_and_reaches_back_one_screen() {
-        let mut p = vt100::Parser::new(3, 20, 100);
+        let mut p = new_parser(3, 20, 100);
         p.process(b"l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\r\nl8  \r\n");
         assert_eq!(screen_text(&mut p, None), "l7\nl8\n");
         assert_eq!(screen_text(&mut p, Some(1)), "l8\n");
