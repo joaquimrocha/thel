@@ -2944,6 +2944,18 @@ static FAILED: LazyLock<Mutex<HashMap<String, (Instant, String)>>> = LazyLock::n
 /// Tabs closed while their machine was unreachable, killed on the next connect.
 static PENDING_KILLS: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
 
+/// Kills sent to each machine lately, with when. A link that died is only
+/// noticed after LINK_SILENCE, and a kill sent into it is lost: link_lost
+/// queues these again. A kill of a tab that is gone does nothing.
+static SENT_KILLS: LazyLock<Mutex<HashMap<String, Vec<(String, Instant)>>>> = LazyLock::new(Default::default);
+
+fn kill_sent(machine: &str, id: &str) {
+    let mut sent = SENT_KILLS.lock();
+    let list = sent.entry(machine.to_string()).or_default();
+    list.retain(|(_, at)| at.elapsed() < 2 * LINK_SILENCE);
+    list.push((id.to_string(), Instant::now()));
+}
+
 /// Connects to `target`'s daemon if not connected yet, for the window to
 /// reattach that machine's tabs. Returns the thel version running there.
 /// Unlike an open, it always tries: the user may have asked for it.
@@ -2965,6 +2977,10 @@ fn link_lost(machine: &str, routes: &Arc<Mutex<HashMap<String, Channel<TermMsg>>
         }
     };
     drop(gone);
+    if let Some(sent) = SENT_KILLS.lock().remove(machine) {
+        let again = sent.into_iter().filter(|(_, at)| at.elapsed() < 2 * LINK_SILENCE).map(|(id, _)| id);
+        PENDING_KILLS.lock().entry(machine.to_string()).or_default().extend(again);
+    }
     let lost: Vec<_> = routes.lock().drain().map(|(_, ch)| ch).collect();
     for ch in lost {
         let _ = ch.send(TermMsg::Lost);
@@ -2990,14 +3006,45 @@ fn start_client(
 ) -> Arc<DaemonClient> {
     let routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>> = Arc::new(Mutex::new(HashMap::new()));
     let read_routes = routes.clone();
+    let remote = machine.is_some();
     let machine = machine.map(String::from);
-    std::thread::spawn(move || client_read_loop(reader, read_routes, BURST_WINDOW, machine));
-    Arc::new(DaemonClient {
+    let silence = remote.then_some(LINK_SILENCE);
+    std::thread::spawn(move || client_read_loop(reader, read_routes, BURST_WINDOW, machine, silence));
+    let c = Arc::new(DaemonClient {
         write: Mutex::new(write),
         routes,
         build,
         _ssh: ssh,
-    })
+    });
+    if remote {
+        let weak = Arc::downgrade(&c);
+        std::thread::spawn(move || ping_link(weak));
+    }
+    c
+}
+
+/// How often a link to another machine is pinged, so a dead one goes quiet
+/// in time for [`LINK_SILENCE`].
+const LINK_PING: Duration = Duration::from_secs(5);
+
+/// How long a link to another machine may stay silent before it counts as
+/// lost. ssh's own keepalive takes about 45 s; typing into a dead link before
+/// then is lost.
+const LINK_SILENCE: Duration = Duration::from_secs(10);
+
+/// Asks the daemon at the end of `client`'s link for something every
+/// [`LINK_PING`] until the client is gone. Any query will do: the reply,
+/// which the read loop ignores, is what keeps the link from looking silent.
+/// The empty id names no tab, so the daemon only answers that it has none.
+fn ping_link(client: std::sync::Weak<DaemonClient>) {
+    let ping = serde_json::to_vec(&Command::Cwd { id: String::new() }).unwrap_or_default();
+    loop {
+        std::thread::sleep(LINK_PING);
+        let Some(c) = client.upgrade() else { return };
+        if c.send_frame(CONTROL, &ping).is_err() {
+            return;
+        }
+    }
 }
 
 /// What [`handshake`] says when the other end closed or stayed silent.
@@ -3187,8 +3234,10 @@ pub fn kill(machine: Machine, id: &str) -> Result<(), String> {
     c.routes.lock().remove(id);
     let cmd = Command::Kill { id: id.to_string() };
     let sent = c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default());
-    if let (Err(_), Some(m)) = (&sent, machine) {
-        PENDING_KILLS.lock().entry(m.to_string()).or_default().push(id.to_string());
+    match (&sent, machine) {
+        (Err(_), Some(m)) => PENDING_KILLS.lock().entry(m.to_string()).or_default().push(id.to_string()),
+        (Ok(()), Some(m)) => kill_sent(m, id),
+        _ => {}
     }
     on_client_error(machine, sent)
 }
@@ -3539,6 +3588,25 @@ fn readable_within(fd: RawFd, timeout: Duration) -> bool {
     unsafe { libc::poll(&mut p, 1, ms) > 0 }
 }
 
+/// A link's reader that fails with TimedOut once it has had nothing to
+/// read for `silence`, mid-frame too.
+struct Quiet<R> {
+    r: R,
+    silence: Option<Duration>,
+    /// The machine at the other end, for the log.
+    name: String,
+}
+
+impl<R: Read + AsRawFd> Read for Quiet<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(s) = self.silence.filter(|&s| !readable_within(self.r.as_raw_fd(), s)) {
+            eprintln!("[thel] {} silent for {s:?}; its link counts as lost", self.name);
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.r.read(buf)
+    }
+}
+
 /// Routes one daemon connection's frames to its terminals until it ends.
 /// `machine` is the SSH target for another machine's daemon, None for this
 /// one's.
@@ -3547,10 +3615,12 @@ fn client_read_loop(
     routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>>,
     window: Duration,
     machine: Option<String>,
+    silence: Option<Duration>,
 ) {
     let local = machine.is_none();
     let fd = r.as_raw_fd();
-    let mut r = io::BufReader::with_capacity(COALESCE_MAX, r);
+    let name = machine.clone().unwrap_or_default();
+    let mut r = io::BufReader::with_capacity(COALESCE_MAX, Quiet { r, silence, name });
     let mut last_flush = Instant::now() - window;
     let mut first_pending = Instant::now();
     // Per-tab UTF-8 carry: tabs interleave on this one connection, so a
@@ -4387,6 +4457,59 @@ mod tests {
         kill(mac, "r").unwrap();
         assert_eq!(PENDING_KILLS.lock().remove("test-mac"), Some(vec!["r".to_string()]));
         d.kill("r");
+    }
+
+    #[test]
+    fn a_silent_link_to_another_machine_counts_as_lost() {
+        let (r, _w) = UnixStream::pair().unwrap();
+        let got = Arc::new(Mutex::new(String::new()));
+        let sink = got.clone();
+        let ch = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                sink.lock().push_str(&json);
+            }
+            Ok(())
+        });
+        let routes = Arc::new(Mutex::new(HashMap::from([("t".to_string(), ch)])));
+        let started = Instant::now();
+        client_read_loop(r, routes, BURST_WINDOW, Some("test-silent".into()), Some(Duration::from_millis(200)));
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        assert!(got.lock().contains(r#"{"kind":"lost"}"#));
+    }
+
+    #[test]
+    fn a_kill_sent_just_before_its_link_is_lost_waits_for_the_next_connect() {
+        kill_sent("test-kill-mac", "k1");
+        link_lost("test-kill-mac", &Arc::new(Mutex::new(HashMap::new())));
+        assert_eq!(PENDING_KILLS.lock().remove("test-kill-mac"), Some(vec!["k1".to_string()]));
+        link_lost("test-kill-mac", &Arc::new(Mutex::new(HashMap::new())));
+        assert_eq!(PENDING_KILLS.lock().remove("test-kill-mac"), None, "once");
+    }
+
+    #[test]
+    fn a_link_silent_in_the_middle_of_a_frame_counts_as_lost() {
+        let (r, mut w) = UnixStream::pair().unwrap();
+        // A frame's header and part of its payload, then nothing.
+        let mut frame = Vec::new();
+        write_frame(&mut frame, OUTPUT, b"t\0hello").unwrap();
+        w.write_all(&frame[..frame.len() - 3]).unwrap();
+        let got = Arc::new(Mutex::new(String::new()));
+        let sink = got.clone();
+        let ch = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                sink.lock().push_str(&json);
+            }
+            Ok(())
+        });
+        let routes = Arc::new(Mutex::new(HashMap::from([("t".to_string(), ch)])));
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            client_read_loop(r, routes, BURST_WINDOW, Some("test-silent-mid".into()), Some(Duration::from_millis(200)));
+            let _ = done.send(());
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(3)).is_ok(), "the read loop still waits for the frame's end");
+        assert!(got.lock().contains(r#"{"kind":"lost"}"#));
+        drop(w);
     }
 
     fn sh(script: &str) -> std::process::Command {
@@ -5738,7 +5861,7 @@ mod tests {
         let (mut w, r) = UnixStream::pair().unwrap();
         w.write_all(&wire).unwrap();
         drop(w);
-        client_read_loop(r, routes, BURST_WINDOW, None);
+        client_read_loop(r, routes, BURST_WINDOW, None, None);
         let got = got.lock();
         let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
         assert_eq!(
@@ -5775,7 +5898,7 @@ mod tests {
         let count = frames.len();
         let writer = std::thread::spawn(move || frames.iter().for_each(|f| w.write_all(f).unwrap()));
         let t = Instant::now();
-        client_read_loop(r, routes, BURST_WINDOW, None);
+        client_read_loop(r, routes, BURST_WINDOW, None, None);
         writer.join().unwrap();
         eprintln!(
             "[bench_output_burst] {} MB in {count} frames: {} webview messages, {:?}",
@@ -5800,7 +5923,7 @@ mod tests {
         // Wide, so a sleep that overruns, as on macOS CI, can't move a write
         // across it.
         let window = Duration::from_secs(1);
-        let reader = std::thread::spawn(move || client_read_loop(r, routes, window, None));
+        let reader = std::thread::spawn(move || client_read_loop(r, routes, window, None, None));
         let mut send = |s: &str| w.write_all(&frame_bytes(OUTPUT, &id_payload("a", s.as_bytes()))).unwrap();
         let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
         send("1");
