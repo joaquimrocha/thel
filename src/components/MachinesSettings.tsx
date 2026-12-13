@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { usePrefs } from "@/store/prefs";
-import { testMachine } from "@/lib/pty";
+import { tailnetMachines, testMachine, type TailnetMachine } from "@/lib/pty";
+import { sshHint } from "@/lib/sshHints";
 import { cn, inputClass } from "@/lib/utils";
 
 // What ssh takes as a destination; a leading "-" would read as an option.
@@ -16,6 +17,18 @@ export function MachinesSettings() {
   const [target, setTarget] = useState("");
   // The last test's outcome per machine; ok is undefined while it runs.
   const [tests, setTests] = useState<Record<string, { ok?: boolean; text: string }>>({});
+  const [tailnet, setTailnet] = useState<{ list?: TailnetMachine[]; error?: string }>({});
+  const input = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    tailnetMachines().then(
+      (list) => setTailnet({ list: list.filter((m) => TARGET.test(m.host)) }),
+      (e) => setTailnet({ error: String(e) }),
+    );
+  }, []);
+  // A machine added as user@host is the same computer as host.
+  const added = (host: string) => machines.some((m) => m === host || m.endsWith(`@${host}`));
+  const offered = tailnet.list?.filter((m) => !added(m.host)) ?? [];
 
   const typed = target.trim();
   const problem = !typed
@@ -79,6 +92,11 @@ export function MachinesSettings() {
                 {tests[m].text}
               </p>
             )}
+            {tests[m]?.ok === false && sshHint(tests[m].text) && (
+              <p data-testid="machine-hint" className="text-xs">
+                {sshHint(tests[m].text)}
+              </p>
+            )}
           </li>
         ))}
       </ul>
@@ -90,6 +108,7 @@ export function MachinesSettings() {
           spellCheck={false}
           placeholder="mac, or user@host"
           aria-label="SSH host"
+          ref={input}
           className={cn(inputClass, "flex-1 font-mono")}
         />
         <Button variant="outline" size="sm" onClick={add} disabled={!typed || !!problem}>
@@ -97,6 +116,41 @@ export function MachinesSettings() {
         </Button>
       </div>
       {problem && <p className="text-xs text-destructive">{problem}</p>}
+      {offered.length > 0 && (
+        <section aria-label="On your tailnet" className="space-y-1 pt-2">
+          <h3 className="text-xs font-medium text-muted-foreground">On your tailnet</h3>
+          {offered.map((m) => (
+            <div key={m.host} data-testid="tailnet-machine" className="flex items-center gap-2 text-sm">
+              <span
+                className={cn("size-2 shrink-0 rounded-full", m.online ? "bg-emerald-500" : "bg-muted-foreground/40")}
+                title={m.online ? "Online" : "Offline"}
+              />
+              <span className="min-w-0 flex-1 truncate">
+                {m.name} <span className="text-xs text-muted-foreground">{m.os === "macOS" ? "Mac" : "Linux"} · {m.host}</span>
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                aria-label={`Use ${m.name}`}
+                onClick={() => {
+                  // Into the field rather than the list, so a different user
+                  // name can go in front of it first.
+                  setTarget(m.host);
+                  input.current?.focus();
+                }}
+              >
+                Use
+              </Button>
+            </div>
+          ))}
+          <p className="text-xs text-muted-foreground">
+            ssh logs in with your user name here; put another in front, as in user@host, if it differs there.
+          </p>
+        </section>
+      )}
+      {tailnet.error && !/not installed/.test(tailnet.error) && (
+        <p className="text-xs text-muted-foreground">Can't list your tailnet's computers: {tailnet.error}</p>
+      )}
     </div>
   );
 }

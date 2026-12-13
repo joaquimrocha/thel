@@ -197,6 +197,19 @@ export const connectMachine = (target: string) => invoke<string>("connect_machin
  * shared connection if one is open. Resolves to its version; rejects with what went wrong. */
 export const testMachine = (target: string) => invoke<string>("test_machine", { target });
 
+/** A computer on the tailnet that could run thel. */
+export interface TailnetMachine {
+  /** Its MagicDNS name, which ssh takes as a host. */
+  host: string;
+  name: string;
+  os: string;
+  online: boolean;
+}
+
+/** The tailnet's Linux and macOS computers but this one, online first.
+ * Rejects when Tailscale is missing or not connected. */
+export const tailnetMachines = () => invoke<TailnetMachine[]>("tailnet_machines");
+
 /** Probe the session daemon at startup: "ok" | "skew" (incompatible version
  * running) | "none". */
 export const checkDaemon = () =>
