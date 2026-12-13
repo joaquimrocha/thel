@@ -1,6 +1,60 @@
 # Remote machines (design)
 
-Status: steps 1 to 6 built (see Steps).
+Status: steps 1 to 6 built (see Steps). Tried from Linux to a Mac over
+Tailscale.
+
+## Setting up a machine
+
+thel reaches the other computer with your own `ssh`, so a machine is any
+host `ssh` can log in to. thel never asks for a key or a password.
+
+1. On the other computer, allow SSH logins. On a Mac: System Settings >
+   General > Sharing > **Remote Login**.
+2. Install thel there, built from the same version as this one. It must be
+   in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or
+   `/Applications/thel.app/Contents/MacOS`, or on the PATH of a
+   non-interactive SSH shell.
+3. Check that `ssh` logs in with no prompt, the way thel runs it:
+
+   ```sh
+   ssh -o ControlPath=none -o BatchMode=yes <host> true && echo ok
+   ```
+
+   `ControlPath=none` makes it a fresh login, as thel's own is; without it,
+   a connection you already have open can pass the check for you.
+   - `Permission denied`: copy your key over with `ssh-copy-id <host>`.
+   - `Host key verification failed`: log in once by hand and accept the key.
+   - A key with a passphrase must be loaded in your agent (`ssh-add`).
+4. In **Settings > Machines**, add the host, the same name you give `ssh`,
+   and press **Test connection**.
+
+### Hardware keys
+
+A security key (`ED25519-SK`, `ECDSA-SK`) needs a touch for each login, and
+in batch mode nothing can ask for one: the agent refuses with "agent refused
+operation". thel also logs in again after each drop or sleep. Use a second
+key for thel, one that can only start `thel bridge` on the other computer:
+
+```sh
+ssh-keygen -t ed25519 -f ~/.ssh/thel_<host> -N "" -C "thel bridge"
+ssh -o ControlPath=none <host> "mkdir -p ~/.ssh && echo 'restrict,command=\"PATH=\$PATH:\$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/thel.app/Contents/MacOS exec thel bridge\" $(cat ~/.ssh/thel_<host>.pub)' >> ~/.ssh/authorized_keys"
+```
+
+Then give it its own host in `~/.ssh/config` and add that host in thel:
+
+```
+Host <host>-thel
+  HostName <address>
+  User <user>
+  IdentityFile ~/.ssh/thel_<host>
+  IdentitiesOnly yes
+```
+
+`restrict` turns off forwarding and terminals for this key, and `command`
+runs `thel bridge` whatever the client asks for, so `ssh <host>-thel true`
+no longer works as a check: use **Test connection**. Whoever can read the
+key file can still open thel terminals, which are full shells, on the
+other computer.
 
 ## Goal
 
