@@ -6,7 +6,7 @@ Tailscale.
 ## Setting up a machine
 
 thel reaches the other computer with your own `ssh`, so a machine is any
-host `ssh` can log in to. thel never asks for a key or a password.
+host `ssh` can log in to.
 
 1. On the other computer, allow SSH logins. On a Mac: System Settings >
    General > Sharing > **Remote Login**.
@@ -14,47 +14,36 @@ host `ssh` can log in to. thel never asks for a key or a password.
    in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or
    `/Applications/thel.app/Contents/MacOS`, or on the PATH of a
    non-interactive SSH shell.
-3. Check that `ssh` logs in with no prompt, the way thel runs it:
+3. In **Settings > Machines**, add the host, the same name you give `ssh`.
+   With Tailscale, **On your tailnet** lists its Linux and Mac computers;
+   **Use** puts one in the field. ssh logs in with your user name here, so
+   put another in front (`user@host`) if it differs there.
+4. Press **Test connection**. When it fails, a line under ssh's message
+   says what to do next.
 
-   ```sh
-   ssh -o ControlPath=none -o BatchMode=yes <host> true && echo ok
-   ```
+thel's logins can't ask anything: no password, passphrase, touch or "trust
+this host?". If your key works only with one of those, press **Set up
+key**. It makes a key for thel alone, with no passphrase, in thel's config
+folder (`machine-keys/<host>`), and opens a terminal tab here that adds it
+to the machine's `~/.ssh/authorized_keys`. In that tab ssh asks what it
+needs, once. thel then uses this key for that host, and nothing else
+changes in `~/.ssh`.
 
-   `ControlPath=none` makes it a fresh login, as thel's own is; without it,
-   a connection you already have open can pass the check for you.
-   - `Permission denied`: copy your key over with `ssh-copy-id <host>`.
-   - `Host key verification failed`: log in once by hand and accept the key.
-   - A key with a passphrase must be loaded in your agent (`ssh-add`).
-4. In **Settings > Machines**, add the host, the same name you give `ssh`,
-   and press **Test connection**.
+On the machine the key can only start `thel bridge`, with no forwarding
+and no terminal of its own (`restrict,command=...`). Whoever can read the
+key file can still open thel terminals there, which are full shells.
+Removing the machine from Settings leaves the key; delete the file and
+its line in `authorized_keys` to drop it.
 
-### Hardware keys
-
-A security key (`ED25519-SK`, `ECDSA-SK`) needs a touch for each login, and
-in batch mode nothing can ask for one: the agent refuses with "agent refused
-operation". thel also logs in again after each drop or sleep. Use a second
-key for thel, one that can only start `thel bridge` on the other computer:
+To check a login by hand, as thel makes it:
 
 ```sh
-ssh-keygen -t ed25519 -f ~/.ssh/thel_<host> -N "" -C "thel bridge"
-ssh -o ControlPath=none <host> "mkdir -p ~/.ssh && echo 'restrict,command=\"PATH=\$PATH:\$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/thel.app/Contents/MacOS exec thel bridge\" $(cat ~/.ssh/thel_<host>.pub)' >> ~/.ssh/authorized_keys"
+ssh -o ControlPath=none -o BatchMode=yes <host> true && echo ok
 ```
 
-Then give it its own host in `~/.ssh/config` and add that host in thel:
-
-```
-Host <host>-thel
-  HostName <address>
-  User <user>
-  IdentityFile ~/.ssh/thel_<host>
-  IdentitiesOnly yes
-```
-
-`restrict` turns off forwarding and terminals for this key, and `command`
-runs `thel bridge` whatever the client asks for, so `ssh <host>-thel true`
-no longer works as a check: use **Test connection**. Whoever can read the
-key file can still open thel terminals, which are full shells, on the
-other computer.
+`ControlPath=none` makes it a fresh login, as thel's own is; without it, a
+connection you already have open can pass the check for you. This does not
+work with a key from Set up key, which runs only the bridge.
 
 ## Goal
 
@@ -131,7 +120,9 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
   agent; the error says so.
 - The frame protocol stays as it is. A frame stream over a pipe is the same
   as over the socket.
-- No agent forwarding, no port forwarding, nothing copied to the remote.
+- No agent forwarding, no port forwarding. Nothing is copied to the
+  remote, except the public half of thel's own key when the user asks
+  for it (Set up key).
 - `thel` must be on the remote PATH for a non-interactive SSH shell, which
   may lack the user's usual PATH, so the remote command also looks in
   `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and
@@ -181,13 +172,16 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
   sessions working.
 - Machines are a list of SSH targets, shared by every profile, as
   sessions move between profiles. The target is the name: a
-  `~/.ssh/config` host is already short. No keys or passwords, ever.
+  `~/.ssh/config` host is already short. No passwords, ever; a key only
+  as thel's own, made by Set up key, which the machine limits to the
+  bridge.
 - New session dialog: a machine picker next to the folder field. The
   folder is a full remote path typed as text, or empty for the remote
   home. No completion, browsing or git there.
 - Sidebar: a remote session shows the machine under its name. Remote
   sessions get no repo from git, so they never join a local repo group.
-- Settings > Machines: add, test connection, remove.
+- Settings > Machines: add (also from the tailnet's computers), test
+  connection, set up a key, remove.
 - A remote terminal runs `/bin/sh -c 'exec "$SHELL" -l'` there, since
   this computer's shell path may not exist on the other one.
 
