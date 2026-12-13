@@ -215,6 +215,8 @@ function install(config: MockConfig) {
       case "test_machine":
         if (m.machineError) throw m.machineError;
         return "0.9.0";
+      case "machine_key_setup":
+        return { key: `/cfg/machine-keys/${args.target}`, command: ["sh", "-c", "printf '%s' \"$1\" | ssh -- \"$2\"", "thel-key-setup", "restrict ssh-ed25519 AAA", args.target] };
       case "tailnet_machines":
         if (!m.tailnet) throw "Tailscale is not installed";
         return m.tailnet;

@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { ActionTooltip } from "./ActionTooltip";
 import { usePrefs } from "@/store/prefs";
-import { tailnetMachines, testMachine, type TailnetMachine } from "@/lib/pty";
+import { machineKeySetup, tailnetMachines, testMachine, type TailnetMachine } from "@/lib/pty";
+import { runLocally } from "@/lib/launch";
+import { useUI } from "@/store/ui";
 import { sshHint } from "@/lib/sshHints";
 import { cn, inputClass } from "@/lib/utils";
 
@@ -45,6 +48,17 @@ export function MachinesSettings() {
     setTarget("");
   };
 
+  // The key's install needs the user's own login, a password or a security
+  // key's touch, which only a terminal can ask for.
+  const setUpKey = (m: string) =>
+    machineKeySetup(m).then(
+      (s) => {
+        useUI.getState().setSettingsOpen(false);
+        void runLocally(`Set up ${m}`, s.command);
+      },
+      (e) => setTests((t) => ({ ...t, [m]: { ok: false, text: String(e) } })),
+    );
+
   const test = (m: string) => {
     const settle = (r: { ok?: boolean; text: string }) => setTests((t) => ({ ...t, [m]: r }));
     settle({ text: "Connecting…" });
@@ -60,8 +74,9 @@ export function MachinesSettings() {
         Open sessions that run on another computer. thel connects with your
         own <code className="font-mono">ssh</code> and{" "}
         <code className="font-mono">~/.ssh/config</code>, so the key must work
-        without a prompt (in the agent, or with no passphrase). The other
-        computer needs the same version of thel.
+        without a prompt. If yours needs a passphrase or a touch, Set up key
+        makes one for thel that can only start thel there. The other computer
+        needs the same version of thel.
       </p>
       <ul className="space-y-2">
         {machines.map((m) => (
@@ -71,6 +86,11 @@ export function MachinesSettings() {
               <Button variant="outline" size="sm" onClick={() => test(m)}>
                 Test connection
               </Button>
+              <ActionTooltip label="Make a key for thel alone, and put it on this machine from a terminal tab">
+                <Button variant="ghost" size="sm" onClick={() => void setUpKey(m)}>
+                  Set up key
+                </Button>
+              </ActionTooltip>
               <Button
                 variant="ghost"
                 size="icon"

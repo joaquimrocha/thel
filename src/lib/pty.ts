@@ -197,6 +197,17 @@ export const connectMachine = (target: string) => invoke<string>("connect_machin
  * shared connection if one is open. Resolves to its version; rejects with what went wrong. */
 export const testMachine = (target: string) => invoke<string>("test_machine", { target });
 
+/** thel's own key for a machine, and the command that puts it there. */
+export interface KeySetup {
+  key: string;
+  /** Program and arguments, to run in a terminal where ssh can ask the user. */
+  command: string[];
+}
+
+/** Makes thel's own SSH key for `target`, unless it has one, and says how to
+ * install it there. thel uses it for that machine from then on. */
+export const machineKeySetup = (target: string) => invoke<KeySetup>("machine_key_setup", { target });
+
 /** A computer on the tailnet that could run thel. */
 export interface TailnetMachine {
   /** Its MagicDNS name, which ssh takes as a host. */

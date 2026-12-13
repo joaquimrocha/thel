@@ -1,4 +1,4 @@
-import { defaultShell, programExists, spawnDetached, terminalCwd } from "./pty";
+import { defaultShell, homeDir, programExists, spawnDetached, terminalCwd } from "./pty";
 import { toast } from "sonner";
 import { branchStates, githubUrl, gitInfo } from "./git";
 import { abbreviatePath } from "./paths";
@@ -404,6 +404,22 @@ export async function addTerminal(launcher?: Launcher, groupId?: string, session
   } catch (e) {
     showLaunchError(l, e);
   }
+}
+
+/** Runs the program `argv` in a new tab named `name`, in a session on this
+ * computer: the active one, else another, else a new one in the home folder.
+ * The tab is shown, with a shell left in it once the program ends. */
+export async function runLocally(name: string, argv: string[]) {
+  const launcher: Launcher = { id: "run-locally", name, command: argv.map(shQuote).join(" ") };
+  const store = useSessions.getState();
+  const active = store.sessions.find((s) => s.id === store.activeSessionId);
+  const local = active && !active.machine ? active : store.sessions.find((s) => !s.machine);
+  if (!local) {
+    await createSessionInDir({ cwd: (await homeDir()) ?? "/", launcher });
+    return;
+  }
+  await addTerminal(launcher, undefined, local.id);
+  useSessions.getState().setActiveSession(local.id);
 }
 
 /** Split a pane into a new terminal pane in the given direction ("row" = right,

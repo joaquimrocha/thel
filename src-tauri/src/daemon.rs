@@ -3140,6 +3140,82 @@ const BRIDGE_ANSWER: Duration = Duration::from_secs(20);
 
 type Bridged = (std::process::ChildStdout, std::process::ChildStdin, String, Ssh);
 
+// A non-login shell may not have where thel is installed on its PATH:
+// ~/.local/bin, Homebrew's bins, or inside the macOS app. Unquoted, so it
+// also fits inside the command="" of an authorized_keys line; an assignment
+// is not split on spaces anyway.
+const BRIDGE_COMMAND: &str =
+    "PATH=$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/thel.app/Contents/MacOS exec thel bridge";
+
+static MACHINE_KEYS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Sets the folder of thel's own SSH keys, one per machine (see
+/// machine_key_setup). Called once at startup.
+pub fn set_machine_keys_dir(dir: PathBuf) {
+    let _ = MACHINE_KEYS.set(dir);
+}
+
+/// thel's key for `target` in `dir`, named after the target.
+fn machine_key_in(dir: &Path, target: &str) -> PathBuf {
+    dir.join(target.chars().map(|c| if c.is_ascii_alphanumeric() || "._@-".contains(c) { c } else { '_' }).collect::<String>())
+}
+
+/// thel's own key for `target`, once one was set up.
+fn machine_key(target: &str) -> Option<PathBuf> {
+    MACHINE_KEYS.get().map(|d| machine_key_in(d, target)).filter(|k| k.exists())
+}
+
+/// What setting up thel's key for a machine takes: the key's file, and the
+/// command that puts its public half on the machine.
+#[derive(Serialize, Debug)]
+pub struct KeySetup {
+    pub key: String,
+    /// The program and its arguments, to run in a terminal where the user
+    /// answers ssh's own prompts: a password, a security key's touch, or
+    /// trusting the machine's host key.
+    pub command: Vec<String>,
+}
+
+// Reads the authorized_keys line from stdin on the machine and adds it,
+// unless it is there already. $1 is the line, $2 the SSH target.
+const INSTALL_SCRIPT: &str = r#"printf '%s\n' "$1" | ssh -o ControlPath=none -- "$2" 'umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && read -r l && { grep -qxF "$l" ~/.ssh/authorized_keys || printf "%s\n" "$l" >> ~/.ssh/authorized_keys; }' && printf '\nDone: thel can now reach %s. Back in thel, press Test connection.\n' "$2""#;
+
+/// Makes thel's own key for `target` in `dir`, unless it exists, and says how
+/// to install it there. The key has no passphrase, so thel can log in
+/// unattended, and the machine runs only `thel bridge` for it: no other
+/// command, forwarding or terminal. It is used for every connection to that
+/// target from then on.
+pub fn machine_key_setup(target: &str) -> Result<KeySetup, String> {
+    let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
+    key_setup_in(dir, target)
+}
+
+fn key_setup_in(dir: &Path, target: &str) -> Result<KeySetup, String> {
+    if target.is_empty() || target.starts_with('-') || target.chars().any(char::is_whitespace) {
+        return Err(format!("not an SSH host: {target:?}"));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    let key = machine_key_in(dir, target);
+    if !key.exists() {
+        let out = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "thel bridge", "-f"])
+            .arg(&key)
+            .output()
+            .map_err(|e| format!("can't run ssh-keygen: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("ssh-keygen failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+    }
+    let public = std::fs::read_to_string(format!("{}.pub", key.display()))
+        .map_err(|e| format!("can't read the key's public half: {e}"))?;
+    let line = format!("restrict,command=\"{BRIDGE_COMMAND}\" {}", public.trim());
+    Ok(KeySetup {
+        key: key.display().to_string(),
+        command: ["sh", "-c", INSTALL_SCRIPT, "thel-key-setup", &line, target].map(String::from).into(),
+    })
+}
+
 /// Reaches the daemon on `target` once, through its own `thel bridge`, and
 /// returns the thel version running there, or why it could not.
 pub fn test_machine(target: &str) -> Result<String, String> {
@@ -3164,11 +3240,10 @@ fn ssh_connect(target: &str) -> Result<Bridged, String> {
         cmd.args(["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o"])
             .arg(format!("ControlPath={}", runtime_dir().join("ssh-%C").display()));
     }
-    // A non-login shell may not have where thel is installed on its PATH:
-    // ~/.local/bin, Homebrew's bins, or inside the macOS app.
-    cmd.arg("--").arg(target).arg(
-        "PATH=\"$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/thel.app/Contents/MacOS\" \
-         exec thel bridge",
+    if let Some(key) = machine_key(target) {
+        cmd.args(["-o", "IdentitiesOnly=yes", "-i"]).arg(key);
+    }
+    cmd.arg("--").arg(target).arg(BRIDGE_COMMAND
     );
     bridge_over(cmd, BRIDGE_ANSWER).map_err(|e| format!("{target}: {e}"))
 }
@@ -4606,6 +4681,50 @@ mod tests {
         let e = bridge_over(sh("echo 'sh: thel: not found' >&2; exit 127"), Duration::from_secs(5)).err().unwrap();
         assert_eq!(e, "sh: thel: not found");
         assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_machine_key_is_made_once_and_installed_once() {
+        let mut template = std::env::temp_dir().join("thel-keys.XXXXXX").into_os_string().into_encoded_bytes();
+        template.push(0);
+        // SAFETY: template is a writable, NUL-terminated path ending in XXXXXX,
+        // which mkdtemp replaces in place.
+        assert!(!unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null());
+        template.pop();
+        let tmp = PathBuf::from(String::from_utf8(template).unwrap());
+        let keys = tmp.join("keys");
+        let home = tmp.join("home");
+        let bin = tmp.join("bin");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        // Stands in for ssh: runs the remote command here, in a fake home.
+        let ssh = bin.join("ssh");
+        std::fs::write(&ssh, "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nexec sh -c \"$1\"\n").unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let first = key_setup_in(&keys, "me@laptop.tail0.ts.net").unwrap();
+        assert!(first.key.ends_with("me@laptop.tail0.ts.net"), "{}", first.key);
+        assert_eq!(std::fs::metadata(&keys).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(&first.key).unwrap().mode() & 0o777, 0o600);
+        let again = key_setup_in(&keys, "me@laptop.tail0.ts.net").unwrap();
+        assert_eq!(first.command, again.command, "an existing key is kept");
+        assert!(key_setup_in(&keys, "-oProxyCommand=x").is_err());
+
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        for _ in 0..2 {
+            let out = std::process::Command::new(&first.command[0])
+                .args(&first.command[1..])
+                .env("PATH", &path)
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let auth = std::fs::read_to_string(home.join(".ssh/authorized_keys")).unwrap();
+        let public = std::fs::read_to_string(format!("{}.pub", first.key)).unwrap();
+        assert_eq!(auth, format!("restrict,command=\"{BRIDGE_COMMAND}\" {}\n", public.trim()));
+        assert_eq!(std::fs::metadata(home.join(".ssh")).unwrap().mode() & 0o777, 0o700);
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
