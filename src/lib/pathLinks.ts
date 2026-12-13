@@ -149,6 +149,36 @@ export function locate(parts: string[], i: number): { part: number; index: numbe
   return { part, index: i };
 }
 
+/**
+ * The cells, 1-based as xterm's link ranges count, that characters `start`
+ * to `end` (exclusive) of `line`'s text cover on buffer row `y` (1-based),
+ * or null when they are not on it. A range covers every cell between its
+ * ends, so text broken over indented rows gets a range per row, or the
+ * indent would be part of it. Text the terminal wrapped gets one range over
+ * all its rows, so hovering any row lights up all of it.
+ */
+export function linkRange(
+  line: { first: number; parts: string[]; cols: number[] },
+  y: number,
+  start: number,
+  end: number,
+): { start: { x: number; y: number }; end: { x: number; y: number } } | null {
+  const { first, parts, cols } = line;
+  const cell = (i: number) => {
+    const { part, index } = locate(parts, i);
+    return { x: cols[part] + index + 1, y: first + part + 1 };
+  };
+  const from = cell(start);
+  const to = cell(end - 1);
+  if (y < from.y || to.y < y) return null;
+  if (!cols.slice(from.y - first, to.y - first).some((c) => c > 0)) return { start: from, end: to };
+  const row = y - first - 1;
+  return {
+    start: y === from.y ? from : { x: cols[row] + 1, y },
+    end: y === to.y ? to : { x: cols[row] + parts[row].length, y },
+  };
+}
+
 /** `path` made absolute against the folder `cwd` and the home folder `home`. */
 export function resolvePath(path: string, cwd: string, home: string | null): string {
   if (path.startsWith("/")) return path;
