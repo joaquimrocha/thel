@@ -84,9 +84,14 @@ function touchKeyboard(el: HTMLElement, t: Terminal, type: (data: string) => voi
     el.addEventListener(name, h, true);
     return [name, h] as const;
   });
-  // 229 is what a keydown carries while a keyboard app composes text.
+  // 229 is what a keydown carries while a keyboard app composes text. xterm
+  // must not see it: it would read the text box on its own after it, and
+  // send the same letters again.
   const onKey = (e: KeyboardEvent) => {
-    if (e.target === box) keyed = e.keyCode !== 229 && !e.isComposing;
+    if (e.target !== box) return;
+    const composed = e.keyCode === 229 || e.isComposing;
+    keyed = !composed;
+    if (composed) e.stopPropagation();
   };
   // Its text, if any, came before its keyup; a key that typed none must not
   // swallow the keyboard app's next text.
