@@ -30,6 +30,7 @@ test("Settings > Machines adds, tests and removes a machine", async ({ page }) =
 
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByRole("status")).toHaveText("mac: Permission denied (publickey).");
+  await expect(page.getByTestId("machine-hint")).toHaveText(/Set up a thel key/);
   await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByRole("status")).toHaveText("Connected to thel 0.9.0");
@@ -278,4 +279,33 @@ test("a session on a machine offers nothing that works on this computer's files"
   await expect(port).toContainText("mac:3000");
   await expect(port.getByRole("button", { name: /localhost/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
+});
+
+test("Settings > Machines offers the tailnet's computers", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.machines", JSON.stringify(["me@box.tail0.ts.net"])));
+  await gotoApp(page, {
+    tailnet: [
+      { host: "laptop.tail0.ts.net", name: "laptop", os: "macOS", online: true },
+      { host: "box.tail0.ts.net", name: "box", os: "linux", online: true },
+      { host: "-oProxyCommand=x", name: "evil", os: "linux", online: true },
+    ],
+  });
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Machines" }).click();
+  await expect(page.getByTestId("tailnet-machine")).toHaveCount(1);
+  await page.getByRole("button", { name: "Use laptop" }).click();
+  const host = page.getByLabel("SSH host");
+  await expect(host).toHaveValue("laptop.tail0.ts.net");
+  await expect(host).toBeFocused();
+  await host.press("Enter");
+  await expect(page.getByTestId("tailnet-machine")).toHaveCount(0);
+});
+
+test("without Tailscale, Settings > Machines offers nothing", async ({ page }) => {
+  await gotoApp(page);
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Machines" }).click();
+  await expect(page.getByLabel("SSH host")).toBeVisible();
+  await expect(page.getByText("On your tailnet")).toHaveCount(0);
+  await expect(page.getByText(/Can't list/)).toHaveCount(0);
 });

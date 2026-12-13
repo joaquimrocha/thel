@@ -345,6 +345,20 @@ fn web_unlink(id: String) -> Result<(), String> {
     }
 }
 
+/// The computers on the tailnet that could run thel, for Settings >
+/// Machines (web::tailnet_machines).
+#[cfg(unix)]
+#[tauri::command]
+async fn tailnet_machines() -> Result<Vec<web::TailnetMachine>, String> {
+    blocking(web::tailnet_machines).await
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+async fn tailnet_machines() -> Result<Vec<()>, String> {
+    Err("Tailscale lookups need the session daemon, which this platform lacks".into())
+}
+
 #[cfg(unix)]
 #[tauri::command]
 fn web_status() -> web::WebStatus {
@@ -1053,6 +1067,7 @@ pub fn run() {
             terminal_status,
             live_terminals,
             test_machine,
+            tailnet_machines,
             connect_machine,
             session_usage,
             stop_port_process,

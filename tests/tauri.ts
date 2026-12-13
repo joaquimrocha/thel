@@ -43,6 +43,8 @@ export interface MockConfig {
   // test_machine and opens on any other machine fail with this message
   // (default: thel there answers).
   machineError?: string;
+  // tailnet_machines' answer (default: Tailscale is not installed).
+  tailnet?: { host: string; name: string; os: string; online: boolean }[];
   // Folder returned by the "Browse for folder" dialog (null = cancelled).
   pickedFolder?: string;
   // Directory completions returned by complete_dir.
@@ -213,6 +215,9 @@ function install(config: MockConfig) {
       case "test_machine":
         if (m.machineError) throw m.machineError;
         return "0.9.0";
+      case "tailnet_machines":
+        if (!m.tailnet) throw "Tailscale is not installed";
+        return m.tailnet;
       case "clipboard_files":
         return [];
       case "write_session":

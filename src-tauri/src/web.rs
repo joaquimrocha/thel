@@ -764,6 +764,67 @@ fn parse_status(json: &str) -> Result<Tailnet, String> {
     Ok(Tailnet { owner, host, own_ips: me.tailscale_ips })
 }
 
+/// A computer on the tailnet that could run thel: what Settings > Machines
+/// offers to add.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct TailnetMachine {
+    /// Its MagicDNS name, which ssh takes as a host.
+    pub host: String,
+    /// The name its owner gave it.
+    pub name: String,
+    pub os: String,
+    pub online: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PeersJson {
+    #[serde(default)]
+    peer: Option<std::collections::HashMap<String, PeerJson>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct PeerJson {
+    #[serde(default, rename = "DNSName")]
+    dns_name: String,
+    #[serde(default)]
+    host_name: String,
+    #[serde(default, rename = "OS")]
+    os: String,
+    #[serde(default)]
+    online: bool,
+}
+
+/// The tailnet's Linux and macOS computers but this one, online ones first,
+/// from `tailscale status --json`. Phones and Windows have no thel daemon.
+fn parse_peers(json: &str) -> Result<Vec<TailnetMachine>, String> {
+    let s: PeersJson = serde_json::from_str(json).map_err(|e| format!("tailscale status: {e}"))?;
+    let mut list: Vec<TailnetMachine> = s
+        .peer
+        .unwrap_or_default()
+        .into_values()
+        .filter(|p| matches!(p.os.as_str(), "linux" | "macOS"))
+        .map(|p| TailnetMachine {
+            host: p.dns_name.trim_end_matches('.').to_string(),
+            name: p.host_name,
+            os: p.os,
+            online: p.online,
+        })
+        .filter(|m| !m.host.is_empty())
+        .collect();
+    list.sort_by(|a, b| b.online.cmp(&a.online).then_with(|| a.host.cmp(&b.host)));
+    Ok(list)
+}
+
+/// The computers on this machine's tailnet that could run thel (see
+/// parse_peers). Fails when Tailscale is missing or not connected.
+pub fn tailnet_machines() -> Result<Vec<TailnetMachine>, String> {
+    let json = tailscale(&["status", "--json"])?;
+    parse_status(&json)?;
+    parse_peers(&json)
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
 struct WhoisJson {
@@ -1473,6 +1534,24 @@ mod tests {
                 own_ips: vec!["100.64.0.1".parse().unwrap(), "fd7a::1".parse().unwrap()],
             }
         );
+    }
+
+    #[test]
+    fn peers_are_the_linux_and_mac_computers_online_first() {
+        let json = r#"{"Peer": {
+            "a": {"DNSName": "phone.tail1234.ts.net.", "HostName": "phone", "OS": "android", "Online": true},
+            "b": {"DNSName": "zbox.tail1234.ts.net.", "HostName": "zbox", "OS": "linux", "Online": false},
+            "c": {"DNSName": "laptop.tail1234.ts.net.", "HostName": "My Laptop", "OS": "macOS", "Online": true},
+            "d": {"DNSName": "abox.tail1234.ts.net.", "HostName": "abox", "OS": "linux", "Online": false},
+            "e": {"DNSName": "", "HostName": "nodns", "OS": "linux", "Online": true}
+        }}"#;
+        let hosts: Vec<_> = parse_peers(json).unwrap().into_iter().map(|m| (m.host, m.online)).collect();
+        assert_eq!(
+            hosts,
+            [("laptop.tail1234.ts.net".into(), true), ("abox.tail1234.ts.net".into(), false), ("zbox.tail1234.ts.net".into(), false)]
+        );
+        assert_eq!(parse_peers(r#"{"Peer": null}"#).unwrap(), []);
+        assert_eq!(parse_peers("{}").unwrap(), []);
     }
 
     #[test]
