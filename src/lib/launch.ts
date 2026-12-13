@@ -375,7 +375,7 @@ async function newTerminalCwd(session: Session): Promise<string | undefined> {
   if (usePrefs.getState().newTerminalInSessionDir) return session.cwd;
   const group = session.groups.find((g) => g.id === session.activeGroupId);
   const active = group?.terminals.find((t) => t.id === group.activeTerminalId);
-  if (!active || active.exited) return session.cwd;
+  if (!active || active.exited || active.view) return session.cwd;
   const cwd = await terminalCwd(active.id).catch(() => null);
   return cwd || session.cwd;
 }

@@ -59,7 +59,8 @@ export function layoutOfSession(s: Session, name: string): SessionLayout {
     id: crypto.randomUUID(),
     name,
     // A terminal's first title is its launcher's name.
-    panes: s.groups.map((g) => g.terminals.map((t) => t.defaultTitle ?? t.title)),
+    // View tabs are about this session or a file, so a template leaves them out.
+    panes: s.groups.map((g) => g.terminals.filter((t) => !t.view).map((t) => t.defaultTitle ?? t.title)),
     layout: renumber(s.layout),
   };
 }

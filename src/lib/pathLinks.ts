@@ -6,7 +6,7 @@ import { fileUrl } from "./paths";
 import { homeDir, openUrl, spawnDetached } from "./pty";
 import { terminalFolder } from "./actions";
 import { usePrefs } from "@/store/prefs";
-import { useUI } from "@/store/ui";
+import { showMarkdown } from "@/lib/views";
 import { terminalMachine } from "@/store/sessions";
 
 /** Why `url`, printed in a terminal on `machine`, can't be opened here: a
@@ -240,7 +240,7 @@ export async function openPath(terminalId: string, m: PathMatch, external = fals
   if (machine) return void toast(`${m.path} is on ${machine}, not this computer`);
   const cwd = (await terminalFolder(terminalId)) ?? "/";
   const file = resolvePath(m.path, cwd, await homeDir().catch(() => null));
-  if (!external && isMarkdown(file)) return useUI.getState().openMarkdown(file);
+  if (!external && isMarkdown(file)) return showMarkdown(file);
   await openFile(file, cwd, m.line, m.col);
 }
 

@@ -12,6 +12,7 @@ import {
   type LayoutNode,
   type Session,
   type Terminal,
+  type TabView,
 } from "@/store/sessions";
 import { useUI } from "@/store/ui";
 import { useNotes } from "@/store/notes";
@@ -60,6 +61,16 @@ interface PersistedTerminal {
   cwd?: string;
   zoom?: number;
   muted?: boolean;
+  view?: TabView;
+}
+
+// A saved view as this version knows it, or undefined.
+function restoreView(v: unknown): TabView | undefined {
+  const o = v as { kind?: unknown; path?: unknown; session?: unknown } | null;
+  if (o?.kind === "notes" || o?.kind === "shortcuts") return { kind: o.kind };
+  if (o?.kind === "usage") return { kind: "usage", session: typeof o.session === "string" ? o.session : null };
+  if (o?.kind === "markdown" && typeof o.path === "string") return { kind: "markdown", path: o.path };
+  return undefined;
 }
 
 // Project a live terminal down to just its persisted fields, dropping runtime
@@ -76,6 +87,7 @@ export function toPersistedTerminal(t: Terminal): PersistedTerminal {
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,
+    view: t.view,
   };
 }
 
@@ -118,6 +130,7 @@ function restoreTerminal(t: PersistedTerminal): Terminal {
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,
+    view: restoreView(t.view),
   };
 }
 
@@ -131,11 +144,13 @@ function restoreSession(s: PersistedSession): Session {
         activeTerminalId: s.activeTerminalId,
       },
     ]
-  ).map((g) => ({
-    id: g.id,
-    activeTerminalId: g.activeTerminalId,
-    terminals: g.terminals.map(restoreTerminal),
-  }));
+  ).map((g) => {
+    // A view tab of a kind this build doesn't know would come back as a
+    // terminal with no command.
+    const terminals = g.terminals.map(restoreTerminal).filter((t, i) => t.view || !g.terminals[i].view);
+    const active = terminals.some((t) => t.id === g.activeTerminalId) ? g.activeTerminalId : terminals[0]?.id;
+    return { id: g.id, activeTerminalId: active, terminals };
+  });
   // Use the saved split tree, or build a left-to-right row from the panes for
   // layouts saved before splits existed.
   const layout: LayoutNode =
@@ -327,7 +342,7 @@ export async function savedTerminals(profileId: string): Promise<SavedTerminal[]
     const store = await load(layoutFileFor(profileId), { autoSave: false, defaults: {} });
     const raw = await store.get<PersistedLayout>(KEY);
     return (raw?.sessions ?? []).flatMap((s) =>
-      (s.groups?.flatMap((g) => g.terminals) ?? s.terminals ?? []).map((t) => ({
+      (s.groups?.flatMap((g) => g.terminals) ?? s.terminals ?? []).filter((t) => !t.view).map((t) => ({
         id: t.id,
         session: s.name,
         title: t.title,

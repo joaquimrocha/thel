@@ -186,6 +186,13 @@ test("dragging a split's divider resizes its panes, keeps the sizes, and double-
 test("arrow shortcuts move to the pane on that side and move its divider", async ({
   page,
 }) => {
+  // Linux has no default to move a divider; bind one as a user would.
+  await page.addInitScript(() =>
+    localStorage.setItem(
+      "__store__thel-keybindings.json",
+      JSON.stringify({ overrides: { "resize-pane-right": { code: "ArrowRight", ctrl: true, alt: true, shift: true } } }),
+    ),
+  );
   await gotoApp(page);
   await createSession(page);
   await page
@@ -216,8 +223,8 @@ test("arrow shortcuts move to the pane on that side and move its divider", async
   await expect.poll(focusedSide).toBe("right");
 
   const even = Math.round(left.box.width);
-  await page.keyboard.press("Meta+Control+ArrowRight");
-  await page.keyboard.press("Meta+Control+ArrowRight");
+  await page.keyboard.press("Control+Alt+Shift+ArrowRight");
+  await page.keyboard.press("Control+Alt+Shift+ArrowRight");
   await expect
     .poll(async () => Math.round((await byX())[0].box.width))
     .toBeGreaterThan(even + 20);

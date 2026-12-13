@@ -1,6 +1,8 @@
 import { isMac } from "./platform";
 import type { Side } from "./paneGeometry";
 import { useUI } from "@/store/ui";
+import { useSessions } from "@/store/sessions";
+import { activeViewTab, showShortcuts } from "@/lib/views";
 import { addTerminal, splitPane } from "@/lib/launch";
 import {
   closeActiveTerminal,
@@ -41,7 +43,8 @@ export interface Combo {
 export interface Shortcut {
   id: string;
   description: string;
-  defaultCombo: Combo;
+  // Unset when no free key suits it on this platform.
+  defaultCombo?: Combo;
   run: () => void;
   // Handled inside the focused terminal (see TerminalPane), not the global
   // shortcut handler. Still listed/rebindable in the shortcuts panel; the
@@ -54,7 +57,7 @@ export interface Shortcut {
 }
 
 const ui = () => useUI.getState();
-const def = (mac: Combo, other: Combo): Combo => (isMac ? mac : other);
+const def = <T extends Combo | undefined>(mac: Combo, other: T): Combo | T => (isMac ? mac : other);
 
 const SIDES: Side[] = ["left", "right", "up", "down"];
 const SIDE_KEY: Record<Side, string> = {
@@ -449,8 +452,8 @@ export const SHORTCUTS: Shortcut[] = [
     (side): Shortcut => ({
       id: `focus-pane-${side}`,
       description: `Go to the pane ${SIDE_WORD[side]}`,
-      // iTerm2's and Ghostty's keys on macOS. GNOME and KDE switch
-      // workspaces on Ctrl+Alt+Arrow, so Linux uses Vim's letters.
+      // iTerm2's and Ghostty's keys on macOS. GNOME switches workspaces
+      // on Ctrl+Alt+Arrow, so Linux uses Vim's letters.
       defaultCombo: def(
         { code: SIDE_KEY[side], meta: true, alt: true },
         { code: SIDE_VIM_KEY[side], ctrl: true, alt: true, shift: true },
@@ -462,8 +465,9 @@ export const SHORTCUTS: Shortcut[] = [
     (side): Shortcut => ({
       id: `resize-pane-${side}`,
       description: `Move the pane's divider ${side}`,
-      // GNOME moves windows between workspaces on Ctrl+Alt+Shift+Arrow.
-      defaultCombo: { code: SIDE_KEY[side], meta: true, ctrl: true },
+      // GNOME moves windows between workspaces on Ctrl+Alt+Shift+Arrow,
+      // and KDE switches desktops on Meta+Ctrl+Arrow: no Linux default.
+      defaultCombo: def({ code: SIDE_KEY[side], meta: true, ctrl: true }, undefined),
       run: () => resizeActivePane(side),
     }),
   ),
@@ -641,7 +645,10 @@ export const SHORTCUTS: Shortcut[] = [
     defaultCombo: def({ code: "Slash", meta: true }, { code: "Slash", ctrl: true }),
     run: () => {
       const s = useUI.getState();
-      s.setHelpOpen(!s.helpOpen);
+      if (s.helpOpen) return s.setHelpOpen(false);
+      const tab = activeViewTab("shortcuts");
+      if (tab) useSessions.getState().closeTerminal(tab);
+      else showShortcuts();
     },
   },
 ];

@@ -23,6 +23,7 @@ import {
   terminalTitleFromOutput,
 } from "@/lib/ansi";
 import { createClipboardSink } from "@/lib/clipboard";
+import { ViewPane } from "./ViewPane";
 import { TerminalPane } from "./TerminalPane";
 import { Button } from "@/components/ui/button";
 import { machineLost, retryMachine, useMachineLinks } from "@/store/machineLinks";
@@ -226,7 +227,7 @@ export function TerminalArea() {
     const hidden = sessions.flatMap((session) =>
       session.groups.flatMap((g) =>
         g.terminals
-          .filter((t) => !t.exited && !(session.id === activeSessionId && paneShows(session, g, t)))
+          .filter((t) => !t.view && !t.exited && !(session.id === activeSessionId && paneShows(session, g, t)))
           .map((t) => t.id),
       ),
     );
@@ -343,8 +344,12 @@ export function TerminalArea() {
                     height: `calc(${r.height}% - ${STRIP_H}px)`,
                   }}
                 >
-                  <TerminalPane terminal={terminal} visible={visible} focused={focused} />
-                  {machine && machine in linkDown && visible && (
+                  {terminal.view ? (
+                    <ViewPane session={session} id={terminal.id} view={terminal.view} focused={focused} />
+                  ) : (
+                    <TerminalPane terminal={terminal} visible={visible} focused={focused} />
+                  )}
+                  {machine && machine in linkDown && visible && !terminal.view && (
                     <MachineDown machine={machine} error={linkDown[machine]} />
                   )}
                 </div>
@@ -405,7 +410,7 @@ function useBackgroundTerminals(): ListenedTerminal[] {
       const sessionActive = session.id === s.activeSessionId;
       for (const group of session.groups) {
         for (const t of group.terminals) {
-          if (t.dormant || (sessionActive && paneShows(session, group, t))) continue;
+          if (t.view || t.dormant || (sessionActive && paneShows(session, group, t))) continue;
           const o = old.get(t.id);
           next.push(
             o && o.command === t.command && o.args === t.args && o.cwd === t.cwd && o.machine === session.machine

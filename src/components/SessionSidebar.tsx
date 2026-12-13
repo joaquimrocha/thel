@@ -26,6 +26,7 @@ import { useNotes } from "@/store/notes";
 import { usePrefs } from "@/store/prefs";
 import { useNotifications } from "@/store/notifications";
 import { useUI, SIDEBAR_MIN, SIDEBAR_MAX } from "@/store/ui";
+import { showNotes, showUsage } from "@/lib/views";
 import {
   closeSessionConfirmed,
   makeSessionsInactive,
@@ -1242,8 +1243,6 @@ function SessionRow({
   copy?: boolean;
 }) {
   const openSessionSettings = useUI((s) => s.openSessionSettings);
-  const openUsage = useUI((s) => s.openUsage);
-  const openSessionNotes = useUI((s) => s.openSessionNotes);
   const unreachable = useMachineLinks((s) => !!session.machine && session.machine in s.down);
   const noteText = useNotes((s) => s.notes[session.id]);
   const loadNote = useNotes((s) => s.loadNote);
@@ -1275,7 +1274,7 @@ function SessionRow({
       shortcut: "session-notes",
       run: () => {
         onSelect();
-        openSessionNotes(session.id);
+        showNotes(session.id);
       },
     },
     {
@@ -1287,7 +1286,7 @@ function SessionRow({
       leavesFocus: true,
       run: () => {
         onSelect();
-        openUsage(session.id);
+        showUsage(session.id);
       },
     },
   ];
@@ -1442,7 +1441,7 @@ function SessionRow({
                 shortcutId="session-usage"
                 onOpen={() => {
                   onSelect();
-                  openUsage(session.id);
+                  showUsage(session.id);
                 }}
               >
                 <Network className="size-3.5" data-testid="ports-indicator" />
@@ -1454,7 +1453,7 @@ function SessionRow({
                 shortcutId="session-notes"
                 onOpen={() => {
                   onSelect();
-                  openSessionNotes(session.id);
+                  showNotes(session.id);
                 }}
               >
                 <FileText className="size-3.5" data-testid="notes-indicator" />

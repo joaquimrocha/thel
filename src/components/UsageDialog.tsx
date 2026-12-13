@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ElementType } from "react";
 import { ArrowRight, ChevronRight, Network, Square } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -9,6 +9,8 @@ import {
 } from "@/components/ui/dialog";
 import { ActionTooltip } from "./ActionTooltip";
 import { useUI } from "@/store/ui";
+import { showUsage } from "@/lib/views";
+import { OpenAsTab } from "./OpenAsTab";
 import {
   useSessions,
   sessionTerminals,
@@ -190,13 +192,65 @@ export function UsageDialog() {
   const view = useUI((s) => s.usage);
   const openUsage = useUI((s) => s.openUsage);
   const close = useUI((s) => s.closeUsage);
+  const sessionId = view?.sessionId ?? null;
+
+  // A session's panel sits beside that session in the sidebar, so navigating
+  // to a different one leaves it stale: close it. Keyed on the *change*, so
+  // opening it for a session that isn't the active one still works, and
+  // "Show" activates this same session.
+  useEffect(() => {
+    if (!sessionId) return;
+    return useSessions.subscribe((s, prevState) => {
+      if (s.activeSessionId !== prevState.activeSessionId && s.activeSessionId !== sessionId) {
+        close();
+      }
+    });
+  }, [sessionId, close]);
+
+  return (
+    <Dialog open={!!view} modal={false} onOpenChange={(o) => !o && close()}>
+      {/* Non-modal and overlay-free so "Show" can reveal a terminal with the
+          panel still up, and clicking into that terminal doesn't dismiss it. */}
+      <DialogPanel
+        widthKey="thel.usagePanelWidth"
+        onInteractOutside={(e) => e.preventDefault()}
+        onOpenAutoFocus={(e) => e.preventDefault()}
+      >
+        {view && (
+          <>
+            <OpenAsTab
+              onClick={() => {
+                close();
+                showUsage(sessionId, "tab");
+              }}
+            />
+            <UsageBody sessionId={sessionId} onLevel={openUsage} Title={DialogTitle} Description={DialogDescription} />
+          </>
+        )}
+      </DialogPanel>
+    </Dialog>
+  );
+}
+
+/** Usage of one session's terminals, or of every session when `sessionId` is
+ * null, for the panel and for a tab. Moving between levels goes to
+ * `onLevel`. `Title` and `Description` render the header's two lines. */
+export function UsageBody({
+  sessionId,
+  onLevel,
+  Title,
+  Description,
+}: {
+  sessionId: string | null;
+  onLevel: (sessionId: string | null) => void;
+  Title: ElementType;
+  Description: ElementType;
+}) {
   const sessions = useSessions((s) => s.sessions);
   const activeId = useSessions((s) => s.activeSessionId);
   // An inactive session runs nothing, so it would only add empty rows.
   const listed = sessions.filter((s) => !isInactive(s, activeId));
   const profiles = useProfiles((s) => s.profiles);
-  const open = !!view;
-  const sessionId = view?.sessionId ?? null;
   const session = sessionId ? sessions.find((x) => x.id === sessionId) : undefined;
   const profileId = currentProfileId();
   const profileName = profiles.find((p) => p.id === profileId)?.name;
@@ -208,7 +262,7 @@ export function UsageDialog() {
   // closed while their terminals keep running in the daemon.
   const [otherTerms, setOtherTerms] = useState<Record<string, SavedTerminal[]>>({});
   useEffect(() => {
-    if (!open || sessionId !== null || !othersKey) return;
+    if (sessionId !== null || !othersKey) return;
     let alive = true;
     const read = async () => {
       const ids = othersKey.split(",");
@@ -221,7 +275,7 @@ export function UsageDialog() {
       alive = false;
       window.clearInterval(h);
     };
-  }, [open, sessionId, othersKey]);
+  }, [sessionId, othersKey]);
 
   const ownIds = listed.flatMap((s) => sessionTerminals(s).map((t) => t.id));
   const otherIds = (profileId: string) => (otherTerms[profileId] ?? []).map((t) => t.id);
@@ -236,14 +290,7 @@ export function UsageDialog() {
   const prev = useRef<{ at: number; cpu: Record<string, number> } | null>(null);
 
   useEffect(() => {
-    if (open) return;
-    prev.current = null;
-    setLive({});
-    setOtherTerms({});
-  }, [open]);
-
-  useEffect(() => {
-    if (!open || !key) return;
+    if (!key) return;
     let alive = true;
     let timer: number | undefined;
     const ids = key.split(",");
@@ -277,30 +324,17 @@ export function UsageDialog() {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [open, key]);
-
-  // A session's panel sits beside that session in the sidebar, so navigating
-  // to a different one leaves it stale: close it. Keyed on the *change*, so
-  // opening it for a session that isn't the active one still works, and
-  // "Show" activates this same session.
-  useEffect(() => {
-    if (!sessionId) return;
-    return useSessions.subscribe((s, prevState) => {
-      if (s.activeSessionId !== prevState.activeSessionId && s.activeSessionId !== sessionId) {
-        close();
-      }
-    });
-  }, [sessionId, close]);
+  }, [key]);
 
   // A closed session leaves nothing to report: go up to all of them.
   const gone = !!sessionId && !session;
   useEffect(() => {
-    if (gone) openUsage(null);
-  }, [gone, openUsage]);
+    if (gone) onLevel(null);
+  }, [gone, onLevel]);
 
   const portCount = (ts: Terminal[]) => ts.reduce((a, t) => a + (t.ports?.length ?? 0), 0);
   const rows: Row[] = session
-    ? session.groups.flatMap((g) => g.terminals).map((t) => ({
+    ? sessionTerminals(session).map((t) => ({
         id: t.id,
         title: terminalDisplayTitle(t),
         ids: [t.id],
@@ -365,170 +399,162 @@ export function UsageDialog() {
   const allName = profileName ? `All sessions in ${profileName}` : "All sessions";
 
   return (
-    <Dialog open={open} modal={false} onOpenChange={(o) => !o && close()}>
-      {/* Non-modal and overlay-free so "Show" can reveal a terminal with the
-          panel still up, and clicking into that terminal doesn't dismiss it. */}
-      <DialogPanel
-        widthKey="thel.usagePanelWidth"
-        onInteractOutside={(e) => e.preventDefault()}
-        onOpenAutoFocus={(e) => e.preventDefault()}
-      >
-        <div className="border-b border-border px-4 py-3 pr-10">
-          <DialogTitle className="flex min-w-0 items-center gap-1">
-            {sessionId ? (
-              <>
-                <button
-                  onClick={() => openUsage(null)}
-                  className="max-w-[50%] shrink-0 truncate rounded text-muted-foreground hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
-                >
-                  All sessions
-                </button>
-                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-                <span className="truncate">{session?.name ?? "Resource usage"}</span>
-              </>
-            ) : (
-              <span className="truncate">{allName}</span>
-            )}
-          </DialogTitle>
-          <DialogDescription>
-            {sessionId
-              ? "CPU, memory and listening ports of each terminal, including everything it started."
-              : "CPU, memory and listening ports of every session, including everything its terminals started."}
-          </DialogDescription>
-        </div>
+    <>
+      <div className="border-b border-border px-4 py-3 pr-16">
+        <Title className="flex min-w-0 items-center gap-1">
+          {sessionId ? (
+            <>
+              <button
+                onClick={() => onLevel(null)}
+                className="max-w-[50%] shrink-0 truncate rounded text-muted-foreground hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+              >
+                All sessions
+              </button>
+              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate">{session?.name ?? "Resource usage"}</span>
+            </>
+          ) : (
+            <span className="truncate">{allName}</span>
+          )}
+        </Title>
+        <Description>
+          {sessionId
+            ? "CPU, memory and listening ports of each terminal, including everything it started."
+            : "CPU, memory and listening ports of every session, including everything its terminals started."}
+        </Description>
+      </div>
 
-        {/* The column header and total sit outside the scroll area so they stay
-            put; all three share px-4, which also keeps the numbers clear of the
-            overlay scrollbar. */}
-        <div className="flex items-center gap-2 px-4 pb-1 pt-2 text-xs font-medium text-muted-foreground">
-          <SortHeader
-            label={sessionId ? "Terminal" : "Session"}
-            by="order"
-            sort={sort}
-            setSort={setSort}
-            className="flex-1"
-          />
-          <SortHeader label="CPU" by="cpu" sort={sort} setSort={setSort} className="w-12 text-right" />
-          <SortHeader label="Memory" by="rss" sort={sort} setSort={setSort} className="w-16 text-right" />
+      {/* The column header and total sit outside the scroll area so they stay
+          put; all three share px-4, which also keeps the numbers clear of the
+          overlay scrollbar. */}
+      <div className="flex items-center gap-2 px-4 pb-1 pt-2 text-xs font-medium text-muted-foreground">
+        <SortHeader
+          label={sessionId ? "Terminal" : "Session"}
+          by="order"
+          sort={sort}
+          setSort={setSort}
+          className="flex-1"
+        />
+        <SortHeader label="CPU" by="cpu" sort={sort} setSort={setSort} className="w-12 text-right" />
+        <SortHeader label="Memory" by="rss" sort={sort} setSort={setSort} className="w-16 text-right" />
+        <span className="w-7" />
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-4">
+        {shown.length === 0 ? (
+          <p className="py-3 text-sm text-muted-foreground">
+            {sessionId ? "This session has no terminals." : "This profile has no sessions."}
+          </p>
+        ) : (
+          shown.map((r) => {
+            const cells = (
+              <>
+                <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="truncate" title={r.title}>
+                    {r.title}
+                  </span>
+                  <PortCount n={r.ports} />
+                </span>
+                <span className="w-12 text-right tabular-nums">{cpuText(r.cpu)}</span>
+                <span className="w-16 text-right tabular-nums text-muted-foreground">
+                  {rssText(r.rss)}
+                </span>
+              </>
+            );
+            return sessionId ? (
+              <div key={r.id} data-testid="usage-row" className="flex items-center gap-2 py-1 text-sm">
+                {cells}
+                <ActionTooltip label="Show terminal">
+                  <button
+                    aria-label={`Show ${r.title}`}
+                    onClick={() => activateNotification(sessionId, r.id)}
+                    className={iconButton}
+                  >
+                    <ArrowRight className="size-4" />
+                  </button>
+                </ActionTooltip>
+              </div>
+            ) : (
+              <button
+                key={r.id}
+                data-testid="usage-row"
+                onClick={() => onLevel(r.id)}
+                className="flex w-full items-center gap-2 rounded-md py-1 text-left text-sm hover:bg-secondary focus:outline-none focus:ring-1 focus:ring-ring"
+              >
+                {cells}
+                <span className="flex w-7 justify-center text-muted-foreground">
+                  <ChevronRight className="size-4" />
+                </span>
+              </button>
+            );
+          })
+        )}
+        {listeners.length + otherListeners.length > 0 && (
+          <section aria-label="Listening ports" className="mt-3 border-t border-border pt-2">
+            <h3 className="pb-1 text-xs font-medium text-muted-foreground">Listening ports</h3>
+            {listeners.map(({ s, t, p, where }) => (
+              <PortRow
+                key={`${t.id}:${p.port}:${p.pid}`}
+                p={p}
+                terminal={where}
+                onBrowse={browse}
+                onStop={(p) => stop(t.id, p)}
+                onShow={() => activateNotification(s.id, t.id)}
+                machine={s.machine}
+              />
+            ))}
+            {otherListeners.map(({ prof, t, p, where }) => (
+              <PortRow
+                key={`${t.id}:${p.port}:${p.pid}`}
+                p={p}
+                terminal={where}
+                onBrowse={browse}
+                onStop={(p) => stop(t.id, p)}
+                onShow={() => void useProfiles.getState().switchProfile(prof.id)}
+              />
+            ))}
+          </section>
+        )}
+        {otherRows.length > 0 && (
+          <section aria-label="Other profiles" className="mt-3 border-t border-border pt-2 pb-2">
+            <h3 className="pb-1 text-xs font-medium text-muted-foreground">
+              Other profiles, open or not
+            </h3>
+            {otherRows.map((r) => (
+              <div key={r.id} data-testid="profile-usage-row" className="flex items-center gap-2 py-1 text-sm">
+                <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="truncate" title={r.title}>
+                    {r.title}
+                  </span>
+                  <PortCount n={otherListeners.filter((l) => l.prof.id === r.id).length} />
+                </span>
+                <span className="w-12 text-right tabular-nums">{cpuText(r.cpu)}</span>
+                <span className="w-16 text-right tabular-nums text-muted-foreground">
+                  {rssText(r.rss)}
+                </span>
+                <ActionTooltip label="Open profile">
+                  <button
+                    aria-label={`Open ${r.title}`}
+                    onClick={() => void useProfiles.getState().switchProfile(r.id)}
+                    className={iconButton}
+                  >
+                    <ArrowRight className="size-4" />
+                  </button>
+                </ActionTooltip>
+              </div>
+            ))}
+          </section>
+        )}
+      </div>
+
+      {rows.length > 1 && (
+        <div className="flex items-center gap-2 border-t border-border px-4 py-2 text-sm font-medium">
+          <span className="flex-1">Total</span>
+          <span className="w-12 text-right tabular-nums">{cpuText(total.cpu)}</span>
+          <span className="w-16 text-right tabular-nums">{rssText(total.rss)}</span>
           <span className="w-7" />
         </div>
-
-        <div className="flex-1 overflow-y-auto px-4">
-          {shown.length === 0 ? (
-            <p className="py-3 text-sm text-muted-foreground">
-              {sessionId ? "This session has no terminals." : "This profile has no sessions."}
-            </p>
-          ) : (
-            shown.map((r) => {
-              const cells = (
-                <>
-                  <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span className="truncate" title={r.title}>
-                      {r.title}
-                    </span>
-                    <PortCount n={r.ports} />
-                  </span>
-                  <span className="w-12 text-right tabular-nums">{cpuText(r.cpu)}</span>
-                  <span className="w-16 text-right tabular-nums text-muted-foreground">
-                    {rssText(r.rss)}
-                  </span>
-                </>
-              );
-              return sessionId ? (
-                <div key={r.id} data-testid="usage-row" className="flex items-center gap-2 py-1 text-sm">
-                  {cells}
-                  <ActionTooltip label="Show terminal">
-                    <button
-                      aria-label={`Show ${r.title}`}
-                      onClick={() => activateNotification(sessionId, r.id)}
-                      className={iconButton}
-                    >
-                      <ArrowRight className="size-4" />
-                    </button>
-                  </ActionTooltip>
-                </div>
-              ) : (
-                <button
-                  key={r.id}
-                  data-testid="usage-row"
-                  onClick={() => openUsage(r.id)}
-                  className="flex w-full items-center gap-2 rounded-md py-1 text-left text-sm hover:bg-secondary focus:outline-none focus:ring-1 focus:ring-ring"
-                >
-                  {cells}
-                  <span className="flex w-7 justify-center text-muted-foreground">
-                    <ChevronRight className="size-4" />
-                  </span>
-                </button>
-              );
-            })
-          )}
-          {listeners.length + otherListeners.length > 0 && (
-            <section aria-label="Listening ports" className="mt-3 border-t border-border pt-2">
-              <h3 className="pb-1 text-xs font-medium text-muted-foreground">Listening ports</h3>
-              {listeners.map(({ s, t, p, where }) => (
-                <PortRow
-                  key={`${t.id}:${p.port}:${p.pid}`}
-                  p={p}
-                  terminal={where}
-                  onBrowse={browse}
-                  onStop={(p) => stop(t.id, p)}
-                  onShow={() => activateNotification(s.id, t.id)}
-                  machine={s.machine}
-                />
-              ))}
-              {otherListeners.map(({ prof, t, p, where }) => (
-                <PortRow
-                  key={`${t.id}:${p.port}:${p.pid}`}
-                  p={p}
-                  terminal={where}
-                  onBrowse={browse}
-                  onStop={(p) => stop(t.id, p)}
-                  onShow={() => void useProfiles.getState().switchProfile(prof.id)}
-                />
-              ))}
-            </section>
-          )}
-          {otherRows.length > 0 && (
-            <section aria-label="Other profiles" className="mt-3 border-t border-border pt-2 pb-2">
-              <h3 className="pb-1 text-xs font-medium text-muted-foreground">
-                Other profiles, open or not
-              </h3>
-              {otherRows.map((r) => (
-                <div key={r.id} data-testid="profile-usage-row" className="flex items-center gap-2 py-1 text-sm">
-                  <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span className="truncate" title={r.title}>
-                      {r.title}
-                    </span>
-                    <PortCount n={otherListeners.filter((l) => l.prof.id === r.id).length} />
-                  </span>
-                  <span className="w-12 text-right tabular-nums">{cpuText(r.cpu)}</span>
-                  <span className="w-16 text-right tabular-nums text-muted-foreground">
-                    {rssText(r.rss)}
-                  </span>
-                  <ActionTooltip label="Open profile">
-                    <button
-                      aria-label={`Open ${r.title}`}
-                      onClick={() => void useProfiles.getState().switchProfile(r.id)}
-                      className={iconButton}
-                    >
-                      <ArrowRight className="size-4" />
-                    </button>
-                  </ActionTooltip>
-                </div>
-              ))}
-            </section>
-          )}
-        </div>
-
-        {rows.length > 1 && (
-          <div className="flex items-center gap-2 border-t border-border px-4 py-2 text-sm font-medium">
-            <span className="flex-1">Total</span>
-            <span className="w-12 text-right tabular-nums">{cpuText(total.cpu)}</span>
-            <span className="w-16 text-right tabular-nums">{rssText(total.rss)}</span>
-            <span className="w-7" />
-          </div>
-        )}
-      </DialogPanel>
-    </Dialog>
+      )}
+    </>
   );
 }
