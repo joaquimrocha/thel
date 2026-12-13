@@ -41,6 +41,45 @@ export function sidebarItems(sessions: Session[]): SidebarItem[] {
   return items;
 }
 
+/** Whether `s` runs nothing and wants nothing: each terminal is dormant or
+ * ended, and none asks for attention. The session on screen never counts,
+ * since showing it starts its terminals. */
+export function isInactive(s: Session, activeId: string | null | undefined): boolean {
+  return (
+    s.id !== activeId &&
+    s.groups.every((g) => g.terminals.every((t) => t.view || ((t.exited || t.dormant) && !t.attention)))
+  );
+}
+
+/** The key of the Inactive section at the end of the sidebar. Group keys
+ * are paths, so never empty. */
+export const LOOSE_INACTIVE = "";
+
+/** The key of a group's fold inside the Inactive section, apart from the
+ * key of the group's own Inactive row. */
+export function sectionGroupKey(groupKey: string): string {
+  return `section:${groupKey}`;
+}
+
+/** What the sidebar folds away as inactive: which session is on screen, and
+ * the inactive rows the user opened (group keys, sectionGroupKey keys, or
+ * LOOSE_INACTIVE). */
+export interface InactiveFold {
+  activeId: string | null | undefined;
+  open: string[];
+}
+
+/** The items' inactive sessions, for the sidebar's Inactive section: each
+ * group cut down to its inactive sessions, and each inactive loose session,
+ * in sidebar order. Items with none are dropped. */
+export function inactiveItems(items: SidebarItem[], idle: (s: Session) => boolean): SidebarItem[] {
+  return items.flatMap((it): SidebarItem[] => {
+    if (it.t === "session") return idle(it.session) ? [it] : [];
+    const sessions = it.group.sessions.filter(idle);
+    return sessions.length > 0 ? [{ t: "group", group: { ...it.group, sessions } }] : [];
+  });
+}
+
 /** The sessions an item covers, in order. */
 export function itemSessions(item: SidebarItem): Session[] {
   return item.t === "group" ? item.group.sessions : [item.session];
@@ -62,21 +101,45 @@ export function itemEdgeId(item: SidebarItem, after: boolean): string {
  * grouping is on, otherwise the plain order. `collapsedRepos` (group keys)
  * hides folded groups' sessions, so keyboard navigation only visits what's
  * on screen and a folded group doesn't spring open as you pass through it.
- * If every session would be hidden this way (every group folded, nothing
- * ungrouped), falls back to the full list so navigation is never a no-op.
+ * With `fold`, inactive sessions show only while a row of them is open: a
+ * group's own, after its others, or the Inactive section at the end. A
+ * session in both comes once, at the first. If every session would be
+ * hidden, falls back to the full list so navigation is never a no-op.
  */
 export function sessionsInDisplayOrder(
   sessions: Session[],
   grouping: boolean,
   collapsedRepos: string[] = [],
+  fold?: InactiveFold,
 ): Session[] {
-  if (!grouping) return sessions;
+  const idle = (s: Session) => !!fold && isInactive(s, fold.activeId);
+  const open = (key: string) => !!fold?.open.includes(key);
+  if (!grouping) {
+    const visible = [...sessions.filter((s) => !idle(s)), ...(open(LOOSE_INACTIVE) ? sessions.filter(idle) : [])];
+    return visible.length > 0 ? visible : sessions;
+  }
   const items = sidebarItems(sessions);
-  const visible = items.flatMap((it) =>
-    it.t === "group" && collapsedRepos.includes(it.group.key)
-      ? []
-      : itemSessions(it),
-  );
+  const visible = [
+    ...new Set([
+      ...items.flatMap((it) =>
+        it.t === "session"
+          ? idle(it.session)
+            ? []
+            : [it.session]
+          : collapsedRepos.includes(it.group.key) || it.group.sessions.every(idle)
+            ? []
+            : [
+                ...it.group.sessions.filter((s) => !idle(s)),
+                ...(open(it.group.key) ? it.group.sessions.filter(idle) : []),
+              ],
+      ),
+      ...(open(LOOSE_INACTIVE)
+        ? inactiveItems(items, idle).flatMap((it) =>
+            it.t === "session" ? [it.session] : open(sectionGroupKey(it.group.key)) ? it.group.sessions : [],
+          )
+        : []),
+    ]),
+  ];
   return visible.length > 0 ? visible : items.flatMap(itemSessions);
 }
 
@@ -99,9 +162,9 @@ function lastSegment(p: string): string {
 
 /**
  * `sessions` with `id` moved to the front. With `grouping`, the rest of its
- * repo group follows it, so the group goes to the top with it. Nothing moves
- * when that would move `activeId`, the session the user is in. Returns
- * `sessions` itself when the order would not change.
+ * repo group follows it, so the group goes to the top with it, even the
+ * group the user is in. Nothing moves when `id` is `activeId`, the session
+ * the user is in. Returns `sessions` itself when the order would not change.
  */
 export function raisedToTop(
   sessions: Session[],
@@ -110,14 +173,13 @@ export function raisedToTop(
   activeId?: string,
 ): Session[] {
   const s = sessions.find((x) => x.id === id);
-  if (!s) return sessions;
+  if (!s || id === activeId) return sessions;
   const key = s.repoMain ?? s.repoRoot;
   const mates =
     grouping && key
       ? sessions.filter((x) => x !== s && (x.repoMain ?? x.repoRoot) === key)
       : [];
   const front = [s, ...mates];
-  if (front.some((x) => x.id === activeId)) return sessions;
   const out = [...front, ...sessions.filter((x) => !front.includes(x))];
   return out.every((x, i) => x === sessions[i]) ? sessions : out;
 }

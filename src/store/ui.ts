@@ -57,6 +57,13 @@ interface UIState {
 
   notificationsOpen: boolean;
   setNotificationsOpen: (open: boolean) => void;
+
+  // The linked devices dialog, and the one that links a device
+  // (RemoteDevices.tsx).
+  devicesOpen: boolean;
+  setDevicesOpen: (open: boolean) => void;
+  linkOpen: boolean;
+  setLinkOpen: (open: boolean) => void;
   openNotifications: () => void;
 
   // The sessions/backend dialog.
@@ -120,6 +127,13 @@ interface UIState {
   collapsedRepos: string[];
   toggleRepoCollapsed: (repo: string) => void;
   expandRepo: (repo: string) => void;
+  // The sidebar's inactive rows the user opened: group keys,
+  // LOOSE_INACTIVE for the Inactive section at the end, and
+  // sectionGroupKey keys for the groups inside it. Shut on each start,
+  // so dozens of restored sessions stay out of the way.
+  openInactive: string[];
+  toggleInactive: (key: string) => void;
+  setInactiveOpen: (keys: string[], open: boolean) => void;
 
   // The session whose settings dialog (name + icon) is open (null = closed).
   sessionSettings: string | null;
@@ -129,16 +143,38 @@ interface UIState {
   // The Close all windows dialog is open.
   closeAllOpen: boolean;
   setCloseAllOpen: (open: boolean) => void;
-  // The session whose resource usage dialog is open (null = closed). Nothing is
-  // sampled unless this is set.
-  sessionUsage: string | null;
-  openSessionUsage: (sessionId: string) => void;
-  closeSessionUsage: () => void;
+  // What the resource usage panel reports: one session, or every session of
+  // this profile when sessionId is null (null = closed). Nothing is sampled
+  // unless this is set.
+  usage: { sessionId: string | null } | null;
+  openUsage: (sessionId: string | null) => void;
+  closeUsage: () => void;
 
   // The session whose notes panel is open (null = closed).
   sessionNotes: string | null;
   openSessionNotes: (sessionId: string) => void;
   closeSessionNotes: () => void;
+  // The Markdown file the viewer shows, as an absolute path.
+  markdownFile: string | null;
+  openMarkdown: (path: string) => void;
+  closeMarkdown: () => void;
+
+  // The status board: every session by what it is doing.
+  boardOpen: boolean;
+  setBoardOpen: (open: boolean) => void;
+
+  // The main checkout of the repo whose worktrees are listed (null = closed).
+  worktreesFor: string | null;
+  setWorktreesFor: (repo: string | null) => void;
+
+  // The session whose layout is being saved (null = dialog closed).
+  saveLayoutFor: string | null;
+  setSaveLayoutFor: (sessionId: string | null) => void;
+
+  // The session whose panes all receive what you type. Runtime-only, so a
+  // restart never starts typing into several terminals.
+  broadcastSessionId: string | null;
+  toggleBroadcast: (sessionId: string) => void;
 
   // The "add an icon to the library" dialog (global, not session-specific).
   addIconOpen: boolean;
@@ -218,6 +254,11 @@ export const useUI = create<UIState>((set) => ({
 
   notificationsOpen: false,
   setNotificationsOpen: (open) => set({ notificationsOpen: open }),
+
+  devicesOpen: false,
+  setDevicesOpen: (open) => set({ devicesOpen: open }),
+  linkOpen: false,
+  setLinkOpen: (open) => set({ linkOpen: open }),
   openNotifications: () => set({ notificationsOpen: true }),
 
   sessionsOpen: false,
@@ -248,6 +289,12 @@ export const useUI = create<UIState>((set) => ({
 
   profileDialogOpen: false,
   setProfileDialogOpen: (open) => set({ profileDialogOpen: open }),
+
+  broadcastSessionId: null,
+  toggleBroadcast: (sessionId) =>
+    set((s) => ({
+      broadcastSessionId: s.broadcastSessionId === sessionId ? null : sessionId,
+    })),
 
   focusNonce: 0,
   focusTerminal: () => set((s) => ({ focusNonce: s.focusNonce + 1 })),
@@ -293,19 +340,43 @@ export const useUI = create<UIState>((set) => ({
       return { collapsedRepos };
     }),
 
+  openInactive: [],
+  toggleInactive: (key) =>
+    set((s) => ({
+      openInactive: s.openInactive.includes(key)
+        ? s.openInactive.filter((k) => k !== key)
+        : [...s.openInactive, key],
+    })),
+  setInactiveOpen: (keys, open) =>
+    set((s) => {
+      const rest = s.openInactive.filter((k) => !keys.includes(k));
+      return { openInactive: open ? [...rest, ...keys] : rest };
+    }),
+
   sessionSettings: null,
   openSessionSettings: (sessionId) => set({ sessionSettings: sessionId }),
   closeSessionSettings: () => set({ sessionSettings: null }),
 
   closeAllOpen: false,
   setCloseAllOpen: (open) => set({ closeAllOpen: open }),
-  sessionUsage: null,
-  openSessionUsage: (sessionId) => set({ sessionUsage: sessionId }),
-  closeSessionUsage: () => set({ sessionUsage: null }),
+  usage: null,
+  openUsage: (sessionId) => set({ usage: { sessionId } }),
+  closeUsage: () => set({ usage: null }),
 
   sessionNotes: null,
   openSessionNotes: (sessionId) => set({ sessionNotes: sessionId }),
   closeSessionNotes: () => set({ sessionNotes: null }),
+  markdownFile: null,
+  openMarkdown: (path) => set({ markdownFile: path }),
+  closeMarkdown: () => set({ markdownFile: null }),
+
+  boardOpen: false,
+  setBoardOpen: (boardOpen) => set({ boardOpen }),
+
+  worktreesFor: null,
+  setWorktreesFor: (worktreesFor) => set({ worktreesFor }),
+  saveLayoutFor: null,
+  setSaveLayoutFor: (saveLayoutFor) => set({ saveLayoutFor }),
 
   addIconOpen: false,
   setAddIconOpen: (open) => set({ addIconOpen: open }),

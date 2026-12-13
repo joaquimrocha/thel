@@ -1,3 +1,4 @@
+import { Moon } from "lucide-react";
 import { SvgIcon } from "./SvgIcon";
 import { cn } from "@/lib/utils";
 import { usePrefs } from "@/store/prefs";
@@ -7,6 +8,7 @@ import { sessionTerminals, type Session, type Terminal } from "@/store/sessions"
 export type DotState =
   | "none" // session has no terminals
   | "exited" // every terminal has exited
+  | "dormant" // restored, but nothing started yet (see Terminal.dormant)
   | "running" // something runs, but no foreground work
   | "idle" // only the shell has run for a while
   | "busy" // a foreground process is running
@@ -16,6 +18,7 @@ export type DotState =
 export function terminalDotState(t: Terminal): DotState {
   if (t.attention) return "attention";
   if (t.exited) return "exited";
+  if (t.dormant) return "dormant";
   if (t.busy && !t.muted) return "busy";
   return t.idle ? "idle" : "running";
 }
@@ -27,7 +30,9 @@ export function sessionDotState(s: Session): DotState {
   const live = terminals.filter((t) => !t.exited);
   if (live.some((t) => t.busy && !t.muted)) return "busy";
   if (live.length === 0) return "exited";
-  return live.every((t) => t.idle) ? "idle" : "running";
+  const awake = live.filter((t) => !t.dormant);
+  if (awake.length === 0) return "dormant";
+  return awake.every((t) => t.idle) ? "idle" : "running";
 }
 
 // One row per state, so the dot's class and the icon's tint can't drift apart.
@@ -50,6 +55,12 @@ const STYLE: Record<
     dot: "border border-muted-foreground/60",
     hex: "#52525b",
     icon: "opacity-50",
+  },
+  dormant: {
+    label: "Not started",
+    dot: "",
+    hex: "#71717a",
+    icon: "opacity-40 grayscale",
   },
   running: { label: "Running", dot: "bg-emerald-500", hex: "#10b981" },
   idle: { label: "Idle", dot: "bg-zinc-500", hex: "#71717a" },
@@ -116,6 +127,16 @@ export function StatusDot({
         label={style.label}
         onError={onIconError}
         className={cn("size-4 shrink-0", style.icon)}
+      />
+    );
+  }
+  if (state === "dormant") {
+    // A moon rather than a dot: nothing runs, not even a shell.
+    return (
+      <Moon
+        role="img"
+        aria-label={style.label}
+        className="size-3 shrink-0 text-muted-foreground"
       />
     );
   }

@@ -1,0 +1,283 @@
+import { test, gotoApp, expect, createSession } from "./app";
+import type { Page } from "@playwright/test";
+
+type Mock = Record<string, any>;
+const mock = (page: Page) => page.evaluate(() => (window as unknown as { __MOCK__: Mock }).__MOCK__);
+
+const withMachines = (page: Page) =>
+  page.addInitScript(() => localStorage.setItem("thel.machines", JSON.stringify(["mac"])));
+
+async function openOnMac(page: Page, folder: string) {
+  await page.keyboard.press("Control+Shift+N");
+  await page.getByRole("button", { name: "Machine: This computer" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "mac" }).click();
+  await expect(page.getByRole("button", { name: "Browse for folder" })).toHaveCount(0);
+  await page.getByLabel("Folder on mac").fill(folder);
+}
+
+test("Settings > Machines adds, tests and removes a machine", async ({ page }) => {
+  await gotoApp(page, { machineError: "mac: Permission denied (publickey)." });
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Machines" }).click();
+
+  const host = page.getByLabel("SSH host");
+  await host.fill("-oProxyCommand=x");
+  await expect(page.getByRole("button", { name: "Add machine" })).toBeDisabled();
+  await host.fill("mac");
+  await host.press("Enter");
+  await expect(page.getByTestId("machine-row")).toHaveText(/mac/);
+  expect(await page.evaluate(() => localStorage.getItem("thel.machines"))).toBe('["mac"]');
+
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByRole("status")).toHaveText("mac: Permission denied (publickey).");
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByRole("status")).toHaveText("Connected to thel 0.9.0");
+
+  await page.getByRole("button", { name: "Remove mac" }).click();
+  await expect(page.getByTestId("machine-row")).toHaveCount(0);
+});
+
+test("a session on a machine runs its terminals there", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await createSession(page);
+  expect((await mock(page)).remoteCalls).toBeUndefined();
+
+  await openOnMac(page, "/Users/me/work/");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const row = page.locator("[data-session-list] [data-row-id]").filter({ hasText: "work" });
+  await expect(row.locator("[data-machine]")).toHaveText("mac");
+
+  const pane = page.locator("[data-terminal-pane]").first();
+  await expect(pane.locator(".xterm-helper-textarea")).toBeFocused();
+  const id = (await pane.getAttribute("data-terminal-pane"))!;
+  const spawn = (await mock(page)).spawns[id];
+  expect(spawn).toMatchObject({ machine: "mac", command: "/bin/sh", cwd: "/Users/me/work" });
+  expect(spawn.args).toEqual(["-c", 'exec "${SHELL:-/bin/sh}" -l']);
+
+  await page.keyboard.type("x");
+  await expect
+    .poll(async () => (await mock(page)).remoteCalls)
+    .toContainEqual(["write_session", "mac"]);
+  // thel session starts terminals on this computer, so it is not told of it.
+  await expect
+    .poll(async () => (await mock(page)).reported?.map((r: { name: string }) => r.name))
+    .toEqual(["~"]);
+  // Nor is the browser page, which opens terminals on this computer's daemon.
+  await expect
+    .poll(async () => (await mock(page)).windowReport?.sessions?.map((r: { name: string }) => r.name))
+    .toEqual(["~"]);
+
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const saved = JSON.parse(localStorage.getItem("__store__thel-layout.json") ?? "{}");
+        return saved.layout?.sessions?.map((s: { machine?: string }) => s.machine ?? null);
+      }),
+    )
+    .toEqual([null, "mac"]);
+});
+
+test("a machine's session takes only a full path and starts at home without one", async ({
+  page,
+}) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await openOnMac(page, "~/work");
+  await expect(page.getByText("Type the folder's full path on mac, starting with /.")).toBeVisible();
+  const create = page.getByRole("button", { name: "Create session" });
+  await expect(create).toBeDisabled();
+
+  await page.getByLabel("Folder on mac").fill("");
+  await create.click();
+  const pane = page.locator("[data-terminal-pane]").first();
+  await expect(pane.locator(".xterm")).toBeVisible();
+  const id = (await pane.getAttribute("data-terminal-pane"))!;
+  expect((await mock(page)).spawns[id].args).toEqual(["-c", 'cd; exec "${SHELL:-/bin/sh}" -l']);
+  await expect(page.locator("[data-session-list] [data-row-id]")).toHaveText(/mac/);
+});
+
+test("a restored session on a machine reconnects its terminals there", async ({ page }) => {
+  await page.addInitScript(() => {
+    const term = (id: string) => ({ id, title: "shell", command: "/bin/sh", args: [] });
+    const session = (id: string, machine?: string) => ({
+      id,
+      name: id,
+      cwd: "/work",
+      machine,
+      groups: [{ id: `g${id}`, activeTerminalId: `t${id}`, terminals: [term(`t${id}`)] }],
+      layout: { t: "leaf", group: `g${id}` },
+      activeGroupId: `g${id}`,
+    });
+    const layout = { activeSessionId: "local", sessions: [session("local"), session("remote", "mac")] };
+    if (!localStorage.getItem("__store__thel-layout.json"))
+      localStorage.setItem("__store__thel-layout.json", JSON.stringify({ layout }));
+  });
+  // The local daemon runs nothing, as after a reboot; the Mac's state is
+  // unknown until a terminal there is opened.
+  await gotoApp(page, { freshDaemon: true });
+  await expect
+    .poll(async () => (await mock(page)).spawns?.tremote)
+    .toMatchObject({ machine: "mac" });
+  expect((await mock(page)).spawns.tlocal.machine).toBeUndefined();
+});
+
+test("closing a session on a machine kills its terminals there", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const row = page.locator("[data-session-list] [data-row-id]").filter({ hasText: "work" });
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Close session" }).click();
+  await expect
+    .poll(async () => (await mock(page)).remoteCalls)
+    .toContainEqual(["kill_terminal_window", "mac"]);
+});
+
+test("a machine that can't be reached is tried again when shown again", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page, { machineError: "mac: Connection timed out" });
+  await createSession(page);
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const opens = async () =>
+    ((await mock(page)).remoteCalls ?? []).filter((c: string[]) => c[0] === "create_session").length;
+  await expect.poll(opens).toBeGreaterThan(0);
+  await page.waitForTimeout(500);
+  const failed = await opens();
+
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
+  const rows = page.locator("[data-session-list] [data-row-id]");
+  await rows.filter({ hasNotText: "work" }).click();
+  await rows.filter({ hasText: "work" }).click();
+  await expect.poll(opens).toBeGreaterThan(failed);
+});
+
+const loseMac = (page: Page) =>
+  page.evaluate(() =>
+    (window as unknown as { __TAURI_INTERNALS__: { __loseMachine(m: string): number } }).__TAURI_INTERNALS__.__loseMachine(
+      "mac",
+    ),
+  );
+
+test("a lost machine dims its sessions, retries, and reattaches once back", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const row = page.locator("[data-session-list] [data-row-id]").filter({ hasText: "work" });
+  await expect(row.locator("[data-machine]")).toHaveText("mac");
+  const opens = async () =>
+    ((await mock(page)).remoteCalls ?? []).filter((c: string[]) => c[0] === "create_session").length;
+  await expect.poll(opens).toBeGreaterThan(0);
+
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = "mac: Network is unreachable"));
+  const before = await opens();
+  expect(await loseMac(page)).toBeGreaterThan(0);
+  const down = page.getByTestId("machine-down");
+  await expect(down).toContainText("Reconnecting to mac…");
+  await expect(row.locator("[data-machine]")).toHaveText("mac · reconnecting…");
+  // The first retry, a second later, fails and shows why.
+  await expect(down).toContainText("mac: Network is unreachable");
+  expect(await opens()).toBe(before);
+
+  await expect(down.getByRole("button", { name: "Retry now" })).toBeVisible();
+  // The next retry, two seconds after the first, finds it back.
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
+  await expect(down).toHaveCount(0);
+  await expect(row.locator("[data-machine]")).toHaveText("mac");
+  await expect.poll(opens).toBeGreaterThan(before);
+
+  // The reattached pane takes typing again.
+  const writes = async () =>
+    ((await mock(page)).remoteCalls ?? []).filter((c: string[]) => c[0] === "write_session").length;
+  const typed = await writes();
+  await page.locator("[data-terminal-pane] .xterm").first().click();
+  await page.keyboard.type("y");
+  await expect.poll(writes).toBeGreaterThan(typed);
+});
+
+test("a session closed while its machine is down is killed once it is back", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const connects = async () =>
+    ((await mock(page)).remoteCalls ?? []).filter((c: string[]) => c[0] === "connect_machine").length;
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = "mac: Network is unreachable"));
+  expect(await loseMac(page)).toBeGreaterThan(0);
+  await expect(page.getByTestId("machine-down")).toContainText("mac: Network is unreachable");
+
+  const row = page.locator("[data-session-list] [data-row-id]").filter({ hasText: "work" });
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Close session" }).click();
+  await expect(row).toHaveCount(0);
+
+  // The daemon queues the kill until it reaches the machine, so the window
+  // keeps trying it with no session left there.
+  const before = await connects();
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
+  await expect.poll(connects, { timeout: 10_000 }).toBeGreaterThan(before);
+});
+
+test("terminals a rebooted machine no longer runs wait until shown", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  await expect(page.locator("[data-terminal-pane] .xterm-helper-textarea")).toBeFocused();
+  await page.keyboard.press("Control+Shift+T");
+  const tabs = page.getByTestId("terminal-tab");
+  await expect(tabs).toHaveCount(2);
+  const hidden = (await tabs.first().getAttribute("data-tab-id"))!;
+  const opensOf = async (id: string) =>
+    Object.keys((await mock(page)).spawns ?? {}).includes(id);
+  await expect.poll(() => opensOf(hidden)).toBe(true);
+
+  await page.evaluate(() => {
+    const m = (window as unknown as { __MOCK__: Mock }).__MOCK__;
+    m.machineRebooted = true;
+    m.spawns = {};
+  });
+  expect(await loseMac(page)).toBe(2);
+  await expect(page.getByTestId("machine-down")).toHaveCount(0, { timeout: 10_000 });
+  const shown = (await tabs.nth(1).getAttribute("data-tab-id"))!;
+  await expect.poll(() => opensOf(shown)).toBe(true);
+  await page.waitForTimeout(500);
+  expect(await opensOf(hidden)).toBe(false);
+});
+
+test("a session on a machine offers nothing that works on this computer's files", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page, { ports: [{ port: 3000, pid: 42, name: "node" }] });
+  await openOnMac(page, "/work");
+  await page.getByRole("button", { name: "Create session" }).click();
+  const row = page.locator("[data-session-list] [data-row-id]").filter({ hasText: "work" });
+
+  await row.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Copy path" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Open folder" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  await page.getByTestId("terminal-tab").first().click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Copy folder path" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Open folder" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // The port is on the Mac, so the panel names it there and links nowhere.
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Resource usage" }).click();
+  const port = page.getByTestId("listen-port");
+  await expect(port).toContainText("mac:3000");
+  await expect(port.getByRole("button", { name: /localhost/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+
+  // A duplicate runs on the same machine.
+  await row.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Duplicate" }).click();
+  await expect(page.locator("[data-session-list] [data-row-id] [data-machine]")).toHaveCount(2);
+});

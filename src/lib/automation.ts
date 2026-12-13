@@ -33,10 +33,14 @@ if (terminals) {
         [...terminals].map(([id, t]) => [
           id,
           {
+            style: t.options.cursorStyle,
+            blink: t.options.cursorBlink,
             font: t.options.fontFamily,
+            lineHeight: t.options.lineHeight,
             optionIsMeta: t.options.macOptionIsMeta,
             minContrast: t.options.minimumContrastRatio,
             background: t.options.theme?.background,
+            rows: t.rows,
           },
         ]),
       ),

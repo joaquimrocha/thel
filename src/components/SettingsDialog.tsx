@@ -9,6 +9,8 @@ import {
   Users,
   Info,
   Bell,
+  Globe,
+  Server,
   Sparkles,
   Search,
   Check,
@@ -36,7 +38,12 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { TriggersSettings } from "./TriggersSettings";
+import { LayoutsSettings } from "./LayoutsSettings";
+import { PhoneSettings } from "./PhoneSettings";
+import { MachinesSettings } from "./MachinesSettings";
 import { useUI } from "@/store/ui";
+import { showShortcuts } from "@/lib/views";
 import { useTheme } from "@/store/theme";
 import { usePrefs, type SessionsOnClose } from "@/store/prefs";
 import {
@@ -48,9 +55,10 @@ import {
   type TerminalSchemeId,
 } from "@/lib/theme";
 import { isMac, runsDaemon } from "@/lib/platform";
-import { openUrl } from "@/lib/pty";
+import { agyPlugin, openUrl, setAgyPlugin } from "@/lib/pty";
 import { cn, inputClass } from "@/lib/utils";
 import { Logo } from "@/components/Logo";
+import { NotifyCommandSettings } from "@/components/NotifyCommandSettings";
 
 // What a closing window does to the terminals it was showing. The hint below the
 // choices describes the selected one.
@@ -120,6 +128,41 @@ function Toggle({
       </label>
       {help && <p className="pl-9 text-xs text-muted-foreground">{help}</p>}
     </Setting>
+  );
+}
+
+// Opt-in, since it is the one plugin thel installs: agy has no flag to load
+// one for a single run.
+function AgyPluginToggle() {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    agyPlugin().then(setOn, () => setOn(false));
+  }, []);
+  const change = (want: boolean) => {
+    setError("");
+    setAgyPlugin(want).then(
+      () => setOn(want),
+      (e: unknown) => setError(String(e)),
+    );
+  };
+  return (
+    <Toggle
+      label="Add thel's plugin to Antigravity"
+      find="agy antigravity agent plugin resume conversation hooks skill"
+      help={
+        <>
+          Links ~/.gemini/config/plugins/thel to thel's agy plugin, so a
+          restart resumes the conversation agy had in each launcher's terminal
+          and agy learns thel's CLI. It does nothing outside thel. Claude Code
+          and Copilot get theirs in thel's terminals without installing
+          anything.
+          {error && <span className="block text-destructive">{error}</span>}
+        </>
+      }
+      checked={!!on}
+      onChange={change}
+    />
   );
 }
 
@@ -200,11 +243,16 @@ const TABS = [
   { value: "terminal", label: "Terminal", icon: TerminalSquare },
   { value: "sessions", label: "Sessions", icon: FolderCog },
   { value: "notifications", label: "Notifications", icon: Bell },
+  { value: "phone", label: "Remote", icon: Globe },
+  { value: "machines", label: "Machines", icon: Server },
   { value: "profiles", label: "Profiles", icon: Users },
   { value: "launchers", label: "Launchers", icon: Rocket },
   { value: "keyboard", label: "Keyboard", icon: Keyboard },
   { value: "about", label: "About", icon: Info },
 ] as const;
+
+// Machines run their sessions in a daemon, which Windows lacks.
+const SHOWN_TABS = TABS.filter((t) => runsDaemon || t.value !== "machines");
 
 type TabId = (typeof TABS)[number]["value"];
 
@@ -212,7 +260,6 @@ export function SettingsDialog() {
   const open = useUI((s) => s.settingsOpen);
   const settingsTab = useUI((s) => s.settingsTab);
   const setOpen = useUI((s) => s.setSettingsOpen);
-  const openHelp = useUI((s) => s.openHelp);
   const openLaunchers = useUI((s) => s.openLaunchers);
   const setInitialScreenOpen = useUI((s) => s.setInitialScreenOpen);
   const theme = useTheme((s) => s.theme);
@@ -230,6 +277,8 @@ export function SettingsDialog() {
   const editorCommand = usePrefs((s) => s.editorCommand);
   const setEditorCommand = usePrefs((s) => s.setEditorCommand);
   const dimInactivePanes = usePrefs((s) => s.dimInactivePanes);
+  const growActivePane = usePrefs((s) => s.growActivePane);
+  const setGrowActivePane = usePrefs((s) => s.setGrowActivePane);
   const optionAsMeta = usePrefs((s) => s.optionAsMeta);
   const minimumContrast = usePrefs((s) => s.minimumContrast);
   const setMinimumContrast = usePrefs((s) => s.setMinimumContrast);
@@ -239,11 +288,21 @@ export function SettingsDialog() {
   const setTerminalZoom = usePrefs((s) => s.setTerminalZoom);
   const scrollback = usePrefs((s) => s.scrollback);
   const setScrollback = usePrefs((s) => s.setScrollback);
+  const visualBell = usePrefs((s) => s.visualBell);
+  const setVisualBell = usePrefs((s) => s.setVisualBell);
+  const cursorStyle = usePrefs((s) => s.cursorStyle);
+  const setCursorStyle = usePrefs((s) => s.setCursorStyle);
+  const cursorBlink = usePrefs((s) => s.cursorBlink);
+  const setCursorBlink = usePrefs((s) => s.setCursorBlink);
+  const lineHeight = usePrefs((s) => s.lineHeight);
+  const setLineHeight = usePrefs((s) => s.setLineHeight);
   const raiseOnAttention = usePrefs((s) => s.raiseOnAttention);
   const setRaiseOnAttention = usePrefs((s) => s.setRaiseOnAttention);
   const customTitlebar = usePrefs((s) => s.customTitlebar);
   const setCustomTitlebar = usePrefs((s) => s.setCustomTitlebar);
   const newTerminalInSessionDir = usePrefs((s) => s.newTerminalInSessionDir);
+  const panelsAsTabs = usePrefs((s) => s.panelsAsTabs);
+  const setPanelsAsTabs = usePrefs((s) => s.setPanelsAsTabs);
   const groupSessionsByRepo = usePrefs((s) => s.groupSessionsByRepo);
   const setGroupSessionsByRepo = usePrefs((s) => s.setGroupSessionsByRepo);
   const markIdle = usePrefs((s) => s.markIdle);
@@ -404,10 +463,67 @@ export function SettingsDialog() {
               </Button>
             )}
           </Field>
+          <Field label="Line spacing" find="line height">
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setLineHeight(lineHeight - 0.1)}
+              disabled={lineHeight <= 1}
+              aria-label="Decrease line spacing"
+            >
+              −
+            </Button>
+            <span className="w-12 text-center tabular-nums">{lineHeight.toFixed(1)}×</span>
+            <Button
+              variant="outline"
+              size="icon"
+              onClick={() => setLineHeight(lineHeight + 0.1)}
+              disabled={lineHeight >= 2}
+              aria-label="Increase line spacing"
+            >
+              +
+            </Button>
+            {lineHeight !== 1 && (
+              <Button variant="ghost" size="sm" onClick={() => setLineHeight(1)}>
+                Reset
+              </Button>
+            )}
+          </Field>
+          <Field label="Cursor" find="block bar underline">
+            {(["block", "bar", "underline"] as const).map((style) => (
+              <Button
+                key={style}
+                variant={cursorStyle === style ? "default" : "outline"}
+                size="sm"
+                className="capitalize"
+                aria-pressed={cursorStyle === style}
+                onClick={() => setCursorStyle(style)}
+              >
+                {style}
+              </Button>
+            ))}
+          </Field>
+          <Toggle
+            label="Blink the cursor"
+            checked={cursorBlink}
+            onChange={setCursorBlink}
+          />
           <Toggle
             label="Dim split panes without focus"
             checked={dimInactivePanes}
             onChange={setDimInactivePanes}
+          />
+          <Toggle
+            label="Grow the split pane with focus"
+            help="The pane you are in takes most of the room and the others shrink. Dragging the line between panes is off while this is on."
+            checked={growActivePane}
+            onChange={setGrowActivePane}
+          />
+          <Toggle
+            label="Flash the terminal on a bell"
+            find="visual bell"
+            checked={visualBell}
+            onChange={setVisualBell}
           />
           <Toggle
             label="Adjust text colors that are hard to read"
@@ -521,6 +637,13 @@ export function SettingsDialog() {
           onChange={setNewTerminalInSessionDir}
         />
         <Toggle
+          label="Open panels as tabs"
+          find="notes usage resources shortcuts markdown viewer panel tab"
+          help="Notes, resource usage, keyboard shortcuts and Markdown files open as a tab in the active pane instead of a side panel. Each panel and tab can still be moved to the other."
+          checked={panelsAsTabs}
+          onChange={setPanelsAsTabs}
+        />
+        <Toggle
           label="Group sessions by repo"
           find="git worktree sidebar"
           help="Sessions in the same git repo, its worktrees included, sit under a header named after the repo's folder. Click the header to fold them away."
@@ -566,6 +689,12 @@ export function SettingsDialog() {
             onChange={setSessionCli}
           />
         )}
+        {runsDaemon && <AgyPluginToggle />}
+        <Section title="Saved layouts">
+          <Setting find="saved layouts panes splits template preset">
+            <LayoutsSettings />
+          </Setting>
+        </Section>
       </>
     ),
     notifications: (
@@ -604,6 +733,18 @@ export function SettingsDialog() {
             onChange={setNotifyCommandFinished}
           />
         </Section>
+        <Section title="Output triggers">
+          <Setting find="output triggers regex regular expression pattern match notify">
+            <TriggersSettings />
+          </Setting>
+        </Section>
+        {runsDaemon && (
+          <Section title="Notification command">
+            <Setting find="run command shell script push phone ntfy curl away">
+              <NotifyCommandSettings />
+            </Setting>
+          </Section>
+        )}
         <Setting find="thel notify script notifications">
           <p className="text-xs text-muted-foreground">
             Notify from a script with{" "}
@@ -622,6 +763,16 @@ export function SettingsDialog() {
           </p>
         </Setting>
       </>
+    ),
+    phone: (
+      <Setting find="phone mobile remote tailscale web browser access">
+        <PhoneSettings />
+      </Setting>
+    ),
+    machines: (
+      <Setting find="machines ssh remote mac computer host">
+        <MachinesSettings />
+      </Setting>
     ),
     profiles: (
       <Setting find="profiles windows new profile">
@@ -643,7 +794,7 @@ export function SettingsDialog() {
         <p className="text-sm text-muted-foreground">
           View and rebind keyboard shortcuts.
         </p>
-        <Button variant="outline" size="sm" onClick={go(openHelp)}>
+        <Button variant="outline" size="sm" onClick={go(() => showShortcuts())}>
           <Keyboard className="size-4" /> Edit shortcuts…
         </Button>
       </Setting>
@@ -741,7 +892,7 @@ export function SettingsDialog() {
             onClick={() => setQuery("")}
             className="flex h-auto w-40 shrink-0 flex-col items-stretch justify-start gap-1 bg-transparent p-0"
           >
-            {TABS.map(({ value, label, icon: Icon }) => (
+            {SHOWN_TABS.map(({ value, label, icon: Icon }) => (
               <TabsTrigger
                 key={value}
                 value={value}
@@ -762,7 +913,7 @@ export function SettingsDialog() {
             <Query.Provider value={q}>
               {q ? (
                 <div className="group/results space-y-5">
-                  {TABS.map(({ value, label }) => (
+                  {SHOWN_TABS.map(({ value, label }) => (
                     <Section key={value} title={label} tab>
                       {panels[value]}
                     </Section>
@@ -772,7 +923,7 @@ export function SettingsDialog() {
                   </p>
                 </div>
               ) : (
-                TABS.map(({ value }) => (
+                SHOWN_TABS.map(({ value }) => (
                   <TabsContent key={value} value={value} className="mt-0 space-y-5">
                     {panels[value]}
                   </TabsContent>

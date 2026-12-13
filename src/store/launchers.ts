@@ -13,6 +13,13 @@ export interface Launcher {
   // Run the command via a login shell (PATH/profile apply). Off = exec the
   // command directly. undefined (pre-flag persisted data) means on.
   shell?: boolean;
+  // Its terminals start again when thel restores their session after the
+  // daemon restarted, instead of waiting until shown. For dev servers.
+  startOnRestore?: boolean;
+  // Run instead of command when a terminal starts again, as after a reboot
+  // or a reopen, while it has an agent conversation to resume (see
+  // Terminal.agentSession). __AGENT_SESSION_ID__ is replaced with its id.
+  resumeCommand?: string;
 }
 
 // Fallback when no launcher is starred (or none exist): a plain shell.
@@ -98,6 +105,10 @@ const readLaunchers = async (store: Store) =>
     await store.get<string>("defaultLauncherId"),
   );
 
+let launchersLoadedResolve: () => void;
+/** Settles once the first hydrateLaunchers has run, loaded or not. */
+export const launchersLoaded = new Promise<void>((r) => (launchersLoadedResolve = r));
+
 export async function hydrateLaunchers(): Promise<void> {
   try {
     const store = await getStore();
@@ -112,6 +123,7 @@ export async function hydrateLaunchers(): Promise<void> {
   } catch (e) {
     console.error("failed to load launchers", e);
   }
+  launchersLoadedResolve();
 }
 
 const writer = debouncedWriter<Pick<LauncherState, "launchers" | "defaultLauncherId">>(async (state) => {

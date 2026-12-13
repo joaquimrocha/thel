@@ -27,6 +27,12 @@ export function markInput(id: string) {
   lastInput.set(id, Date.now());
 }
 
+/** Milliseconds since the user last typed into this terminal, or Infinity. */
+export function inputAgeMs(id: string): number {
+  const t = lastInput.get(id);
+  return t == null ? Infinity : Date.now() - t;
+}
+
 export function markOutput(id: string) {
   const now = Date.now();
   if (now - (lastInput.get(id) ?? 0) < ECHO_MS) return; // user-driven echo

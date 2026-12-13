@@ -1,8 +1,10 @@
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Plus,
+  Activity,
   Bell,
   GitBranch,
+  GitMerge,
   PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
@@ -12,25 +14,33 @@ import {
   FileText,
   MoreVertical,
   Network,
+  Server,
   ShieldOff,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { useSessions, revertBrokenIcon, type Session } from "@/store/sessions";
+import { useSessions, revertBrokenIcon, sessionTerminals, type Session } from "@/store/sessions";
+import { useMachineLinks } from "@/store/machineLinks";
 import { useNotes } from "@/store/notes";
 import { usePrefs } from "@/store/prefs";
 import { useNotifications } from "@/store/notifications";
 import { useUI, SIDEBAR_MIN, SIDEBAR_MAX } from "@/store/ui";
+import { showNotes, showUsage } from "@/lib/views";
 import {
   closeSessionConfirmed,
+  makeSessionsInactive,
   closeSessionsConfirmed,
   copyFolderPath,
+  copySessionPort,
   moveSessionsToProfileToasted,
   openFolder,
+  toggleProfileUsage,
 } from "@/lib/actions";
 import { useProfiles, type Profile } from "@/store/profiles";
 import { abbreviatePath } from "@/lib/paths";
+import { createSessionInDir } from "@/lib/launch";
+import { openUrl } from "@/lib/pty";
 import { shortcutLabel, useKeybindings } from "@/store/keybindings";
 import {
   dropAnchor,
@@ -45,6 +55,10 @@ import {
   itemEdgeId,
   sessionsInDisplayOrder,
   sessionNameInGroup,
+  isInactive,
+  inactiveItems,
+  LOOSE_INACTIVE,
+  sectionGroupKey,
   type RepoGroup,
   type SidebarItem,
 } from "@/lib/sessionGroups";
@@ -52,6 +66,7 @@ import { StatusDot, sessionDotState } from "./StatusDot";
 import { showTrust, trustEnd } from "@/lib/sessionBridge";
 import { ActionTooltip } from "./ActionTooltip";
 import { ProfileMenu } from "./Titlebar";
+import { DevicesButton } from "./RemoteDevices";
 import {
   DropdownMenu,
   DropdownMenuTrigger,
@@ -142,6 +157,9 @@ function chunkItems(items: SidebarItem[]): Session[][] {
   return chunks;
 }
 
+// Long enough to follow a row that jumps far, as one raised to the top.
+const STATUS_MOVE_MS = 300;
+
 const listensOnPorts = (session: Session) =>
   session.groups.some((g) => g.terminals.some((t) => t.ports?.length));
 
@@ -157,7 +175,8 @@ function sameRow(a: Session, b: Session): boolean {
   }
   return (
     sessionDotState(a) === sessionDotState(b) &&
-    listensOnPorts(a) === listensOnPorts(b)
+    listensOnPorts(a) === listensOnPorts(b) &&
+    isInactive(a, null) === isInactive(b, null)
   );
 }
 
@@ -201,13 +220,29 @@ export function SessionSidebar() {
   const items = grouping ? sidebarItems(sessions) : null;
   // Rows in display order, which the keyboard cursor walks; a folded group's
   // sessions are off screen and skipped (unless that would hide everything).
-  const visible: Session[] = sessionsInDisplayOrder(sessions, grouping, collapsedRepos);
-  // The icon rail shows every session, folded groups included, but in grouped
-  // display order so it matches the expanded list. One chunk per group, and
-  // one per run of loose sessions between groups; a thin line separates them.
-  const railChunks: Session[][] = (
-    items ? chunkItems(items) : [sessions]
-  ).filter((c) => c.length > 0);
+  const openInactive = useUI((s) => s.openInactive);
+  const toggleInactive = useUI((s) => s.toggleInactive);
+  const setInactiveOpen = useUI((s) => s.setInactiveOpen);
+  const idle = (s: Session) => isInactive(s, activeSessionId);
+  const visible: Session[] = sessionsInDisplayOrder(sessions, grouping, collapsedRepos, {
+    activeId: activeSessionId,
+    open: openInactive,
+  });
+  // Inactive sessions fold into a row at the end of their group, and into
+  // the Inactive section at the end, under their group's name. A group with
+  // no active session shows only there.
+  const idleItems = inactiveItems(
+    items ?? sessions.map((session): SidebarItem => ({ t: "session", session })),
+    idle,
+  );
+  const shownItems = items?.filter((it) => itemSessions(it).some((s) => !idle(s))) ?? null;
+  // The icon rail shows every session that runs something, folded groups
+  // included, but in grouped display order so it matches the expanded list.
+  // One chunk per group, and one per run of loose sessions between groups; a
+  // thin line separates them.
+  const railChunks: Session[][] = (items ? chunkItems(items) : [sessions])
+    .map((c) => c.filter((s) => !idle(s)))
+    .filter((c) => c.length > 0);
   // Switching to a session inside a folded group (palette, or cycling when
   // every group is folded) unfolds it, so the row you are now in is on
   // screen.
@@ -273,11 +308,13 @@ export function SessionSidebar() {
   const listRef = useRef<HTMLDivElement>(null);
   const flip = useRef(flipState());
 
-  const order = sessions.map((s) => s.id).join(",");
+  // After every render, not only a reorder: a session that changes status
+  // moves between its group, an Inactive row and the top without the order
+  // changing. A move of the sidebar's own slides as fast as a drag needs.
   useLayoutEffect(() => {
     const list = listRef.current;
-    if (list) flipReorder(list, "data-row-id", "y", flip.current);
-  }, [order]);
+    if (list) flipReorder(list, "data-flip-id", "y", flip.current, drag.current ? 150 : STATUS_MOVE_MS);
+  });
 
   useEffect(() => {
     const clear = () => {
@@ -305,6 +342,7 @@ export function SessionSidebar() {
     drag.current = { ids, key, group };
     setClonedDragImage(e, (clone) => {
       clone.removeAttribute("data-row-id");
+      clone.removeAttribute("data-flip-id");
       // Drop the keyboard-nav highlight ring so the dragged copy doesn't carry
       // a stray white border.
       clone.classList.remove("ring-1", "ring-ring");
@@ -320,7 +358,7 @@ export function SessionSidebar() {
     const d = drag.current;
     if (!d || !spot || d.ids.includes(spot.anchorId)) return;
     const list = listRef.current;
-    if (list) flipCapture(list, "data-row-id", "y", flip.current);
+    if (list) flipCapture(list, "data-flip-id", "y", flip.current);
     reorderSessionBlock(d.ids, spot.anchorId, spot.after);
   };
 
@@ -443,10 +481,11 @@ export function SessionSidebar() {
 
   // Drag indices are positions in the flat session order, whichever way the
   // list is drawn; the keyboard highlight follows the drawn order.
-  const renderRow = (session: Session, groupName?: string) => (
+  const renderRow = (session: Session, groupName?: string, copy = false) => (
     <SessionRow
       key={session.id}
       session={session}
+      copy={copy}
       displayName={
         groupName ? sessionNameInGroup(session.name, groupName) : session.name
       }
@@ -498,6 +537,17 @@ export function SessionSidebar() {
           <Zap className="size-4" />
         </Button>
       </ActionTooltip>
+      <ActionTooltip label="Resource usage of all sessions" shortcutId="profile-usage">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-7"
+          onClick={toggleProfileUsage}
+          aria-label="Resource usage of all sessions"
+        >
+          <Activity className="size-4" />
+        </Button>
+      </ActionTooltip>
     </>
   );
 
@@ -508,6 +558,7 @@ export function SessionSidebar() {
         {/* With the OS drawing the window there is no title bar to hold the app
             menu, so it sits here instead of a decorative logo. */}
         {!customTitlebar && <ProfileMenu withName={false} />}
+        {!customTitlebar && <DevicesButton />}
         <ActionTooltip label="New session" shortcutId="new-session">
           <Button
             variant="ghost"
@@ -542,14 +593,17 @@ export function SessionSidebar() {
             No sessions yet.
           </p>
         )}
-        {items ? (
-          items.map((it, i) =>
+        {shownItems ? (
+          shownItems.map((it, i, items) =>
             it.t === "group" ? (
               <RepoGroupRows
                 key={it.group.key}
                 group={it.group}
                 folded={collapsedRepos.includes(it.group.key)}
                 onToggle={() => toggleRepoCollapsed(it.group.key)}
+                idle={idle}
+                inactiveOpen={openInactive.includes(it.group.key)}
+                onToggleInactive={() => toggleInactive(it.group.key)}
                 renderRow={renderRow}
                 hoverArmed={hoverArmed}
                 onItemDragOver={(e) => onItemDragOver(e, it)}
@@ -581,8 +635,26 @@ export function SessionSidebar() {
             ),
           )
         ) : (
-          sessions.map((s) => renderRow(s))
+          sessions.filter((s) => !idle(s)).map((s) => renderRow(s))
         )}
+        <InactiveRows
+          items={idleItems}
+          open={openInactive.includes(LOOSE_INACTIVE)}
+          onToggle={() => toggleInactive(LOOSE_INACTIVE)}
+          groupOpen={(key) => openInactive.includes(sectionGroupKey(key))}
+          onToggleGroup={(key) => toggleInactive(sectionGroupKey(key))}
+          onSetAllGroups={(open) => {
+            const keys = idleItems.flatMap((it) => (it.t === "group" ? [sectionGroupKey(it.group.key)] : []));
+            setInactiveOpen(open ? [LOOSE_INACTIVE, ...keys] : keys, open);
+          }}
+          flipKey={LOOSE_INACTIVE}
+          renderRow={renderRow}
+          copy={(key) =>
+            openInactive.includes(key) &&
+            !collapsedRepos.includes(key) &&
+            !!shownItems?.some((it) => it.t === "group" && it.group.key === key)
+          }
+        />
       </div>
 
       <div className="flex items-center justify-between border-t border-border px-2 py-1.5">
@@ -843,10 +915,16 @@ function RepoGroupRows({
   dragging,
   onHeaderDragStart,
   onItemDragOver,
+  idle,
+  inactiveOpen,
+  onToggleInactive,
 }: {
   group: RepoGroup;
   folded: boolean;
   onToggle: () => void;
+  idle: (s: Session) => boolean;
+  inactiveOpen: boolean;
+  onToggleInactive: () => void;
   renderRow: (session: Session, groupName?: string) => React.ReactNode;
   hoverArmed: boolean;
   dragging: boolean;
@@ -857,6 +935,7 @@ function RepoGroupRows({
   const [menuOpen, setMenuOpen] = useState(false);
   const ids = group.sessions.map((s) => s.id);
   const n = ids.length;
+  const running = group.sessions.some((s) => sessionTerminals(s).some((t) => !t.exited && !t.dormant));
   // An item that opens a dialog keeps the menu's focus restore off it, as
   // the session row's menu does.
   const opened = useRef(false);
@@ -884,6 +963,16 @@ function RepoGroupRows({
           )
         }
       />
+      {running && (
+        <kit.Item
+          onSelect={() => {
+            opened.current = true;
+            setTimeout(() => void makeSessionsInactive(ids, group.name), 0);
+          }}
+        >
+          Make all inactive
+        </kit.Item>
+      )}
       <kit.Separator />
       <kit.Item
         className="focus:bg-destructive focus:text-destructive-foreground"
@@ -912,6 +1001,7 @@ function RepoGroupRows({
       <ContextMenu onOpenChange={setMenuOpen}>
         <ContextMenuTrigger asChild>
       <div
+        data-flip-id={`g:${group.key}`}
         draggable
         onDragStart={onHeaderDragStart}
         className={cn(
@@ -983,7 +1073,113 @@ function RepoGroupRows({
       </ContextMenu>
       {!folded && (
         <div className="space-y-0.5 pl-2">
-          {group.sessions.map((s) => renderRow(s, group.name))}
+          {group.sessions.filter((s) => !idle(s)).map((s) => renderRow(s, group.name))}
+          <InactiveRows
+            items={group.sessions.filter(idle).map((session): SidebarItem => ({ t: "session", session }))}
+            open={inactiveOpen}
+            onToggle={onToggleInactive}
+            renderRow={renderRow}
+            groupName={group.name}
+            flipKey={group.key}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A folded row of sessions that run nothing (isInactive), with their count,
+ * that opens to list them, a group's under its own fold. Nothing when there
+ * are none. `groupName` is the group the row sits in, if any. `copy` says
+ * whether a group's sessions show open in its own row too, which keeps
+ * their row id. `groupOpen` and `onToggleGroup` fold the groups inside, and
+ * `onSetAllGroups` opens or shuts them all from a menu. `flipKey` tells this
+ * row from the others in slides. */
+function InactiveRows({
+  items,
+  open,
+  onToggle,
+  renderRow,
+  groupName,
+  copy,
+  groupOpen,
+  onToggleGroup,
+  onSetAllGroups,
+  flipKey,
+}: {
+  items: SidebarItem[];
+  open: boolean;
+  onToggle: () => void;
+  renderRow: (session: Session, groupName?: string, copy?: boolean) => React.ReactNode;
+  groupName?: string;
+  copy?: (groupKey: string) => boolean;
+  groupOpen?: (groupKey: string) => boolean;
+  onToggleGroup?: (groupKey: string) => void;
+  onSetAllGroups?: (open: boolean) => void;
+  flipKey: string;
+}) {
+  const count = items.reduce((n, it) => n + itemSessions(it).length, 0);
+  if (count === 0) return null;
+  const Chevron = open ? ChevronDown : ChevronRight;
+  const hasGroups = items.some((it) => it.t === "group");
+  return (
+    <div data-inactive-rows className="space-y-0.5">
+      <div
+        data-flip-id={`i:${flipKey}`}
+        className="group/inactive flex items-center gap-1 rounded-md px-1 py-1 hover:bg-secondary/50"
+      >
+        <button
+          onClick={onToggle}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-center gap-1 text-xs text-muted-foreground/70"
+        >
+          <Chevron className="size-3.5 shrink-0" />
+          <span>Inactive</span>
+          <span className="tabular-nums">{count}</span>
+        </button>
+        {onSetAllGroups && hasGroups && (
+          <DropdownMenu modal={false}>
+            <DropdownMenuTrigger asChild>
+              <button
+                aria-label="Inactive options"
+                className="flex shrink-0 items-center justify-center rounded opacity-0 hover:bg-background/60 focus-visible:opacity-100 group-hover/inactive:opacity-100 data-[state=open]:opacity-100"
+              >
+                <MoreVertical className="size-3.5" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem onSelect={() => onSetAllGroups(true)}>Expand all</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onSetAllGroups(false)}>Collapse all</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
+      </div>
+      {open && (
+        <div className="space-y-0.5 pl-2">
+          {items.map((it) => {
+            if (it.t === "session") return renderRow(it.session, groupName);
+            const shown = groupOpen?.(it.group.key) ?? true;
+            const GroupChevron = shown ? ChevronDown : ChevronRight;
+            return (
+              <div key={it.group.key} data-inactive-group={it.group.key} className="space-y-0.5">
+                <button
+                  data-flip-id={`l:${it.group.key}`}
+                  onClick={() => onToggleGroup?.(it.group.key)}
+                  aria-expanded={shown}
+                  className="flex w-full items-center gap-1 rounded-md px-1 py-1 text-xs text-muted-foreground/70 hover:bg-secondary/50"
+                >
+                  <GroupChevron className="size-3.5 shrink-0" />
+                  <span className="truncate">{it.group.name}</span>
+                  {!shown && <span className="tabular-nums">{it.group.sessions.length}</span>}
+                </button>
+                {shown && (
+                  <div className="space-y-0.5 pl-2">
+                    {it.group.sessions.map((s) => renderRow(s, it.group.name, copy?.(it.group.key)))}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>
@@ -1031,6 +1227,7 @@ function SessionRow({
   onDragStart,
   onDragOver,
   onMenuOpenChange,
+  copy,
 }: {
   session: Session;
   displayName: string;
@@ -1043,10 +1240,11 @@ function SessionRow({
   onDragStart: (e: React.DragEvent) => void;
   onDragOver: (e: React.DragEvent) => void;
   onMenuOpenChange: (open: boolean) => void;
+  /** A second row for the session, which the drag animation leaves out. */
+  copy?: boolean;
 }) {
   const openSessionSettings = useUI((s) => s.openSessionSettings);
-  const openSessionUsage = useUI((s) => s.openSessionUsage);
-  const openSessionNotes = useUI((s) => s.openSessionNotes);
+  const unreachable = useMachineLinks((s) => !!session.machine && session.machine in s.down);
   const noteText = useNotes((s) => s.notes[session.id]);
   const loadNote = useNotes((s) => s.loadNote);
 
@@ -1077,7 +1275,7 @@ function SessionRow({
       shortcut: "session-notes",
       run: () => {
         onSelect();
-        openSessionNotes(session.id);
+        showNotes(session.id);
       },
     },
     {
@@ -1089,7 +1287,7 @@ function SessionRow({
       leavesFocus: true,
       run: () => {
         onSelect();
-        openSessionUsage(session.id);
+        showUsage(session.id);
       },
     },
   ];
@@ -1099,17 +1297,48 @@ function SessionRow({
           label: "Copy path",
           run: () => copyFolderPath(session.cwd!),
         },
+        ...(session.machine
+          ? []
+          : [
+              {
+                label: "Open folder",
+                leavesFocus: true,
+                run: () => openFolder(session.cwd!),
+              },
+            ]),
+      ]
+    : [];
+  const github = session.githubUrl;
+  if (github) folder.push({ label: "Open on GitHub", leavesFocus: true, run: () => openUrl(github) });
+  const port = session.port;
+  if (port) folder.push({ label: `Copy port ${port}`, run: () => copySessionPort(port) });
+  const repo = session.repoMain;
+  const duplicate = session.cwd
+    ? [
         {
-          label: "Open folder",
-          leavesFocus: true,
-          run: () => openFolder(session.cwd!),
+          label: "Duplicate",
+          run: () =>
+            void createSessionInDir({
+              cwd: session.cwd!,
+              repoRoot: session.repoRoot,
+              machine: session.machine,
+            }),
         },
       ]
     : [];
   const settings = [
+    ...(repo
+      ? [{ label: "Worktrees…", run: () => useUI.getState().setWorktreesFor(repo) }]
+      : []),
+    { label: "Save layout…", run: () => useUI.getState().setSaveLayoutFor(session.id) },
     { label: "Settings", shortcut: "session-settings", run: () => openSessionSettings(session.id) },
   ];
-  const close = [{ label: "Close", shortcut: "close-session", run: onClose, destructive: true }];
+  const close = [
+    ...(sessionTerminals(session).some((t) => !t.exited && !t.dormant)
+      ? [{ label: "Make inactive", run: () => void makeSessionsInactive([session.id], session.name) }]
+      : []),
+    { label: "Close", shortcut: "close-session", run: onClose, destructive: true },
+  ];
   type MenuEntry = {
     label: string;
     shortcut?: string;
@@ -1141,6 +1370,7 @@ function SessionRow({
       {folder.length > 0 && <kit.Separator />}
       {renderItems(kit.Item, folder)}
       <kit.Separator />
+      {renderItems(kit.Item, duplicate)}
       <MoveToProfileSub
         kit={kit}
         onMove={(p) => moveSessionsToProfileToasted([session.id], session.name, p)}
@@ -1165,7 +1395,8 @@ function SessionRow({
       <ContextMenuTrigger asChild>
     <div
       ref={rowRef}
-      data-row-id={session.id}
+      data-row-id={copy ? undefined : session.id}
+      data-flip-id={copy ? `c:${session.id}` : session.id}
       onClick={onSelect}
       onDoubleClick={() => openSessionSettings(session.id)}
       draggable
@@ -1184,6 +1415,7 @@ function SessionRow({
               hoverArmed && "hover:bg-secondary/50",
             ),
         highlighted && "ring-1 ring-ring",
+        unreachable && "opacity-60",
         dragging && "opacity-0",
       )}
     >
@@ -1203,7 +1435,10 @@ function SessionRow({
         {/* Indicators share the name's line so the branch line below keeps the
             row's full width. */}
         <div className="flex items-center gap-1">
-          <span className="min-w-0 flex-1 truncate" title={abbreviatePath(session.cwd)}>
+          <span
+            className="min-w-0 flex-1 truncate"
+            title={session.machine ? `${session.machine}:${session.cwd || "~"}` : abbreviatePath(session.cwd)}
+          >
             {displayName}
           </span>
           <div className="-my-0.5 flex shrink-0 items-center gap-0.5">
@@ -1221,7 +1456,7 @@ function SessionRow({
                 shortcutId="session-usage"
                 onOpen={() => {
                   onSelect();
-                  openSessionUsage(session.id);
+                  showUsage(session.id);
                 }}
               >
                 <Network className="size-3.5" data-testid="ports-indicator" />
@@ -1233,7 +1468,7 @@ function SessionRow({
                 shortcutId="session-notes"
                 onOpen={() => {
                   onSelect();
-                  openSessionNotes(session.id);
+                  showNotes(session.id);
                 }}
               >
                 <FileText className="size-3.5" data-testid="notes-indicator" />
@@ -1263,7 +1498,13 @@ function SessionRow({
         </div>
         {session.branch && (
           <span className="flex items-center gap-1 text-xs text-muted-foreground/80">
-            <GitBranch data-branch-icon className="size-3 shrink-0" />
+            {session.merged ? (
+              <span title="Merged into the default branch" className="flex shrink-0 items-center">
+                <GitMerge data-branch-icon aria-label="Merged" className="size-3 text-purple-500" />
+              </span>
+            ) : (
+              <GitBranch data-branch-icon className="size-3 shrink-0" />
+            )}
             {/* The name above already says the branch when they match (a
                 worktree named after its own branch), so only the icon
                 needs to show; naming it again would be noise. */}
@@ -1273,6 +1514,15 @@ function SessionRow({
               </span>
             )}
             {session.dirty && <span className="text-amber-500">✱</span>}
+          </span>
+        )}
+        {session.machine && (
+          <span data-machine className="flex items-center gap-1 text-xs text-muted-foreground/80">
+            <Server className="size-3 shrink-0" />
+            <span className="truncate">
+              {session.machine}
+              {unreachable && " · reconnecting…"}
+            </span>
           </span>
         )}
       </div>

@@ -4,6 +4,8 @@ import { usePrefs } from "./prefs";
 import { systemNotify } from "@/lib/systemNotify";
 import { appFocused } from "@/lib/focus";
 import { raisedToTop } from "@/lib/sessionGroups";
+import { queueTurnEnded } from "./inputQueue";
+import { queueNotifyCommand } from "@/lib/notifyCommand";
 
 export type NotificationKind = "bell" | "idle" | "message" | "waiting";
 
@@ -19,8 +21,9 @@ export function kindLabel(kind: NotificationKind, detail?: string): string {
     // foreground: its turn ended and it's waiting for you.
     case "waiting":
       return "Waiting for input";
+    // detail is how long it ran, when known.
     case "idle":
-      return "Command finished";
+      return detail ? `Command finished after ${detail}` : "Command finished";
   }
 }
 
@@ -65,15 +68,17 @@ export const useNotifications = create<NotificationsState>((set) => ({
 }));
 
 /** Record a notification for a terminal, resolving its session/terminal names.
- * Raises the terminal's attention dot and, when the window is unfocused, an OS
- * banner. Per-kind and desktop toggles (prefs) and the terminal's own mute gate
- * it centrally, so a disabled kind or a muted terminal raises nothing (no dot,
- * no list entry, no banner). */
+ * Raises the terminal's attention dot, posts an OS banner when the window is
+ * unfocused, and queues the notification command. Per-kind and desktop toggles
+ * (prefs) and the terminal's own mute gate it centrally, so a disabled kind or
+ * a muted terminal raises nothing (no dot, no list entry, no banner, no run). */
 export function notify(
   terminalId: string,
   kind: NotificationKind,
   detail?: string,
 ) {
+  // A turn that ended with input queued gets that input, not the user.
+  if (kind !== "message" && queueTurnEnded(terminalId)) return;
   const p = usePrefs.getState();
   if (kind === "bell" && !p.notifyBell) return;
   if (kind === "waiting" && !p.notifyAgentWaiting) return;
@@ -93,8 +98,6 @@ export function notify(
       // banner. Same idea as muting a browser tab.
       if (t.muted) return;
       setAttention(terminalId, true);
-      // Never the session you are in, or its repo group: the list would move
-      // under your pointer.
       if (p.raiseOnAttention) {
         useSessions.setState((st) => ({
           sessions: raisedToTop(st.sessions, s.id, p.groupSessionsByRepo, st.activeSessionId),
@@ -118,6 +121,14 @@ export function notify(
           terminalId,
         });
       }
+      queueNotifyCommand({
+        title: `${s.name} › ${title}`,
+        kind,
+        body: kindLabel(kind, detail),
+        sessionId: s.id,
+        terminalId,
+        machine: s.machine ?? "",
+      });
       return;
     }
   }

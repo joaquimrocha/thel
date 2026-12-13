@@ -19,11 +19,19 @@ import {
 } from "@/lib/pty";
 import {
   useSessions,
+  broadcastPeers,
   sessionTerminals,
+  terminalEnv,
+  findTerminal,
+  spawnArgs,
+  terminalMachine,
+  terminalDisplayTitle,
+  layoutLeafIds,
   type FindFlags,
   type Terminal as TerminalTab,
 } from "@/store/sessions";
 import { ActionTooltip } from "./ActionTooltip";
+import { machineLost, retryMachine, useMachineLinks } from "@/store/machineLinks";
 import { useUI } from "@/store/ui";
 import { onSplitDragEnd, splitDragging } from "@/lib/splitDrag";
 import { notify, useNotifications } from "@/store/notifications";
@@ -33,9 +41,10 @@ import {
   AGENT_QUIET_MS,
   type TerminalActivity,
 } from "@/lib/termActivity";
+import { idleAway } from "@/lib/notifyCommand";
 import { appFocused, onFocusGained } from "@/lib/focus";
 import { isMac } from "@/lib/platform";
-import { findPaths, locate, openPath, wrappedLine } from "@/lib/pathLinks";
+import { findPaths, isMarkdown, linkRange, openPath, urlElsewhere, wrappedLine } from "@/lib/pathLinks";
 import { findHints, type Hint, type WrappedLine } from "@/lib/hints";
 import {
   copyText,
@@ -61,6 +70,9 @@ import {
   ContextMenuItem,
   ContextMenuSeparator,
   ContextMenuShortcut,
+  ContextMenuSub,
+  ContextMenuSubTrigger,
+  ContextMenuSubContent,
 } from "@/components/ui/context-menu";
 import {
   contrastRatio,
@@ -71,12 +83,17 @@ import {
   zoomedFontSize,
 } from "@/lib/theme";
 import { hasVisibleOutput, progressFromOsc9 } from "@/lib/ansi";
+import { createTriggerScanner } from "@/lib/triggers";
 import {
   step as copyModeStep,
   selection as copyModeSelection,
   type CopyModeState,
   type Grid,
 } from "@/lib/copyMode";
+
+// A Markdown path opens in thel's viewer; Shift sends it where other files go.
+const markdownHint = () =>
+  `${isMac ? "⌘-click" : "Ctrl+click"} to view, with Shift in the ${usePrefs.getState().editorCommand ? "editor" : "default app"}`;
 
 type CopyMode = "raw" | "dedent" | "paragraph";
 
@@ -87,6 +104,8 @@ const OPEN_LINK_HINT = isMac ? "⌘-click to open" : "Ctrl+click to open";
 interface LinkBadge {
   url: string;
   style: CSSProperties;
+  // A Markdown path, which a click shows in thel's viewer.
+  markdown?: boolean;
 }
 
 // Space between the badge and the hovered row, and the badge's height plus
@@ -166,12 +185,24 @@ function copyTermOutput(term: Terminal) {
   notifyCopied("raw");
 }
 
+// The xterm of each mounted pane, by terminal id, so one pane can paste into
+// another.
+const mountedTerms = new Map<string, Terminal>();
+
+// How many lines above the bottom each unmounted terminal was scrolled, by
+// terminal id. Only the shown tab is mounted, and a remount rebuilds the
+// terminal from the daemon's replay, so this puts the view back after it.
+// ponytail: counted from the bottom, so output while hidden shifts the view by
+// that much; a replay over one 4 MB frame restores against its first chunk.
+const savedScroll = new Map<string, number>();
+
 // Paste the clipboard into the terminal, shared by the paste shortcut and menu.
 // Copied files paste as their shell-quoted paths. Checked before text because
 // file managers set both (the text form is file:// URIs, useless in a shell).
-function pasteIntoTerm(term: Terminal) {
+// A terminal on another machine gets only text: the files are on this one.
+function pasteIntoTerm(term: Terminal, remote: boolean) {
   void (async () => {
-    const files = await clipboardFiles();
+    const files = remote ? [] : await clipboardFiles();
     if (files.length) {
       term.paste(files.map(shellQuote).join(" "));
       return;
@@ -201,7 +232,9 @@ function pasteChecked(term: Terminal, t: string) {
       description: "The program in this terminal may run each line as it arrives.",
       preview: pastePreview(t),
       confirmLabel: "Paste",
-      onConfirm: () => {
+      checkbox: { label: "Don't ask again" },
+      onConfirm: (dontAsk) => {
+        if (dontAsk) usePrefs.getState().setConfirmMultilinePaste(false);
         term.paste(t);
         focusTerminal();
       },
@@ -220,6 +253,7 @@ function pasteChecked(term: Terminal, t: string) {
 // tracks the URL under the pointer and the pointer event (null on leave), for
 // the target badge and the context menu's "Copy URL".
 function createXterm(
+  id: string,
   container: HTMLDivElement,
   zoom: number,
   onLinkHover: (uri: string | null, e?: MouseEvent) => void,
@@ -233,6 +267,8 @@ function createXterm(
   // the same bargain other terminals strike.
   const openLink = (e: MouseEvent, uri: string) => {
     if (e.button !== 0 || !(isMac ? e.metaKey : e.ctrlKey)) return;
+    const elsewhere = urlElsewhere(terminalMachine(id), uri);
+    if (elsewhere) return void toast(elsewhere);
     // Say so when it doesn't open. A refused scheme, or a desktop with nothing
     // registered for one, is otherwise a click that does nothing at all, which
     // reads as a broken link rather than an unhandled one.
@@ -246,9 +282,11 @@ function createXterm(
   const term = new Terminal({
     fontFamily: terminalFontFamily(usePrefs.getState().fontFamily),
     fontSize: zoomedFontSize(zoom),
+    lineHeight: usePrefs.getState().lineHeight,
     macOptionIsMeta: usePrefs.getState().optionAsMeta,
     minimumContrastRatio: contrastRatio(usePrefs.getState().minimumContrast),
-    cursorBlink: true,
+    cursorStyle: usePrefs.getState().cursorStyle,
+    cursorBlink: usePrefs.getState().cursorBlink,
     allowProposedApi: true,
     // Room on the scrollbar for the command exit marks.
     overviewRulerWidth: 8,
@@ -301,8 +339,18 @@ export const TerminalPane = memo(function TerminalPane({
   const searchRef = useRef<SearchAddon | null>(null);
   // Set by the mount effect, which owns copy mode's state; lets the find bar
   // (rendered out here) start the mode on the match it just highlighted.
-  const enterCopyModeRef = useRef<(() => void) | null>(null);
+  const enterCopyModeRef = useRef<((resume?: CopyModeState | null) => void) | null>(null);
+  // The copy mode the find bar was opened from, to go back to when it closes.
+  const findFromCopy = useRef<CopyModeState | null>(null);
   const copyLastOutputRef = useRef<(() => void) | null>(null);
+  const bookmarkRef = useRef<{
+    lineAt(clientY: number): number | undefined;
+    has(line: number): boolean;
+    toggle(line: number): void;
+  } | null>(null);
+  // The line right-clicked, and whether it has a bookmark, for the menu.
+  const [menuLine, setMenuLine] = useState<{ line: number; marked: boolean } | null>(null);
+  const bellFlashRef = useRef<HTMLDivElement>(null);
   // The prompt of the command whose output fills the top of a scrolled-up pane.
   const [sticky, setSticky] = useState<{ line: number; text: string } | null>(null);
   const stickyJumpRef = useRef<(line: number) => void>(() => {});
@@ -313,14 +361,18 @@ export const TerminalPane = memo(function TerminalPane({
   // it reads the current opener through a ref instead of closing over a stale
   // one.
   const openFindRef = useRef<(() => void) | null>(null);
-  // Set when the right-click menu opened the bar, so the menu's closing
-  // focus restore can be suppressed just for that case.
-  const findFromMenu = useRef(false);
+  // Set when a right-click menu item moves focus itself (the find bar, another
+  // pane), so the menu's closing focus restore can be suppressed just then.
+  const menuMovesFocus = useRef(false);
   // The find bar's state lives on the terminal, not here: a background tab has
   // no pane (only the group's active terminal is mounted), and the bar has to
   // come back with the tab.
   const findOpen = tab.findOpen ?? false;
   const query = tab.findQuery ?? "";
+  const broadcastId = useUI((s) => s.broadcastSessionId);
+  const broadcasting = useSessions(
+    (s) => broadcastPeers(s.sessions, broadcastId, tab.id) !== null,
+  );
   const setFindOpen = useSessions((s) => s.setFindOpen);
   const setFindQuery = useSessions((s) => s.setFindQuery);
   const setFindFlags = useSessions((s) => s.setFindFlags);
@@ -340,10 +392,10 @@ export const TerminalPane = memo(function TerminalPane({
   // The link under the pointer and where its target badge goes.
   const [link, setLink] = useState<LinkBadge | null>(null);
   const linkUrl = link?.url ?? null;
-  const showLink = (url: string | null, e?: MouseEvent) =>
+  const showLink = (url: string | null, e?: MouseEvent, markdown = false) =>
     setLink(
       url && e && containerRef.current && termRef.current
-        ? linkBadge(containerRef.current, termRef.current.rows, url, e)
+        ? { ...linkBadge(containerRef.current, termRef.current.rows, url, e), markdown }
         : null,
     );
   // Tracked to show a spinner until the daemon accepts the open.
@@ -360,9 +412,10 @@ export const TerminalPane = memo(function TerminalPane({
   const clearNotifications = useNotifications((s) => s.clearForTerminal);
 
   // Read inside event handlers that were registered once; these change over the
-  // pane's life. A terminal is "watched" when it's visible on screen AND the app
-  // window is focused; otherwise activity warrants a notification (this is what
-  // makes a terminal notify when it's a background tab or you've switched apps).
+  // pane's life. A terminal is "watched" when it's visible on screen, the app
+  // window is focused, and you haven't gone idle long enough to count as away;
+  // otherwise activity warrants a notification (this is what makes a terminal
+  // notify when it's a background tab, you've switched apps, or you've left).
   const visibleRef = useRef(visible);
   visibleRef.current = visible;
   const focusedRef = useRef(focused);
@@ -376,7 +429,7 @@ export const TerminalPane = memo(function TerminalPane({
   const zoom = tab.zoom ?? defaultZoom;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
-  const watched = () => visibleRef.current && appFocused();
+  const watched = () => visibleRef.current && appFocused() && !idleAway();
   // The shared notification state machine (replay gate, bell debounce, idle
   // "finished" alert, busy→working edge). Created in the mount effect and fed by
   // the session callbacks; the visibility/resize effects also reach it.
@@ -413,6 +466,7 @@ export const TerminalPane = memo(function TerminalPane({
     // its real exit must NOT mark the (re-spawned) terminal as exited.
     let closed = false;
     const { term, fit, search } = createXterm(
+      tab.id,
       containerRef.current!,
       zoomRef.current,
       showLink,
@@ -425,32 +479,33 @@ export const TerminalPane = memo(function TerminalPane({
       setResults({ index: resultIndex, count: resultCount }),
     );
     registerTerminal(tab.id, term);
+    mountedTerms.set(tab.id, term);
     // Paths in plain output, like src/a.ts:12, matched in the whole line so
-    // one that wraps is a link on every row it covers.
+    // one that wraps, or that a TUI broke over rows, is a link on every row
+    // it covers.
     // One cell per character: a wide glyph earlier on the row shifts the link
     // by a cell.
     term.registerLinkProvider({
       provideLinks: (y, done) => {
-        const { first, parts } = wrappedLine(term.buffer.active, y - 1);
-        const text = parts.join("");
-        // 1-based cell of character `i`, as xterm's link ranges count.
-        const cell = (i: number) => {
-          const { part, index } = locate(parts, i);
-          return { x: index + 1, y: first + part + 1 };
-        };
+        // Paths name the files of the machine the terminal runs on.
+        if (terminalMachine(tab.id)) return done(undefined);
+        const line = wrappedLine(term.buffer.active, y - 1, term.cols);
+        const text = line.parts.join("");
         done(
-          findPaths(text)
-            .map((m) => ({
-              range: { start: cell(m.start), end: cell(m.end - 1) },
+          findPaths(text).flatMap((m) => {
+            const range = linkRange(line, y, m.start, m.end);
+            if (!range) return [];
+            return [{
+              range,
               text: text.slice(m.start, m.end),
               activate: (e: MouseEvent) => {
                 if (e.button !== 0 || !(isMac ? e.metaKey : e.ctrlKey)) return;
-                void openPath(tab.id, m);
+                void openPath(tab.id, m, e.shiftKey);
               },
-              hover: (e: MouseEvent, t: string) => showLink(t, e),
+              hover: (e: MouseEvent, t: string) => showLink(t, e, isMarkdown(m.path)),
               leave: () => showLink(null),
-            }))
-            .filter((l) => l.range.start.y <= y && y <= l.range.end.y),
+            }];
+          }),
         );
       },
     });
@@ -506,16 +561,21 @@ export const TerminalPane = memo(function TerminalPane({
     // already selected and the cursor at its end. Nothing selected means the
     // shell cursor, as before. xterm reports the selection 0-based with an
     // exclusive end column.
-    const enterCopy = () => {
+    // `resume` is the copy mode the find bar was opened from: a selection it
+    // had started grows to the match, and with no match it comes back as it was.
+    const enterCopy = (resume?: CopyModeState | null) => {
       const buf = term.buffer.active;
       const sel = term.hasSelection() ? term.getSelectionPosition() : undefined;
-      copy = sel
-        ? {
-            x: Math.max(0, sel.end.x - 1),
-            y: sel.end.y,
-            anchor: { x: sel.start.x, y: sel.start.y },
-          }
-        : { x: buf.cursorX, y: buf.baseY + buf.cursorY, anchor: null };
+      const end = sel && { x: Math.max(0, sel.end.x - 1), y: sel.end.y };
+      const a = resume?.anchor;
+      copy =
+        sel && end && a
+          ? a.y < sel.start.y || (a.y === sel.start.y && a.x <= sel.start.x)
+            ? { ...end, anchor: a }
+            : { x: sel.start.x, y: sel.start.y, anchor: a }
+          : sel && end
+            ? { ...end, anchor: { x: sel.start.x, y: sel.start.y } }
+            : resume ?? { x: buf.cursorX, y: buf.baseY + buf.cursorY, anchor: null };
       setCopyModeOn(true);
       showCopy();
     };
@@ -531,9 +591,50 @@ export const TerminalPane = memo(function TerminalPane({
     let prompts: IMarker[] = [];
     // And where each command's output starts, from OSC 133;C.
     let outputs: IMarker[] = [];
+    // Lines the user bookmarked. Unlike prompts, a reattach loses them.
+    let bookmarks: IMarker[] = [];
+    const liveBookmarks = () => (bookmarks = bookmarks.filter((m) => !m.isDisposed));
+    const toggleBookmark = (line: number) => {
+      const buf = term.buffer.active;
+      const hit = liveBookmarks().find((m) => m.line === line);
+      if (hit) {
+        hit.dispose();
+        liveBookmarks();
+        return;
+      }
+      if (buf.type !== "normal") return;
+      const marker = term.registerMarker(line - (buf.baseY + buf.cursorY));
+      if (!marker) return;
+      bookmarks.push(marker);
+      const color = "#f59e0b";
+      term
+        .registerDecoration({ marker, width: term.cols, overviewRulerOptions: { color, position: "left" } })
+        ?.onRender((el) => {
+          el.dataset.bookmark = "";
+          Object.assign(el.style, {
+            width: "100%",
+            pointerEvents: "none",
+            background: `${color}26`,
+            boxShadow: `inset 2px 0 ${color}`,
+          });
+        });
+    };
+    bookmarkRef.current = {
+      lineAt: (clientY) => {
+        const box = term.element?.querySelector(".xterm-screen")?.getBoundingClientRect();
+        if (!box || term.buffer.active.type !== "normal") return undefined;
+        const row = Math.floor(((clientY - box.top) / box.height) * term.rows);
+        return row >= 0 && row < term.rows ? term.buffer.active.viewportY + row : undefined;
+      },
+      has: (line) => liveBookmarks().some((m) => m.line === line),
+      toggle: toggleBookmark,
+    };
     const jumpToPrompt = (dir: 1 | -1) => {
       if (term.buffer.active.type !== "normal") return;
-      const lines = prompts.filter((m) => !m.isDisposed).map((m) => m.line);
+      const lines = [...prompts, ...liveBookmarks()]
+        .filter((m) => !m.isDisposed)
+        .map((m) => m.line)
+        .sort((a, b) => a - b);
       if (!lines.length) {
         toast("No prompts to jump to. It needs a shell that marks its prompts (OSC 133).");
         return;
@@ -588,6 +689,18 @@ export const TerminalPane = memo(function TerminalPane({
         Object.assign(el.style, { background: color, width: "3px", left: "auto", right: "0" });
       });
     };
+    // A program resetting the cursor (DECSCUSR 0, as vim sends on exit) gets
+    // the user's cursor back; xterm alone would make it a blinking block.
+    const cursorResetDisp = term.parser.registerCsiHandler(
+      { intermediates: " ", final: "q" },
+      (params) => {
+        if (params[0]) return false;
+        const { cursorStyle, cursorBlink } = usePrefs.getState();
+        term.options.cursorStyle = cursorStyle;
+        term.options.cursorBlink = cursorBlink;
+        return true;
+      },
+    );
     const osc133Disp = term.parser.registerOscHandler(133, (data) => {
       const kind = data[0];
       if (term.buffer.active.type !== "normal") return true;
@@ -616,8 +729,8 @@ export const TerminalPane = memo(function TerminalPane({
       const buf = term.buffer.active;
       const lines: WrappedLine[] = [];
       for (let y = buf.viewportY; y < buf.viewportY + term.rows; ) {
-        const { first, parts } = wrappedLine(buf, y);
-        lines.push({ row: first - buf.viewportY, parts });
+        const { first, parts, cols } = wrappedLine(buf, y, term.cols);
+        lines.push({ row: first - buf.viewportY, parts, cols });
         y = first + parts.length;
       }
       const found = findHints(lines, term.rows);
@@ -660,7 +773,9 @@ export const TerminalPane = memo(function TerminalPane({
           notifyCopied("raw");
         } else if ("url" in hit.target) {
           const { url } = hit.target;
-          void openUrl(url).catch(() => toast(`Couldn't open ${url}`));
+          const elsewhere = urlElsewhere(terminalMachine(tab.id), url);
+          if (elsewhere) toast(elsewhere);
+          else void openUrl(url).catch(() => toast(`Couldn't open ${url}`));
         } else {
           void openPath(tab.id, hit.target.path);
         }
@@ -724,11 +839,15 @@ export const TerminalPane = memo(function TerminalPane({
       "terminal-find": () => openFindRef.current?.(),
       "terminal-copy-all": () => copyTermOutput(term),
       "terminal-copy-last-output": () => copyLastOutput(),
+      "terminal-bookmark": () => {
+        const buf = term.buffer.active;
+        toggleBookmark(buf.baseY + buf.cursorY);
+      },
       "terminal-hints": () => showHints(),
       "terminal-copy-mode": () => enterCopy(),
       "terminal-scroll-top": () => term.scrollToTop(),
       "terminal-scroll-bottom": () => term.scrollToBottom(),
-      "terminal-paste": () => pasteIntoTerm(term),
+      "terminal-paste": () => pasteIntoTerm(term, !!terminalMachine(tab.id)),
       "prev-prompt": () => jumpToPrompt(-1),
       "next-prompt": () => jumpToPrompt(1),
     };
@@ -784,6 +903,12 @@ export const TerminalPane = memo(function TerminalPane({
       }
       if (copy) {
         e.preventDefault();
+        if (matches(e, "terminal-find")) {
+          findFromCopy.current = copy;
+          exitCopy();
+          openFindRef.current?.();
+          return false;
+        }
         const r = copyModeStep(copy, e, grid());
         if (r.kind === "exit") exitCopy();
         else if (r.kind === "copy") {
@@ -847,7 +972,11 @@ export const TerminalPane = memo(function TerminalPane({
     // work happened; once it holds still for AGENT_QUIET_MS, notify once. A
     // busy-but-static screen from the start (an editor sitting open) never
     // "saw work", so it doesn't fire. Skips reattach replay and bell handling.
+    // A broken link goes quiet like an agent waiting for input, so nothing
+    // after it may count as that.
+    let linkLost = false;
     const agentCheckTick = () => {
+      if (linkLost) return;
       if (watched() || !activity.isBusy() || !activity.isReplaySettled()) {
         lastScreen.current = screenText();
         screenChangedAt.current = Date.now();
@@ -874,12 +1003,15 @@ export const TerminalPane = memo(function TerminalPane({
     };
 
     const clipboard = createClipboardSink();
+    const scanTriggers = createTriggerScanner(() => usePrefs.getState().outputTriggers);
+    useSessions.getState().wake(tab.id);
     createSession(
       {
         id: tab.id,
         command: tab.command,
-        args: tab.args,
+        args: spawnArgs(findTerminal(tab.id) ?? tab),
         cwd: tab.cwd,
+        env: terminalEnv(tab.id),
         cols: term.cols,
         rows: term.rows,
         scrollback: term.options.scrollback,
@@ -893,9 +1025,17 @@ export const TerminalPane = memo(function TerminalPane({
           // chunk (armed by onBell during the write) isn't judged by its own
           // trailing text.
           activity.absorbOutputBeforeWrite(visible);
-          term.write(msg.data);
+          const back = savedScroll.get(tab.id);
+          savedScroll.delete(tab.id);
+          term.write(
+            msg.data,
+            back ? () => term.scrollToLine(Math.max(0, term.buffer.active.baseY - back)) : undefined,
+          );
           activity.noteOutput(visible);
           clipboard(msg.data);
+          // Not the replayed scrollback: its matches are old news.
+          if (visible && activity.isReplaySettled())
+            for (const text of scanTriggers(msg.data)) activity.noteMessage(text);
         } else if (msg.kind === "busy") {
           // Pushed by the daemon: once on attach, as a heartbeat while busy,
           // and once on going idle.
@@ -913,6 +1053,13 @@ export const TerminalPane = memo(function TerminalPane({
           useSessions.getState().setPorts(tab.id, msg.ports);
         } else if (msg.kind === "idle") {
           useSessions.getState().setIdle(tab.id, msg.idle);
+        } else if (msg.kind === "agentsession") {
+          useSessions.getState().reportAgentSession(tab.id, msg.agent, msg.session, msg.source);
+        } else if (msg.kind === "lost") {
+          linkLost = true;
+          activity.dispose();
+          const machine = terminalMachine(tab.id);
+          if (machine) machineLost(machine);
         } else {
           handleExit();
         }
@@ -920,12 +1067,18 @@ export const TerminalPane = memo(function TerminalPane({
     )
       .then(() => {
         if (!closed) setAttached(true);
+        const machine = terminalMachine(tab.id);
+        if (machine && machine in useMachineLinks.getState().down) void retryMachine(machine);
       })
       .catch((e) => {
         if (closed) return;
         setAttached(true);
         term.write(`\r\n\x1b[31mfailed to start session: ${e}\x1b[0m\r\n`);
-        markExited(tab.id, null);
+        // The terminal may still run on an unreachable machine, which is
+        // retried until it is back.
+        const machine = terminalMachine(tab.id);
+        if (machine) machineLost(machine, String(e));
+        else markExited(tab.id, null);
       });
 
     // Once the user types into a terminal, its bells become real "wants
@@ -939,6 +1092,20 @@ export const TerminalPane = memo(function TerminalPane({
         useSessions.getState().markInteracted(tab.id);
       }
       writeSession(tab.id, d).catch(() => {});
+    });
+
+    // From onKey, not onData: onData also carries xterm's automatic replies to
+    // terminal queries, which would reach programs that never asked.
+    const onKeyDisp = term.onKey(({ key }) => {
+      const peers = broadcastPeers(
+        useSessions.getState().sessions,
+        useUI.getState().broadcastSessionId,
+        tab.id,
+      );
+      for (const id of peers ?? []) {
+        markInput(id);
+        writeSession(id, key).catch(() => {});
+      }
     });
 
     const onSelDisp = term.onSelectionChange(() =>
@@ -956,7 +1123,15 @@ export const TerminalPane = memo(function TerminalPane({
     // terminal to fall quiet; if fresh output follows first, the data handler
     // cancels this. Skip when focused, or when the BEL is just a byte in the
     // reattach replay burst (historical, not a live request).
-    const onBellDisp = term.onBell(() => activity.noteBell());
+    const onBellDisp = term.onBell(() => {
+      activity.noteBell();
+      if (usePrefs.getState().visualBell && activity.isReplaySettled()) {
+        bellFlashRef.current?.animate([{ opacity: 0.2 }, { opacity: 0 }], {
+          duration: 200,
+          easing: "ease-out",
+        });
+      }
+    });
 
     // Programs can request a desktop notification directly: OSC 9 (iTerm2,
     // what Claude Code's iterm2/auto channel emits), OSC 777;notify (rxvt),
@@ -1044,6 +1219,8 @@ export const TerminalPane = memo(function TerminalPane({
       const y = e.payload.position.y / window.devicePixelRatio;
       if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom)
         return;
+      const machine = terminalMachine(tab.id);
+      if (machine) return void toast(`Dropped files stay on this computer; the terminal runs on ${machine}`);
       term.paste(e.payload.paths.map(shellQuote).join(" "));
       term.focus();
     });
@@ -1080,11 +1257,13 @@ export const TerminalPane = memo(function TerminalPane({
       osc9Disp.dispose();
       osc777Disp.dispose();
       osc99Disp.dispose();
+      cursorResetDisp.dispose();
       osc133Disp.dispose();
       viewMoveDisp.dispose();
       outputScrollDisp.dispose();
       resizeHintsDisp.dispose();
       term.textarea?.removeEventListener("blur", endHintsIfShown);
+      onKeyDisp.dispose();
       onSelDisp.dispose();
       onTitleDisp.dispose();
       offFocusGained();
@@ -1093,6 +1272,8 @@ export const TerminalPane = memo(function TerminalPane({
       document.removeEventListener("mouseup", copyMouseSelection);
       unlistenDrop.then((f) => f()).catch(() => {});
       clearActivity(tab.id);
+      const buf = term.buffer.active;
+      if (buf.type === "normal" && buf.viewportY < buf.baseY) savedScroll.set(tab.id, buf.baseY - buf.viewportY);
       closeSession(tab.id).catch(() => {});
       // Upstream leak: WebglRenderer never disposes its CursorBlinkStateManager
       // (the one MutableDisposable it does not register()), so the blink
@@ -1105,6 +1286,7 @@ export const TerminalPane = memo(function TerminalPane({
       queueMicrotask(() => term.dispose());
       unregisterTerminal(tab.id);
       unregisterActions();
+      mountedTerms.delete(tab.id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1140,6 +1322,16 @@ export const TerminalPane = memo(function TerminalPane({
     if (term) term.options.theme = terminalScheme(schemeId);
   }, [schemeId]);
 
+  const lineHeight = usePrefs((s) => s.lineHeight);
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term || term.options.lineHeight === lineHeight) return;
+    term.options.lineHeight = lineHeight;
+    fitRef.current?.fit();
+    sendSize(term);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lineHeight]);
+
   const scrollback = usePrefs((s) => s.scrollback);
   useEffect(() => {
     if (termRef.current) termRef.current.options.scrollback = scrollback;
@@ -1155,6 +1347,15 @@ export const TerminalPane = memo(function TerminalPane({
   useEffect(() => {
     if (termRef.current) termRef.current.options.macOptionIsMeta = optionAsMeta;
   }, [optionAsMeta]);
+
+  const cursorStyle = usePrefs((s) => s.cursorStyle);
+  const cursorBlink = usePrefs((s) => s.cursorBlink);
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.cursorStyle = cursorStyle;
+    term.options.cursorBlink = cursorBlink;
+  }, [cursorStyle, cursorBlink]);
 
   // Re-apply the font size when the zoom changes (Ctrl+± / Ctrl+0, or a change
   // to the default zoom for terminals following it).
@@ -1172,6 +1373,7 @@ export const TerminalPane = memo(function TerminalPane({
   // When this pane becomes visible it's on screen, so drop its attention dot.
   // Hidden panes keep `visibility` (not `display`), so they keep their layout
   // dimensions and stay fitted in the background.
+  const wasHidden = useRef(false);
   useEffect(() => {
     if (visible) {
       activityRef.current?.cancelIdle();
@@ -1179,7 +1381,14 @@ export const TerminalPane = memo(function TerminalPane({
       agentSawWork.current = false;
       waitingNotified.current = false;
       setAttention(tab.id, false);
+      // All terminals share one WebGL glyph atlas. Its pages can merge or
+      // move while this pane is hidden, and this pane's GPU copy is checked
+      // by a per-page version that can match a different page, which leaves
+      // most glyphs blank until a resize. Clearing makes every page upload
+      // again.
+      if (wasHidden.current) termRef.current?.clearTextureAtlas();
     }
+    wasHidden.current = !visible;
   }, [visible]);
 
   // Take keyboard focus when this pane becomes the focused one, and clear its
@@ -1255,6 +1464,13 @@ export const TerminalPane = memo(function TerminalPane({
     termRef.current?.focus();
   };
 
+  const backToCopyMode = () => {
+    const resume = findFromCopy.current;
+    findFromCopy.current = null;
+    closeFind(true);
+    enterCopyModeRef.current?.(resume);
+  };
+
   // The copy-mode shortcut works from the find bar too: the terminal's own key
   // handler never sees it while the query field has focus, so match it here and
   // hand the highlighted match to copy mode instead of dropping it.
@@ -1262,8 +1478,7 @@ export const TerminalPane = memo(function TerminalPane({
     const combo = effectiveCombo("terminal-copy-mode");
     if (!combo || !comboMatches(e.nativeEvent, combo)) return false;
     e.preventDefault();
-    closeFind(true);
-    enterCopyModeRef.current?.();
+    backToCopyMode();
     return true;
   };
 
@@ -1272,7 +1487,35 @@ export const TerminalPane = memo(function TerminalPane({
     if (termRef.current) copyTermSelection(termRef.current, mode);
   };
   const pasteClipboard = () => {
-    if (termRef.current) pasteIntoTerm(termRef.current);
+    if (termRef.current) pasteIntoTerm(termRef.current, !!terminalMachine(tab.id));
+  };
+  const menuY = useRef<number | null>(null);
+  // The other panes on screen in this session, as the menu opens.
+  const [sendTargets, setSendTargets] = useState<
+    { sessionId: string; id: string; title: string; pane: number }[]
+  >([]);
+  const findSendTargets = () => {
+    const s = useSessions
+      .getState()
+      .sessions.find((x) => sessionTerminals(x).some((t) => t.id === tab.id));
+    if (!s) return [];
+    // Numbered in screen order, since two panes often share a title.
+    return layoutLeafIds(s.layout).flatMap((groupId, i) => {
+      const g = s.groups.find((x) => x.id === groupId);
+      const t = g?.terminals.find((x) => x.id === g.activeTerminalId);
+      return t && !t.view && t.id !== tab.id && mountedTerms.has(t.id)
+        ? [{ sessionId: s.id, id: t.id, title: terminalDisplayTitle(t), pane: i + 1 }]
+        : [];
+    });
+  };
+  // Pasted, not run: the target gets focus so you can read it and press Enter.
+  const sendSelection = (target: { sessionId: string; id: string }) => {
+    const text = termRef.current?.getSelection();
+    const to = mountedTerms.get(target.id);
+    if (!text || !to) return;
+    useSessions.getState().setActiveTerminal(target.sessionId, target.id);
+    useUI.getState().focusTerminal();
+    pasteChecked(to, text);
   };
 
   // Hidden panes must keep a real size (visibility, not display:none): an
@@ -1280,11 +1523,22 @@ export const TerminalPane = memo(function TerminalPane({
   // corrupts the cursor/scroll state and leaves a stale frame painted over the
   // prompt when the pane is shown again.
   return (
-    <ContextMenu onOpenChange={(open) => open && setMenuLink(linkUrl)}>
+    <ContextMenu
+      onOpenChange={(open) => {
+        if (!open) return;
+        setMenuLink(linkUrl);
+        setSendTargets(findSendTargets());
+        const line = menuY.current === null ? undefined : bookmarkRef.current?.lineAt(menuY.current);
+        setMenuLine(line === undefined ? null : { line, marked: !!bookmarkRef.current?.has(line) });
+      }}
+    >
       <ContextMenuTrigger asChild>
         <div
           className="relative h-full w-full"
           style={{ visibility: visible ? "visible" : "hidden" }}
+          onContextMenu={(e) => {
+            menuY.current = e.clientY;
+          }}
         >
           <div ref={containerRef} className="h-full w-full" />
           {sticky && (
@@ -1315,6 +1569,11 @@ export const TerminalPane = memo(function TerminalPane({
                 ))}
             </div>
           )}
+          <div
+            ref={bellFlashRef}
+            data-bell-flash
+            className="pointer-events-none absolute inset-0 z-10 bg-foreground opacity-0"
+          />
           {!attached && !tab.exited && (
             <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-background/80 text-muted-foreground backdrop-blur-sm">
               <Loader2 className="size-6 animate-spin text-muted-foreground/80" />
@@ -1352,7 +1611,8 @@ export const TerminalPane = memo(function TerminalPane({
                     find(e.shiftKey ? "prev" : "next");
                   } else if (e.key === "Escape") {
                     e.preventDefault();
-                    closeFind();
+                    if (findFromCopy.current) backToCopyMode();
+                    else closeFind();
                   }
                 }}
                 className={cn(
@@ -1419,7 +1679,17 @@ export const TerminalPane = memo(function TerminalPane({
               className="pointer-events-none absolute z-20 truncate rounded border border-border bg-popover/90 px-1.5 py-0.5 text-xs text-muted-foreground shadow-sm"
             >
               {link.url}
-              <span className="pl-1.5 opacity-60">{OPEN_LINK_HINT}</span>
+              <span className="pl-1.5 opacity-60">
+                {link.markdown ? markdownHint() : OPEN_LINK_HINT}
+              </span>
+            </div>
+          )}
+          {broadcasting && (
+            <div
+              data-broadcast
+              className="pointer-events-none absolute bottom-1 left-1 rounded border border-primary bg-popover/90 px-2 py-0.5 text-xs text-foreground backdrop-blur-sm"
+            >
+              Typing into all panes · {shortcutLabel("session-broadcast")} stops
             </div>
           )}
           {copyModeOn && (
@@ -1427,16 +1697,16 @@ export const TerminalPane = memo(function TerminalPane({
               data-copy-mode
               className="pointer-events-none absolute bottom-1 right-1 rounded border bg-popover/90 px-2 py-0.5 text-xs text-muted-foreground backdrop-blur-sm"
             >
-              Copy mode · hjkl/arrows move · w/b word · Space select · y copy ·
-              Esc exit
+              Copy mode · arrows move · Space select ·{" "}
+              {shortcutLabel("terminal-find")} find · Enter copy · Esc exit
             </div>
           )}
         </div>
       </ContextMenuTrigger>
       <ContextMenuContent
         onCloseAutoFocus={(e) => {
-          if (findFromMenu.current) {
-            findFromMenu.current = false;
+          if (menuMovesFocus.current) {
+            menuMovesFocus.current = false;
             e.preventDefault();
           }
         }}
@@ -1472,6 +1742,25 @@ export const TerminalPane = memo(function TerminalPane({
           Copy as paragraph
           <ContextMenuShortcut>{shortcutLabel("terminal-copy-paragraph")}</ContextMenuShortcut>
         </ContextMenuItem>
+        {sendTargets.length > 0 && (
+          <ContextMenuSub>
+            <ContextMenuSubTrigger disabled={!hasSelection}>Send selection to</ContextMenuSubTrigger>
+            <ContextMenuSubContent>
+              {sendTargets.map((t) => (
+                <ContextMenuItem
+                  key={t.id}
+                  onSelect={() => {
+                    menuMovesFocus.current = true;
+                    setTimeout(() => sendSelection(t), 0);
+                  }}
+                >
+                  {t.title}
+                  <ContextMenuShortcut>pane {t.pane}</ContextMenuShortcut>
+                </ContextMenuItem>
+              ))}
+            </ContextMenuSubContent>
+          </ContextMenuSub>
+        )}
         <ContextMenuItem
           onSelect={() => {
             if (termRef.current) copyTermOutput(termRef.current);
@@ -1484,6 +1773,11 @@ export const TerminalPane = memo(function TerminalPane({
           Copy last command output
           <ContextMenuShortcut>{shortcutLabel("terminal-copy-last-output")}</ContextMenuShortcut>
         </ContextMenuItem>
+        {menuLine && (
+          <ContextMenuItem onSelect={() => bookmarkRef.current?.toggle(menuLine.line)}>
+            {menuLine.marked ? "Remove bookmark" : "Bookmark this line"}
+          </ContextMenuItem>
+        )}
         <ContextMenuSeparator />
         <ContextMenuItem onSelect={pasteClipboard}>
           Paste
@@ -1495,7 +1789,7 @@ export const TerminalPane = memo(function TerminalPane({
           // focus alone, above): both, because the menu blurs on its way out
           // whether or not it restores the trigger.
           onSelect={() => {
-            findFromMenu.current = true;
+            menuMovesFocus.current = true;
             setTimeout(openFind, 0);
           }}
         >

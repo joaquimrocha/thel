@@ -279,6 +279,28 @@ test("the find bar survives a trip to another tab", async ({ page }) => {
   await expect(findInput(page)).toHaveValue("needle");
 });
 
+test("a tab's menu closes the other terminals in its pane", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const tabs = page.locator('[data-testid="terminal-tab"]');
+  const newTerminal = page.getByRole("button", { name: "New terminal in this pane" }).first();
+  await newTerminal.click({ force: true });
+  await newTerminal.click({ force: true });
+  await expect(tabs).toHaveCount(3);
+
+  await tabs.nth(1).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Close others" }).click();
+  await expect(page.getByRole("dialog")).toContainText(
+    "This closes the other 2 terminals in this pane.",
+  );
+  await page.getByRole("button", { name: "Close others" }).click();
+  await expect(tabs).toHaveCount(1);
+
+  await tabs.click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Rename" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Close others" })).toHaveCount(0);
+});
+
 test("a tab's menu closes the terminals to its right", async ({ page }) => {
   await gotoApp(page);
   await createSession(page);

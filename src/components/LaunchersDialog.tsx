@@ -127,6 +127,8 @@ function LauncherEditDialog({
   const [name, setName] = useState(base?.name ?? "");
   const [command, setCommand] = useState(base?.command ?? "");
   const [shell, setShell] = useState(base?.shell ?? true);
+  const [startOnRestore, setStartOnRestore] = useState(base?.startOnRestore ?? false);
+  const [resumeCommand, setResumeCommand] = useState(base?.resumeCommand ?? "");
 
   // Names identify launchers in the palette and tab titles, so two launchers
   // with the same name would be indistinguishable there.
@@ -139,7 +141,13 @@ function LauncherEditDialog({
   const save = () => {
     const n = name.trim();
     if (!n || nameClash) return;
-    const patch = { name: n, command: command.trim(), shell };
+    const patch = {
+      name: n,
+      command: command.trim(),
+      shell,
+      startOnRestore,
+      resumeCommand: resumeCommand.trim() || undefined,
+    };
     if (base) update(base.id, patch);
     else add(patch);
     onClose();
@@ -194,7 +202,10 @@ function LauncherEditDialog({
         <p className="text-xs text-muted-foreground">
           __SESSION_DIR__, __SESSION_ID__ and __SESSION_NAME__ in the command
           are replaced with the session's directory, id and name when the
-          terminal starts.
+          terminal starts. __THEL_CLAUDE_PLUGIN__ and __THEL_COPILOT_PLUGIN__
+          are thel's plugin folders for Claude Code and Copilot: pass one to
+          --plugin-dir and thel resumes the conversation after a restart, and
+          the agent learns thel's CLI.
         </p>
 
         <div className="mt-1 flex items-center justify-between gap-4">
@@ -206,6 +217,44 @@ function LauncherEditDialog({
             </p>
           </div>
           <Switch checked={shell} onCheckedChange={setShell} />
+        </div>
+
+        {shell && (
+          <>
+            <label className="mt-1 text-xs font-medium text-muted-foreground">
+              Resume command
+            </label>
+            <input
+              aria-label="Resume command"
+              value={resumeCommand}
+              onChange={(e) => setResumeCommand(e.target.value)}
+              onKeyDown={submitOnEnter}
+              placeholder="claude --plugin-dir __THEL_CLAUDE_PLUGIN__ --resume __AGENT_SESSION_ID__"
+              spellCheck={false}
+              className={`${inputClass} font-mono text-xs`}
+            />
+            <p className="text-xs text-muted-foreground">
+              Runs instead of the command when a terminal with an agent
+              conversation starts again, after a restart or a reopen.
+              __AGENT_SESSION_ID__ is that conversation's id. Empty resumes it
+              with the agent that had it: claude, copilot or agy.
+            </p>
+          </>
+        )}
+
+        <div className="mt-1 flex items-center justify-between gap-4">
+          <div>
+            <p className="text-sm">Start on restore</p>
+            <p className="text-xs text-muted-foreground">
+              After a restart, its terminals start again right away. Otherwise
+              they wait until you open their session. For dev servers.
+            </p>
+          </div>
+          <Switch
+            aria-label="Start on restore"
+            checked={startOnRestore}
+            onCheckedChange={setStartOnRestore}
+          />
         </div>
 
         <DialogFooter>

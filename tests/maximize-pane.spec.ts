@@ -66,6 +66,29 @@ test("maximizing a pane hides the other panes until restored", async ({ page }) 
   await expect(page.getByRole("button", { name: "Restore pane" })).toHaveCount(0);
 });
 
+test("the flip shortcut turns a side-by-side split into a stacked one and back", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  await createSession(page);
+  await page
+    .getByRole("button", { name: "New terminal in this pane" })
+    .first()
+    .hover({ force: true });
+  await page.getByRole("button", { name: "Split right" }).click();
+  const panes = page.locator("[data-pane-group]");
+  await expect(panes).toHaveCount(2);
+  const tops = async () =>
+    Promise.all([0, 1].map(async (i) => (await panes.nth(i).boundingBox())!.y));
+
+  const [a, b] = await tops();
+  expect(a).toBe(b);
+  await page.keyboard.press("Control+Alt+KeyR");
+  await expect.poll(async () => (await tops())[1] > (await tops())[0]).toBe(true);
+  await page.keyboard.press("Control+Alt+KeyR");
+  await expect.poll(async () => new Set(await tops()).size).toBe(1);
+});
+
 test("the swap shortcut moves the active pane to the next pane's place", async ({
   page,
 }) => {
@@ -158,6 +181,46 @@ test("dragging a split's divider resizes its panes, keeps the sizes, and double-
   await expect.poll(async () => (await widths())[0]).toBeLessThan(even - 100);
   await page.keyboard.press("Control+Alt+Equal");
   await expect.poll(async () => Math.abs((await widths())[0] - even)).toBeLessThan(3);
+});
+
+test("arrow shortcuts move to the pane on that side and move its divider", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  await createSession(page);
+  await page
+    .getByRole("button", { name: "New terminal in this pane" })
+    .first()
+    .hover({ force: true });
+  await page.getByRole("button", { name: "Split right" }).click();
+  const panes = page.locator("[data-pane-group]");
+  await expect(panes).toHaveCount(2);
+  const byX = async () =>
+    (await Promise.all((await panes.all()).map(async (p) => ({ box: (await p.boundingBox())! }))))
+      .sort((a, b) => a.box.x - b.box.x);
+  const [left, right] = await byX();
+  // Terminals render apart from their pane's chrome, so match them by place.
+  const focusedSide = async () => {
+    const box = await page.locator("[data-terminal-pane]:has(:focus)").boundingBox();
+    if (!box) return null;
+    return box.x < right.box.x - 1 ? "left" : "right";
+  };
+  await expect.poll(focusedSide).toBe("right");
+
+  await page.keyboard.press("Control+Alt+ArrowLeft");
+  await expect.poll(focusedSide).toBe("left");
+  // Already at the edge: nothing to go to.
+  await page.keyboard.press("Control+Alt+ArrowLeft");
+  await expect.poll(focusedSide).toBe("left");
+  await page.keyboard.press("Control+Alt+ArrowRight");
+  await expect.poll(focusedSide).toBe("right");
+
+  const even = Math.round(left.box.width);
+  await page.keyboard.press("Control+Alt+Shift+ArrowRight");
+  await page.keyboard.press("Control+Alt+Shift+ArrowRight");
+  await expect
+    .poll(async () => Math.round((await byX())[0].box.width))
+    .toBeGreaterThan(even + 20);
 });
 
 test("split panes without focus are dimmed unless turned off", async ({ page }) => {

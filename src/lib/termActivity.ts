@@ -8,6 +8,7 @@
 // only has output bursts).
 
 import { markOutput, markBusy, busyAgeMs, outputAgeMs } from "@/lib/activity";
+import { noteQueueOutput } from "@/store/inputQueue";
 
 // A foreground command animates the dot only if it produced output this
 // recently; keeps a quiet resident program (claude, vim) from pulsing forever.
@@ -30,6 +31,8 @@ const SETTLE_FALLBACK_MS = 3000;
 // A "finished" alert only fires if a foreground command actually ran this
 // recently; an idle shell that merely got a redraw was never busy.
 const BUSY_RECENCY_MS = 8000;
+// A "finished" alert names how long the command ran once it ran this long.
+const DURATION_MIN_MS = 5000;
 // A resize (SIGWINCH) makes programs redraw; ignore that as activity briefly.
 const RESIZE_QUIET_MS = 1000;
 
@@ -80,6 +83,11 @@ export function createTerminalActivity(
   let bellPending = false;
   let bellAt = 0;
   let busy = false;
+  // When the command that just ran started and ended. Only a start this core
+  // saw happen counts: a command already running at attach has an unknown age.
+  let sawIdle = false;
+  let busySince: number | undefined;
+  let busyUntil: number | undefined;
   let resizeQuietUntil = 0;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
   let settleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -124,6 +132,7 @@ export function createTerminalActivity(
       // Control-only chunks (e.g. a cursor-visibility broadcast when another
       // client attaches) aren't activity and must not trip the heuristics.
       if (!visible) return;
+      noteQueueOutput(id);
       // Treat the initial output burst as reattach replay: refresh the settle
       // timer while it flows, and mark it settled once it pauses.
       if (!replaySettled) {
@@ -153,7 +162,11 @@ export function createTerminalActivity(
           // Only if a foreground command actually ran and just ended; an idle
           // shell that merely got a redraw was never busy.
           if (busyAgeMs(id) > BUSY_RECENCY_MS) return;
-          onNotify("idle");
+          const ran =
+            busySince !== undefined && busyUntil !== undefined ? busyUntil - busySince : 0;
+          busySince = undefined;
+          if (ran >= DURATION_MIN_MS) onNotify("idle", formatDuration(ran));
+          else onNotify("idle");
         }, IDLE_QUIET_MS);
       }
     },
@@ -176,6 +189,9 @@ export function createTerminalActivity(
     },
 
     noteBusy(next) {
+      if (next && !busy && sawIdle && replaySettled) busySince = Date.now();
+      if (!next && busy) busyUntil = Date.now();
+      if (!next) sawIdle = true;
       busy = next;
       // The heartbeat keeps busyAgeMs fresh, so a long quiet command is still
       // known to have been busy when it finishes.
@@ -211,4 +227,14 @@ export function createTerminalActivity(
       clearTimeout(bellTimer);
     },
   };
+}
+
+/** A duration as "1h 2m", "3m 5s" or "12s", to the second. */
+export function formatDuration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (h) return `${h}h ${m}m`;
+  if (m) return `${m}m ${s % 60}s`;
+  return `${s}s`;
 }

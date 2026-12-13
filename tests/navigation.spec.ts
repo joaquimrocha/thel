@@ -66,7 +66,7 @@ test("palette runs actions once you search, and a: lists only them", async ({ pa
   await page.keyboard.press("Control+Shift+P");
   await expect(page.getByText("Actions")).toHaveCount(0);
   await input.fill("a:");
-  await expect(page.getByText("Sessions")).toHaveCount(0);
+  await expect(page.getByText("Sessions", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("option", { name: /Toggle sidebar/ })).toBeVisible();
 
   await input.fill("session settings");
@@ -113,7 +113,7 @@ test("palette finds a terminal by its tab name, and t: lists only terminals", as
   await page.keyboard.press("Control+Shift+P");
   await expect(page.getByText("Terminals")).toHaveCount(0);
   await input.fill("t:");
-  await expect(page.getByText("Sessions")).toHaveCount(0);
+  await expect(page.getByText("Sessions", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("option")).toHaveCount(3);
 
   await input.fill("t:watcher");
@@ -136,4 +136,22 @@ test("palette search ignores ids, and Ctrl+Alt+F lists terminals", async ({ page
   await expect(page.getByRole("option")).toHaveCount(0);
   await input.fill("s:0123");
   await expect(page.getByRole("option")).toHaveCount(0);
+});
+
+test("Ctrl+Alt+digit switches to that session in the sidebar's order", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  await createSession(page);
+  const rows = page.locator("[data-session-list] [data-row-id]");
+  await expect(rows).toHaveCount(3);
+  const active = /bg-secondary text-secondary-foreground/;
+
+  await page.keyboard.press("Control+Alt+1");
+  await expect(rows.nth(0)).toHaveClass(active);
+  await page.keyboard.press("Control+Alt+3");
+  await expect(rows.nth(2)).toHaveClass(active);
+  // No ninth session: nothing changes.
+  await page.keyboard.press("Control+Alt+9");
+  await expect(rows.nth(2)).toHaveClass(active);
 });

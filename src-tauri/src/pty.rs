@@ -30,11 +30,17 @@ pub enum TermMsg {
     // An out-of-band notification for this tab (from `thel notify`), forwarded by
     // the daemon so it reaches the GUI even when the caller has no tty.
     Notify { message: String },
+    // An agent conversation the tab started, switched to or ended; see
+    // daemon::Command::AgentSession.
+    AgentSession { agent: String, session: String, source: String },
     // The tab's TCP listeners, pushed by the daemon whenever they change.
     Ports { ports: Vec<ListenPort> },
     // The tab has run nothing but its shell for a while, or stopped doing so.
     Idle { idle: bool },
     Exit { code: Option<i32> },
+    // The link to the tab's machine broke. The tab may still run there; a
+    // new open reattaches it once the machine is back.
+    Lost,
 }
 
 /// Polled state of a terminal. `busy` = a foreground command is running (vs an
@@ -62,6 +68,10 @@ pub struct CreateOpts {
     /// back. None for a client that draws nothing.
     #[serde(default)]
     pub scrollback: Option<usize>,
+    /// The SSH target of the machine whose daemon runs the terminal; None for
+    /// this machine.
+    #[serde(default)]
+    pub machine: Option<String>,
 }
 
 /// Open a PTY and spawn `command` on its slave, returning the master (kept for
@@ -109,6 +119,16 @@ pub(crate) fn spawn_pty(
             cmd.env(k, v);
         }
     }
+    // thel's `claude` shim goes first, so a `claude` typed in the terminal
+    // loads thel's plugin.
+    if let Some(bin) = crate::agents::shim_dir() {
+        let rest = env.and_then(|e| e.get("PATH").cloned()).or_else(|| std::env::var("PATH").ok());
+        let path = match rest {
+            Some(rest) if !rest.is_empty() => format!("{}:{rest}", bin.display()),
+            _ => bin.display().to_string(),
+        };
+        cmd.env("PATH", path);
+    }
 
     let child = pair
         .slave
@@ -145,7 +165,11 @@ fn scope_wrapper(
 /// Open (or reattach to) a terminal, streaming its output to `on_data`. The
 /// daemon's `open` is attach-if-alive-else-respawn, so a restored tab comes back
 /// to its running shell and a new one is spawned at its cwd.
-pub fn create(opts: CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> {
+pub fn create(mut opts: CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> {
+    // The plugins are files on this machine.
+    if opts.machine.is_none() {
+        opts.args = crate::agents::expand_plugins(opts.args);
+    }
     #[cfg(unix)]
     let res = crate::daemon::open(&opts, on_data);
     #[cfg(not(unix))]
@@ -156,23 +180,23 @@ pub fn create(opts: CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String>
     res
 }
 
-pub fn write(id: &str, data: &str) -> Result<(), String> {
+pub fn write(machine: Option<&str>, id: &str, data: &str) -> Result<(), String> {
     #[cfg(unix)]
-    let res = crate::daemon::input(id, data.as_bytes());
+    let res = crate::daemon::input(machine, id, data.as_bytes());
     #[cfg(not(unix))]
     let res = {
-        let _ = (id, data);
+        let _ = (machine, id, data);
         Err(UNSUPPORTED.to_string())
     };
     res
 }
 
-pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
+pub fn resize(machine: Option<&str>, id: &str, cols: u16, rows: u16) -> Result<(), String> {
     #[cfg(unix)]
-    let res = crate::daemon::resize(id, cols, rows);
+    let res = crate::daemon::resize(machine, id, cols, rows);
     #[cfg(not(unix))]
     let res = {
-        let _ = (id, cols, rows);
+        let _ = (machine, id, cols, rows);
         Err(UNSUPPORTED.to_string())
     };
     res
@@ -182,12 +206,12 @@ pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
 /// mount (or a restarted GUI) reattaches to it by id. Off unix this is Ok
 /// rather than the usual refusal: nothing was ever opened, and a closing tab
 /// has no use for an error.
-pub fn close(id: &str) -> Result<(), String> {
+pub fn close(machine: Option<&str>, id: &str) -> Result<(), String> {
     #[cfg(unix)]
-    let res = crate::daemon::detach(id);
+    let res = crate::daemon::detach(machine, id);
     #[cfg(not(unix))]
     let res = {
-        let _ = id;
+        let _ = (machine, id);
         Ok(())
     };
     res
@@ -195,23 +219,23 @@ pub fn close(id: &str) -> Result<(), String> {
 
 /// Permanently destroy a terminal: the user closed the tab, or closed a window
 /// with background sessions off.
-pub fn kill_window(term_id: &str) {
+pub fn kill_window(machine: Option<&str>, term_id: &str) {
     #[cfg(unix)]
-    let _ = crate::daemon::kill(term_id);
+    let _ = crate::daemon::kill(machine, term_id);
     #[cfg(not(unix))]
-    let _ = term_id;
+    let _ = (machine, term_id);
 }
 
 /// Whether a foreground command is running in the terminal. Asked on demand,
 /// to warn before closing a tab that is still working; the notification
 /// heuristics run off the daemon's pushed busy events instead. `dead`/`code`
 /// are reserved for parity with the channel exit.
-pub fn status(id: &str) -> TermStatus {
+pub fn status(machine: Option<&str>, id: &str) -> TermStatus {
     #[cfg(unix)]
-    let busy = crate::daemon::statuses().get(id).copied().unwrap_or(false);
+    let busy = crate::daemon::statuses(machine).get(id).copied().unwrap_or(false);
     #[cfg(not(unix))]
     let busy = {
-        let _ = id;
+        let _ = (machine, id);
         false
     };
     TermStatus {
@@ -221,10 +245,10 @@ pub fn status(id: &str) -> TermStatus {
     }
 }
 
-/// Resource use of the given terminals, keyed by id. The daemon owns those
-/// processes, so it does the sampling; ids with no live process are simply
-/// absent from the result.
-pub fn usage(ids: &[String]) -> HashMap<String, Usage> {
+/// Resource use and listening ports of the given terminals, keyed by id. The
+/// daemon owns those processes, so it does the sampling; ids with no live
+/// process are simply absent from the result.
+pub fn usage(machine: Option<&str>, ids: &[String]) -> HashMap<String, TabUsage> {
     if ids.is_empty() {
         return HashMap::new();
     }
@@ -232,14 +256,18 @@ pub fn usage(ids: &[String]) -> HashMap<String, Usage> {
     // tick, so an empty request must not pay for it.
     #[cfg(unix)]
     let out = {
-        let all = crate::daemon::usages();
+        let (all, mut ports) = crate::daemon::usages(machine);
         ids.iter()
-            .filter_map(|id| Some((id.clone(), *all.get(id)?)))
+            .filter_map(|id| {
+                let usage = *all.get(id)?;
+                let ports = ports.remove(id).unwrap_or_default();
+                Some((id.clone(), TabUsage { usage, ports }))
+            })
             .collect()
     };
     #[cfg(not(unix))]
     let out = {
-        let _ = ids;
+        let _ = (machine, ids);
         HashMap::new()
     };
     out
@@ -248,12 +276,12 @@ pub fn usage(ids: &[String]) -> HashMap<String, Usage> {
 /// Stops (SIGTERM) `pid`, which must still listen on a port in terminal `id`'s
 /// process tree. The daemon owns the tree, so it checks and signals. Errors
 /// carry a message for the user.
-pub fn stop_listener(id: &str, pid: u32) -> Result<(), String> {
+pub fn stop_listener(machine: Option<&str>, id: &str, pid: u32) -> Result<(), String> {
     #[cfg(unix)]
-    let out = crate::daemon::stop_listener(id, pid);
+    let out = crate::daemon::stop_listener(machine, id, pid);
     #[cfg(not(unix))]
     let out = {
-        let _ = (id, pid);
+        let _ = (machine, id, pid);
         Err(UNSUPPORTED.to_string())
     };
     out
@@ -261,12 +289,12 @@ pub fn stop_listener(id: &str, pid: u32) -> Result<(), String> {
 
 /// Where a terminal's shell currently is, so a new terminal can open where the
 /// one you were last in got to. The daemon owns the process, so it answers.
-pub fn cwd(id: &str) -> Option<String> {
+pub fn cwd(machine: Option<&str>, id: &str) -> Option<String> {
     #[cfg(unix)]
-    let out = crate::daemon::cwd(id);
+    let out = crate::daemon::cwd(machine, id);
     #[cfg(not(unix))]
     let out = {
-        let _ = id;
+        let _ = (machine, id);
         None
     };
     out
@@ -280,6 +308,16 @@ pub fn cwd(id: &str) -> Option<String> {
 pub struct Usage {
     pub cpu_seconds: f64,
     pub rss_bytes: u64,
+}
+
+/// One terminal's Usage and the ports its process tree listens on. The ports
+/// matter for terminals no window shows, which get no port events.
+#[derive(Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TabUsage {
+    #[serde(flatten)]
+    pub usage: Usage,
+    pub ports: Vec<ListenPort>,
 }
 
 /// A TCP port in the LISTEN state and the process holding it.

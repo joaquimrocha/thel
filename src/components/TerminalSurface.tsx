@@ -4,15 +4,18 @@ import { cn } from "@/lib/utils";
 import { setSplitDragging } from "@/lib/splitDrag";
 import {
   useSessions,
-  splitShares,
   dividerShare,
+  growPane,
+  terminalEnv,
   type Session,
   type PaneGroup,
-  type LayoutNode,
   type Terminal,
+  findTerminal,
+  spawnArgs,
 } from "@/store/sessions";
 import { shortcutLabel } from "@/store/keybindings";
-import { createSession, closeSession } from "@/lib/pty";
+import { createSession, closeSession, liveTerminals } from "@/lib/pty";
+import { launchersLoaded, useLaunchers } from "@/store/launchers";
 import { clearActivity, noteBurst } from "@/lib/activity";
 import { createTerminalActivity, AGENT_QUIET_MS } from "@/lib/termActivity";
 import { notify } from "@/store/notifications";
@@ -23,25 +26,25 @@ import {
   terminalTitleFromOutput,
 } from "@/lib/ansi";
 import { createClipboardSink } from "@/lib/clipboard";
+import { createTriggerScanner } from "@/lib/triggers";
+import { ViewPane } from "./ViewPane";
 import { TerminalPane } from "./TerminalPane";
+import { Button } from "@/components/ui/button";
+import { machineLost, retryMachine, useMachineLinks } from "@/store/machineLinks";
 import { usePrefs } from "@/store/prefs";
 import { terminalScheme } from "@/lib/theme";
 import { TerminalTabs } from "./TerminalTabs";
-
-interface Rect {
-  left: number;
-  top: number;
-  width: number;
-  height: number;
-}
+import {
+  FULL_RECT,
+  layoutDividers,
+  layoutRects,
+  type Divider,
+  type Rect,
+} from "@/lib/paneGeometry";
 
 // Height (px) of a pane's tab strip; panes are positioned this far below their
 // group's rect top. Must match the strip's fixed height in TerminalTabs (h-10).
 const STRIP_H = 40;
-
-// Each layout's rects, so a re-render that kept the layout hands GroupChrome
-// the same rect objects and its memo holds.
-const rectsCache = new WeakMap<LayoutNode, Record<string, Rect>>();
 
 // Whether a pane draws this terminal; the rest get a background listener.
 // Only the active session draws, and a maximized one only its active pane.
@@ -50,80 +53,6 @@ function paneShows(session: Session, group: PaneGroup, t: Terminal): boolean {
     t.id === group.activeTerminalId &&
     (!session.maximized || group.id === session.activeGroupId)
   );
-}
-
-const FULL_RECT: Rect = { left: 0, top: 0, width: 100, height: 100 };
-
-function layoutRects(layout: LayoutNode): Record<string, Rect> {
-  let rects = rectsCache.get(layout);
-  if (!rects) {
-    rects = {};
-    computeRects(layout, FULL_RECT, rects);
-    rectsCache.set(layout, rects);
-  }
-  return rects;
-}
-
-// The boundary between children `index` and `index + 1` of the split at
-// `path`, which a drag handle sits on.
-interface Divider {
-  path: number[];
-  index: number;
-  dir: "row" | "col";
-  // The whole split's rect, which the drag measures against.
-  rect: Rect;
-  shares: number[];
-  // Where along the split the boundary is, as a fraction.
-  at: number;
-}
-
-const dividersCache = new WeakMap<LayoutNode, Divider[]>();
-
-function layoutDividers(layout: LayoutNode): Divider[] {
-  let d = dividersCache.get(layout);
-  if (!d) {
-    d = [];
-    computeRects(layout, FULL_RECT, {}, d);
-    dividersCache.set(layout, d);
-  }
-  return d;
-}
-
-// Walk the split tree, assigning each pane a percentage rectangle. Splits divide
-// their rect among children by their shares, along their direction.
-function computeRects(
-  node: LayoutNode,
-  rect: Rect,
-  out: Record<string, Rect>,
-  dividers?: Divider[],
-  path: number[] = [],
-) {
-  if (node.t === "leaf") {
-    out[node.group] = rect;
-    return;
-  }
-  const shares = splitShares(node);
-  let at = 0;
-  node.children.forEach((child, i) => {
-    const childRect: Rect =
-      node.dir === "row"
-        ? {
-            left: rect.left + rect.width * at,
-            top: rect.top,
-            width: rect.width * shares[i],
-            height: rect.height,
-          }
-        : {
-            left: rect.left,
-            top: rect.top + rect.height * at,
-            width: rect.width,
-            height: rect.height * shares[i],
-          };
-    at += shares[i];
-    if (dividers && i < shares.length - 1)
-      dividers.push({ path, index: i, dir: node.dir, rect, shares, at });
-    computeRects(child, childRect, out, dividers, [...path, i]);
-  });
 }
 
 // A drag handle on one split boundary. Dragging moves only the two panes on
@@ -259,8 +188,12 @@ export function TerminalArea() {
   const activeSessionId = active?.id;
   const hydrated = useSessions((s) => s.hydrated);
   const hasActive = active !== undefined;
+  const anySession = useSessions((s) => s.sessions.length > 0);
   const schemeBg = terminalScheme(usePrefs((s) => s.terminalScheme)).background;
   const dimInactive = usePrefs((s) => s.dimInactivePanes);
+  const growActive = usePrefs((s) => s.growActivePane);
+  const linkEpoch = useMachineLinks((s) => s.epoch);
+  const linkDown = useMachineLinks((s) => s.down);
   const setActiveGroup = useSessions((s) => s.setActiveGroup);
   useMaximizeAnimation(active);
   // Append-only order of mounted pane ids, so a tab reorder or cross-pane move
@@ -288,6 +221,37 @@ export function TerminalArea() {
     return () => clearTimeout(t);
   }, []);
 
+  // Restored terminals the daemon no longer runs, as after a reboot, stay
+  // dormant until shown, so a large restore starts only what is on screen.
+  // Asked once, before any background listener attaches and starts one.
+  const [restoreChecked, setRestoreChecked] = useState(false);
+  useEffect(() => {
+    if (!warm || !hydrated || restoreChecked) return;
+    const { sessions, activeSessionId } = useSessions.getState();
+    const hidden = sessions.flatMap((session) =>
+      session.groups.flatMap((g) =>
+        g.terminals
+          .filter((t) => !t.view && !t.exited && !(session.id === activeSessionId && paneShows(session, g, t))),
+      ),
+    );
+    void Promise.all([liveTerminals(hidden.map((t) => t.id)), launchersLoaded])
+      .then(([live]) => {
+        const alive = new Set(live);
+        const eager = new Set(
+          useLaunchers.getState().launchers.filter((l) => l.startOnRestore).map((l) => l.id),
+        );
+        useSessions
+          .getState()
+          .markDormant(
+            hidden
+              .filter((t) => !alive.has(t.id) && !(t.launcher && eager.has(t.launcher)))
+              .map((t) => t.id),
+          );
+      })
+      .catch(() => {})
+      .finally(() => setRestoreChecked(true));
+  }, [warm, hydrated, restoreChecked]);
+
   const rendered = active ? [active] : [];
 
   // Refresh the append-only pane order: keep still-mounted ids in place, append
@@ -311,7 +275,9 @@ export function TerminalArea() {
       {rendered.map((session) => {
         const rects = session.maximized
           ? { [session.activeGroupId]: FULL_RECT }
-          : layoutRects(session.layout);
+          : layoutRects(
+              growActive ? growPane(session.layout, session.activeGroupId) : session.layout,
+            );
         const sessionActive = session.id === activeSessionId;
         // The session's mounted panes with their group's rect + view state, in
         // the stable render order.
@@ -356,6 +322,8 @@ export function TerminalArea() {
             })}
             {sessionActive &&
               !session.maximized &&
+              // A drag would store the grown sizes as the pane's own.
+              !growActive &&
               layoutDividers(session.layout).map((d) => (
                 <SplitHandle
                   key={`${d.path.join(".")}:${d.index}`}
@@ -365,9 +333,12 @@ export function TerminalArea() {
               ))}
             {ordered.map(({ terminal, group, rect: r, visible, focused }) => {
               const dimmed = dimInactive && visible && !focused && !session.maximized;
+              const machine = session.machine;
               return (
                 <div
-                  key={terminal.id}
+                  // A machine coming back remounts its panes, which reattach
+                  // with a fresh screen.
+                  key={machine ? `${terminal.id}:${linkEpoch[machine] ?? 0}` : terminal.id}
                   data-terminal-pane={terminal.id}
                   data-dimmed={dimmed || undefined}
                   // Clicking a pane focuses its group (the chrome underneath can't
@@ -385,25 +356,59 @@ export function TerminalArea() {
                     height: `calc(${r.height}% - ${STRIP_H}px)`,
                   }}
                 >
-                  <TerminalPane terminal={terminal} visible={visible} focused={focused} />
+                  {terminal.view ? (
+                    <ViewPane session={session} id={terminal.id} view={terminal.view} focused={focused} />
+                  ) : (
+                    <TerminalPane terminal={terminal} visible={visible} focused={focused} />
+                  )}
+                  {machine && machine in linkDown && visible && !terminal.view && (
+                    <MachineDown machine={machine} error={linkDown[machine]} />
+                  )}
                 </div>
               );
             })}
           </div>
         );
       })}
-      {warm && <DaemonBackgroundListeners />}
+      {restoreChecked && <DaemonBackgroundListeners />}
 
       {!hydrated ? (
         <LoadingPulse />
       ) : (
-        !hasActive && <EmptyState hasSession={false} />
+        !hasActive &&
+        (anySession ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-muted-foreground">
+            <TerminalSquare className="size-10 opacity-40" />
+            <p className="text-center text-sm">Every session is inactive. Pick one in the sidebar to start it.</p>
+          </div>
+        ) : (
+          <EmptyState hasSession={false} />
+        ))
       )}
     </div>
   );
 }
 
-type ListenedTerminal = Pick<Terminal, "id" | "command" | "args" | "cwd">;
+type ListenedTerminal = Pick<Terminal, "id" | "command" | "args" | "cwd"> & { machine?: string };
+
+/** Over a pane whose machine can't be reached: the last screen stays under
+ * it, dimmed, while the window retries. */
+function MachineDown({ machine, error }: { machine: string; error: string }) {
+  return (
+    <div
+      data-testid="machine-down"
+      className="absolute inset-2 z-10 flex flex-col items-center justify-center gap-2 bg-background/70 p-4 text-center"
+    >
+      <p className="flex items-center gap-2 text-sm">
+        <Loader2 className="size-4 animate-spin" /> Reconnecting to {machine}…
+      </p>
+      {error && <p className="max-w-md whitespace-pre-wrap text-xs text-muted-foreground">{error}</p>}
+      <Button variant="outline" size="sm" onClick={() => void retryMachine(machine)}>
+        Retry now
+      </Button>
+    </div>
+  );
+}
 
 /** The terminals no pane shows, with only the fields a listener reads. The
  * array and each entry keep their identity while those fields stay the same,
@@ -417,12 +422,12 @@ function useBackgroundTerminals(): ListenedTerminal[] {
       const sessionActive = session.id === s.activeSessionId;
       for (const group of session.groups) {
         for (const t of group.terminals) {
-          if (sessionActive && paneShows(session, group, t)) continue;
+          if (t.view || t.dormant || (sessionActive && paneShows(session, group, t))) continue;
           const o = old.get(t.id);
           next.push(
-            o && o.command === t.command && o.args === t.args && o.cwd === t.cwd
+            o && o.command === t.command && o.args === t.args && o.cwd === t.cwd && o.machine === session.machine
               ? o
-              : { id: t.id, command: t.command, args: t.args, cwd: t.cwd },
+              : { id: t.id, command: t.command, args: t.args, cwd: t.cwd, machine: session.machine },
           );
         }
       }
@@ -436,10 +441,14 @@ function useBackgroundTerminals(): ListenedTerminal[] {
 
 function DaemonBackgroundListeners() {
   const terminals = useBackgroundTerminals();
+  const epoch = useMachineLinks((s) => s.epoch);
   return (
     <>
       {terminals.map((terminal) => (
-        <DaemonTerminalListener key={terminal.id} terminal={terminal} />
+        <DaemonTerminalListener
+          key={terminal.machine ? `${terminal.id}:${epoch[terminal.machine] ?? 0}` : terminal.id}
+          terminal={terminal}
+        />
       ))}
     </>
   );
@@ -488,12 +497,14 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
     };
 
     const clipboard = createClipboardSink();
+    const scanTriggers = createTriggerScanner(() => usePrefs.getState().outputTriggers);
     createSession(
       {
         id: terminal.id,
         command: terminal.command,
-        args: terminal.args,
+        args: spawnArgs(findTerminal(terminal.id) ?? terminal),
         cwd: terminal.cwd,
+        env: terminalEnv(terminal.id),
         cols: 80,
         rows: 24,
         // The listener only needs the title out of the past output, not the
@@ -520,6 +531,8 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
           // A program can copy from a tab you aren't looking at, same as it
           // can from the one you are.
           clipboard(msg.data);
+          if (visible && activity.isReplaySettled())
+            for (const text of scanTriggers(msg.data)) activity.noteMessage(text);
           // Waiting-for-input fallback: a sustained work burst arms it, then
           // AGENT_QUIET_MS of silence while still busy fires it once. No screen
           // buffer here, so it works off output bursts rather than screen text.
@@ -539,11 +552,22 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
           setPorts(terminal.id, msg.ports);
         } else if (msg.kind === "idle") {
           setIdle(terminal.id, msg.idle);
+        } else if (msg.kind === "agentsession") {
+          useSessions.getState().reportAgentSession(terminal.id, msg.agent, msg.session, msg.source);
+        } else if (msg.kind === "lost") {
+          // A broken link goes quiet like an agent waiting for input.
+          closed = true;
+          window.clearTimeout(agentTimer.current);
+          activity.dispose();
+          if (terminal.machine) machineLost(terminal.machine);
         } else {
           closeTerminal(terminal.id);
         }
       },
-    ).catch((e) => console.error("background terminal attach failed", e));
+    ).catch((e) => {
+      if (terminal.machine) machineLost(terminal.machine, String(e));
+      else console.error("background terminal attach failed", e);
+    });
 
     return () => {
       closed = true;

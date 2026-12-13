@@ -11,6 +11,7 @@ import {
   type LayoutNode,
   type Session,
   type Terminal,
+  type TabView,
 } from "@/store/sessions";
 import { useUI } from "@/store/ui";
 import { useNotes } from "@/store/notes";
@@ -59,6 +60,20 @@ interface PersistedTerminal {
   cwd?: string;
   zoom?: number;
   muted?: boolean;
+  launcher?: string;
+  resumeArgs?: string[];
+  agentSession?: string;
+  agent?: string;
+  view?: TabView;
+}
+
+// A saved view as this version knows it, or undefined.
+function restoreView(v: unknown): TabView | undefined {
+  const o = v as { kind?: unknown; path?: unknown; session?: unknown } | null;
+  if (o?.kind === "notes" || o?.kind === "shortcuts") return { kind: o.kind };
+  if (o?.kind === "usage") return { kind: "usage", session: typeof o.session === "string" ? o.session : null };
+  if (o?.kind === "markdown" && typeof o.path === "string") return { kind: "markdown", path: o.path };
+  return undefined;
 }
 
 // Project a live terminal down to just its persisted fields, dropping runtime
@@ -75,6 +90,11 @@ export function toPersistedTerminal(t: Terminal): PersistedTerminal {
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,
+    launcher: t.launcher,
+    resumeArgs: t.resumeArgs,
+    agentSession: t.agentSession,
+    agent: t.agent,
+    view: t.view,
   };
 }
 
@@ -91,6 +111,8 @@ interface PersistedSession {
   repoRoot?: string;
   repoMain?: string;
   icon?: string;
+  port?: number;
+  machine?: string;
   groups?: PersistedGroup[];
   layout?: LayoutNode;
   activeGroupId?: string;
@@ -115,6 +137,11 @@ function restoreTerminal(t: PersistedTerminal): Terminal {
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,
+    launcher: t.launcher,
+    resumeArgs: t.resumeArgs,
+    agentSession: t.agentSession,
+    agent: t.agent,
+    view: restoreView(t.view),
   };
 }
 
@@ -151,6 +178,8 @@ function restoreSession(s: PersistedSession): Session {
     repoRoot: s.repoRoot,
     repoMain: s.repoMain,
     icon: s.icon,
+    port: s.port,
+    machine: s.machine,
     groups,
     layout,
     activeGroupId: s.activeGroupId ?? groups[0].id,
@@ -165,6 +194,8 @@ function persistSession(s: Session): PersistedSession {
     repoRoot: s.repoRoot,
     repoMain: s.repoMain,
     icon: s.icon,
+    port: s.port,
+    machine: s.machine,
     layout: s.layout,
     activeGroupId: s.activeGroupId,
     groups: s.groups.map((g) => ({
@@ -279,8 +310,9 @@ function clonePersisted(sessions: Session[]): PersistedLayout {
       const terminals = g.terminals.map((t) => {
         const tid = crypto.randomUUID();
         termIds.set(t.id, tid);
-        // Fresh id so the copy is independent; the rest is the persisted shape.
-        return { ...toPersistedTerminal(t), id: tid };
+        // Fresh id so the copy is independent, and it starts its own program
+        // rather than resuming the original's.
+        return { ...toPersistedTerminal(t), id: tid, agentSession: undefined, agent: undefined };
       });
       return {
         id: gid,
@@ -297,12 +329,38 @@ function clonePersisted(sessions: Session[]): PersistedLayout {
       repoRoot: s.repoRoot,
       repoMain: s.repoMain,
       icon: s.icon,
+      machine: s.machine,
       layout: remapLayout(s.layout, groupIds),
       activeGroupId: groupIds.get(s.activeGroupId),
       groups,
     };
   });
   return { sessions: out, activeSessionId: out[0]?.id };
+}
+
+/** A terminal another profile has saved, with the names to show it by. */
+export interface SavedTerminal {
+  id: string;
+  session: string;
+  title: string;
+}
+
+/** The terminals another profile has saved. Its window may be closed while its
+ * terminals keep running in the daemon. Empty when the file can't be read. */
+export async function savedTerminals(profileId: string): Promise<SavedTerminal[]> {
+  try {
+    const store = await load(layoutFileFor(profileId), { autoSave: false, defaults: {} });
+    const raw = await store.get<PersistedLayout>(KEY);
+    return (raw?.sessions ?? []).flatMap((s) =>
+      (s.groups?.flatMap((g) => g.terminals) ?? s.terminals ?? []).filter((t) => !t.view).map((t) => ({
+        id: t.id,
+        session: s.name,
+        title: t.title,
+      })),
+    );
+  } catch {
+    return [];
+  }
 }
 
 /** Copy this window's current session layout into another profile's file. */

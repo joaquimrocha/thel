@@ -24,6 +24,19 @@ async function terminalWithPrompts(page: Page, output: string) {
     (t) => (window as never as MockWindow).__TAURI_INTERNALS__.__emitTerminal(0, t),
     output,
   );
+  // xterm parses a long write over several frames, so a shortcut pressed
+  // at once could act on half of it. A full-screen program's screen has no
+  // such last line to wait for.
+  if (output.includes("\x1b[?1049h")) return;
+  const last = output.replace(/\x1b\][^\x07]*\x07/g, "").trimEnd().split("\r\n").pop()!;
+  await expect
+    .poll(() =>
+      page.evaluate(
+        (l) => (Object.values((window as never as MockWindow).__AUTOMATION__.terminals())[0] ?? "").trimEnd().endsWith(l),
+        last,
+      ),
+    )
+    .toBe(true);
 }
 
 const topLine = (page: Page) =>
@@ -168,4 +181,37 @@ test("in a full-screen program the prompt shortcuts reach the program", async ({
   await expect
     .poll(() => page.evaluate(() => (window as never as { __MOCK__: { writes?: string[] } }).__MOCK__.writes ?? []))
     .toContain("\x1b[1;6A");
+});
+
+test("a bookmarked line is a stop for the prompt shortcuts", async ({ page }) => {
+  await terminalWithPrompts(page, lines("a"));
+  await page.keyboard.press("Control+Shift+Home");
+  const box = (await page.locator(".xterm-screen").boundingBox())!;
+  const rows = await page.evaluate(
+    () =>
+      Object.values(
+        (window as never as { __AUTOMATION__: { termOptions(): Record<string, { rows: number }> } })
+          .__AUTOMATION__.termOptions(),
+      )[0].rows,
+  );
+  await page.mouse.click(box.x + 40, box.y + (box.height / rows) * 5.5, { button: "right" });
+  await page.getByRole("menuitem", { name: "Bookmark this line" }).click();
+  await expect(page.locator(".xterm-decoration[data-bookmark]")).toHaveCount(1);
+  await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+
+  await page.keyboard.press("Control+Shift+End");
+  await page.keyboard.press("Control+Shift+ArrowUp");
+  await expect.poll(() => topLine(page)).toBe("a 5");
+
+  await page.mouse.click(box.x + 40, box.y + (box.height / rows) * 0.5, { button: "right" });
+  await page.getByRole("menuitem", { name: "Remove bookmark" }).click();
+  await expect(page.locator(".xterm-decoration[data-bookmark]")).toHaveCount(0);
+});
+
+test("the bookmark shortcut toggles the cursor's line", async ({ page }) => {
+  await terminalWithPrompts(page, lines("a"));
+  await page.keyboard.press("Control+Alt+Shift+M");
+  await expect(page.locator(".xterm-decoration[data-bookmark]")).toHaveCount(1);
+  await page.keyboard.press("Control+Alt+Shift+M");
+  await expect(page.locator(".xterm-decoration[data-bookmark]")).toHaveCount(0);
 });

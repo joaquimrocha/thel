@@ -1,5 +1,5 @@
 import { test, expect } from "vitest";
-import { editorArgv, findPaths, locate, resolvePath } from "./pathLinks";
+import { editorArgv, findPaths, linkRange, linkTarget, locate, resolvePath, urlElsewhere } from "./pathLinks";
 
 const paths = (s: string) => findPaths(s).map((m) => s.slice(m.start, m.end));
 
@@ -69,4 +69,43 @@ test("reads framework, non-ASCII and git diff paths whole", () => {
   expect(findPaths("+++ b/src/foo.ts")[0]).toMatchObject({ path: "src/foo.ts" });
   expect(findPaths("diff --git a/x.ts b/x.ts").map((m) => m.path)).toEqual(["x.ts", "x.ts"]);
   expect(findPaths("cat a/b.ts")[0]).toMatchObject({ path: "a/b.ts" });
+});
+
+test("a remote terminal's files and loopback addresses are not opened here", () => {
+  for (const url of [
+    "http://localhost:3000/",
+    "http://127.0.0.1:8080",
+    "http://0.0.0.0:5173",
+    "http://[::1]:4000",
+    "file:///Users/me/notes.md",
+  ])
+    expect(urlElsewhere("mac", url)).toBe(`${url} is on mac, not this computer`);
+  expect(urlElsewhere("mac", "https://github.com/x")).toBeNull();
+  expect(urlElsewhere("mac", "http://localhost.example.com")).toBeNull();
+  expect(urlElsewhere(undefined, "http://localhost:3000")).toBeNull();
+});
+
+test("a link the terminal wrapped is one range on every row it covers", () => {
+  // Rows 10 to 12 (0-based), 10 columns wide, all wrapped by the terminal.
+  const line = { first: 10, parts: ["0123456789", "abcdefghij", "klm"], cols: [0, 0, 0] };
+  const whole = { start: { x: 5, y: 11 }, end: { x: 2, y: 13 } };
+  for (const y of [11, 12, 13]) expect(linkRange(line, y, 4, 22)).toEqual(whole);
+  expect(linkRange(line, 11, 0, 3)).toEqual({ start: { x: 1, y: 11 }, end: { x: 3, y: 11 } });
+  expect(linkRange(line, 12, 0, 3)).toBeNull();
+});
+
+test("a link broken over indented rows gets a range per row", () => {
+  const line = { first: 0, parts: ["/tmp/a-long-fold", "er/b.png"], cols: [4, 2] };
+  expect(linkRange(line, 1, 0, 24)).toEqual({ start: { x: 5, y: 1 }, end: { x: 20, y: 1 } });
+  expect(linkRange(line, 2, 0, 24)).toEqual({ start: { x: 3, y: 2 }, end: { x: 10, y: 2 } });
+});
+
+test("a link in a Markdown file resolves against the file's folder", () => {
+  const from = "/work/app/docs/README.md";
+  expect(linkTarget(from, "https://x.dev/a")).toEqual({ url: "https://x.dev/a" });
+  expect(linkTarget(from, "guide.md#start")).toEqual({ path: "/work/app/docs/guide.md" });
+  expect(linkTarget(from, "../src/a%20b.ts")).toEqual({ path: "/work/app/src/a b.ts" });
+  expect(linkTarget(from, "/etc/x.md")).toEqual({ path: "/etc/x.md" });
+  expect(linkTarget(from, "file:///tmp/y.md")).toEqual({ path: "/tmp/y.md" });
+  expect(linkTarget(from, "#section")).toBeNull();
 });

@@ -1,11 +1,29 @@
 import { create } from "zustand";
-import { killTerminalWindow, type ListenPort } from "@/lib/pty";
+import { killTerminalWindow, setMachineLookup, type ListenPort } from "@/lib/pty";
 import { useNotes } from "@/store/notes";
 import type { TermProgress } from "@/lib/ansi";
+import { isInactive } from "@/lib/sessionGroups";
+
+/** What a tab that holds no terminal shows: one of thel's panels. Notes are
+ * about the session the tab is in; usage is about one session, or every
+ * session of the profile when `session` is null. */
+export type TabView =
+  | { kind: "notes" }
+  | { kind: "usage"; session: string | null }
+  | { kind: "shortcuts" }
+  | { kind: "markdown"; path: string };
+
+/** Whether two views show the same thing, so a session needs only one tab. */
+export const sameView = (a: TabView, b: TabView) =>
+  a.kind === b.kind && (a.kind !== "markdown" || a.path === (b as { path: string }).path);
 
 export interface Terminal {
   id: string;
   title: string;
+  // Set on a tab that shows one of thel's panels instead of a terminal. Such
+  // a tab has no process: nothing opens, kills or listens to it, and its
+  // command is empty.
+  view?: TabView;
   // The title to fall back to when the user clears a rename.
   defaultTitle?: string;
   // True once the user manually renamed the tab; pins the name so the running
@@ -14,9 +32,19 @@ export interface Terminal {
   // Runtime-only (not persisted): the title the running program set via the OSC
   // title escape (like GNOME Terminal shows). Drives the tab name unless renamed.
   procTitle?: string;
+  // Id of the launcher that made it, for its start-on-restore setting.
+  launcher?: string;
   // Resolved spawn parameters; set once when the terminal is created.
   command: string;
   args: string[];
+  // The launcher's resume command, with __AGENT_SESSION_ID__ left for
+  // spawnArgs.
+  resumeArgs?: string[];
+  // The agent conversation running in the terminal, as thel's agent plugins
+  // report it, and the agent's command (claude, copilot, agy; claude when
+  // unset). A restart resumes it. A reopened terminal keeps the closed one's.
+  agentSession?: string;
+  agent?: string;
   cwd?: string;
   exited?: boolean;
   exitCode?: number | null;
@@ -39,6 +67,10 @@ export interface Terminal {
   // startup bell (which storms on a 100-terminal restore). Reset on reload since
   // it isn't persisted. See notify().
   interacted?: boolean;
+  // Runtime-only: restored, but the daemon runs no process for it, and none
+  // starts until a pane shows it. Saves a shell per terminal on a restore.
+  // False once a pane started it.
+  dormant?: boolean;
   // Per-terminal zoom as a px offset from the system font size; persisted so a
   // terminal reopens at its set zoom. Undefined falls back to the default zoom.
   zoom?: number;
@@ -131,6 +163,41 @@ export function resizeSplitAt(
   return { ...node, children };
 }
 
+/** The share of a split that the child holding the focused pane takes when
+ * the focused pane grows. */
+export const GROWN_SHARE = 0.7;
+
+const grownCache = new WeakMap<LayoutNode, Map<string, LayoutNode>>();
+
+/**
+ * The layout as drawn while the focused pane grows: in every split around
+ * pane `group`, the child that holds it takes GROWN_SHARE and the others
+ * keep their proportions in what is left. A child already larger stays as
+ * it is. One result object per layout and pane, so callers can cache on it.
+ */
+export function growPane(layout: LayoutNode, group: string): LayoutNode {
+  let byGroup = grownCache.get(layout);
+  if (!byGroup) grownCache.set(layout, (byGroup = new Map()));
+  let grown = byGroup.get(group);
+  if (!grown) byGroup.set(group, (grown = grow(layout, group) ?? layout));
+  return grown;
+}
+
+// Undefined when `node` does not hold the pane.
+function grow(node: LayoutNode, group: string): LayoutNode | undefined {
+  if (node.t === "leaf") return node.group === group ? node : undefined;
+  const grownChildren = node.children.map((c) => grow(c, group));
+  const at = grownChildren.findIndex(Boolean);
+  if (at < 0) return undefined;
+  const shares = splitShares(node);
+  const rest = (1 - GROWN_SHARE) / (1 - shares[at]);
+  const sizes =
+    shares[at] >= GROWN_SHARE
+      ? shares
+      : shares.map((s, i) => (i === at ? GROWN_SHARE : s * rest));
+  return { ...node, sizes, children: node.children.map((c, i) => grownChildren[i] ?? c) };
+}
+
 /** The layout with every split even. Returns `node` itself when nothing changes. */
 export function evenLayout(node: LayoutNode): LayoutNode {
   if (node.t === "leaf") return node;
@@ -155,9 +222,21 @@ export interface Session {
   // sessions apart. Replaces the status dot while idle; the dot returns (pulsing)
   // while a command runs.
   icon?: string;
+  // First of SESSION_PORT_STEP TCP ports no other session of this window has.
+  // Its terminals get it as $THEL_PORT, so two worktrees' dev servers do not
+  // fight over one port.
+  port?: number;
+  // The SSH target of the machine whose daemon runs the session's terminals,
+  // as ~/.ssh/config knows it. Absent for this computer. Its cwd is a path
+  // there, so the git and folder features that run here skip it.
+  machine?: string;
   // Runtime-only (refreshed from git, not persisted).
   branch?: string;
   dirty?: boolean;
+  // The branch's work is in the repo's default branch.
+  merged?: boolean;
+  // The repo's page on GitHub.
+  githubUrl?: string;
   // Panes (flat) and the split tree that arranges them. activeGroupId is the
   // focused pane.
   groups: PaneGroup[];
@@ -173,6 +252,28 @@ export interface SessionInit {
   cwd?: string;
   repoRoot?: string;
   repoMain?: string;
+  machine?: string;
+}
+
+export const SESSION_PORT_BASE = 3100;
+export const SESSION_PORT_STEP = 10;
+
+// ponytail: unique within this window only, and never checked against what is
+// listening. Ask the daemon for a free block if another profile's sessions or
+// outside programs collide.
+function freePort(sessions: Session[]): number {
+  const taken = new Set(sessions.map((s) => s.port));
+  let port = SESSION_PORT_BASE;
+  while (taken.has(port)) port += SESSION_PORT_STEP;
+  return port;
+}
+
+/** The environment for terminal `id`, from the session that holds it. */
+export function terminalEnv(id: string): Record<string, string> | undefined {
+  const port = useSessions
+    .getState()
+    .sessions.find((s) => sessionTerminals(s).some((t) => t.id === id))?.port;
+  return port ? { THEL_PORT: String(port) } : undefined;
 }
 
 // A session with one pane that holds `terminals`.
@@ -184,14 +285,74 @@ function newSession(init: SessionInit & { name: string }, terminals: Terminal[] 
     cwd: init.cwd,
     repoRoot: init.repoRoot,
     repoMain: init.repoMain,
+    machine: init.machine,
     groups: [{ id: groupId, terminals, activeTerminalId: terminals[0]?.id }],
     layout: { t: "leaf", group: groupId },
     activeGroupId: groupId,
   };
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// How each agent resumes a conversation, its id appended.
+const RESUME: Record<string, string> = {
+  claude: "claude --plugin-dir __THEL_CLAUDE_PLUGIN__ --resume ",
+  copilot: "copilot --plugin-dir __THEL_COPILOT_PLUGIN__ --resume=",
+  agy: "agy --resume ",
+};
+
+/** The args terminal `t` starts with when the daemon does not run it: with a
+ * conversation to resume, its launcher's resume command, or else the agent's
+ * own resume in its shell. Only a terminal thel made from a launcher runs a
+ * shell that can take that. */
+export function spawnArgs(
+  t: Pick<Terminal, "id" | "command" | "args" | "launcher" | "resumeArgs" | "agentSession" | "agent">,
+): string[] {
+  const id = t.agentSession;
+  const resume = RESUME[t.agent ?? "claude"];
+  if (!id || !UUID.test(id) || !t.launcher || !resume) return t.args;
+  if (t.resumeArgs) return t.resumeArgs.map((a) => a.split("__AGENT_SESSION_ID__").join(id));
+  // ponytail: the agent's own resume names plugin files on this computer.
+  // Resume on another machine only through a launcher's resume command.
+  if (terminalMachine(t.id)) return t.args;
+  const shell = t.command.replace(/'/g, `'\\''`);
+  return ["-l", "-c", `${resume}${id}; exec '${shell}'`];
+}
+
+/** Terminal `id`, from whichever session holds it. */
+export function findTerminal(id: string): Terminal | undefined {
+  for (const s of useSessions.getState().sessions)
+    for (const g of s.groups) {
+      const t = g.terminals.find((x) => x.id === id);
+      if (t) return t;
+    }
+  return undefined;
+}
+
+/**
+ * The other terminals on screen in a broadcasting session, or null when
+ * `termId` is not on screen in the session `broadcastId` names. Only each
+ * pane's active tab counts: background tabs get nothing typed blind.
+ */
+export function broadcastPeers(
+  sessions: Session[],
+  broadcastId: string | null,
+  termId: string,
+): string[] | null {
+  const session = sessions.find((s) => s.id === broadcastId);
+  const shown = session?.groups.flatMap((g) => g.activeTerminalId ?? []);
+  if (!shown?.includes(termId)) return null;
+  return shown.filter((id) => id !== termId);
+}
+
 /** All terminals in a session, flattened across its split groups. */
+/** The session's terminals, without its view tabs (see Terminal.view). */
 export function sessionTerminals(s: Session): Terminal[] {
+  return s.groups.flatMap((g) => g.terminals.filter((t) => !t.view));
+}
+
+/** Every tab of the session, view tabs included. */
+export function sessionTabs(s: Session): Terminal[] {
   return s.groups.flatMap((g) => g.terminals);
 }
 
@@ -210,6 +371,21 @@ export function activeGroupOf(s: Session): PaneGroup | undefined {
 /** Pane ids in visual (layout) order, used for pane cycling. */
 export function layoutLeafIds(node: LayoutNode): string[] {
   return node.t === "leaf" ? [node.group] : node.children.flatMap(layoutLeafIds);
+}
+
+/**
+ * Flip the split that directly holds `groupId` between side by side and
+ * stacked. Returns `node` unchanged when the pane is not inside a split.
+ */
+// ponytail: a flip can leave a split inside a parent of the same direction,
+// which sizes its panes unevenly; flatten it there if that bothers anyone.
+export function flipSplitAround(node: LayoutNode, groupId: string): LayoutNode {
+  if (node.t === "leaf") return node;
+  if (node.children.some((c) => c.t === "leaf" && c.group === groupId)) {
+    return { ...node, dir: node.dir === "row" ? "col" : "row" };
+  }
+  const children = node.children.map((c) => flipSplitAround(c, groupId));
+  return children.every((c, i) => c === node.children[i]) ? node : { ...node, children };
 }
 
 /** Swap the places of panes `a` and `b` in the tree. */
@@ -298,9 +474,20 @@ export interface SessionState {
     dirty: boolean,
     repoMain: string | undefined,
   ) => void;
+  // Set `merged` on the sessions listed, by id.
+  setSessionsMerged: (merged: Record<string, boolean>) => void;
+  // Set `githubUrl` on every session, from this map by id.
+  setSessionsGithub: (urls: Record<string, string>) => void;
 
   // groupId defaults to the session's active group.
-  addTerminal: (sessionId: string, term: Terminal, groupId?: string) => void;
+  // Replace a session's panes and split tree, as a saved layout opens them.
+  setSessionPanes: (
+    sessionId: string,
+    panes: Pick<Session, "groups" | "layout" | "activeGroupId">,
+  ) => void;
+  // Adds `term` to a pane of the session (its active one by default) and
+  // shows the session, unless `stay` keeps the window on the one it shows.
+  addTerminal: (sessionId: string, term: Terminal, groupId?: string, stay?: boolean) => void;
   // Shows a terminal something else started (`thel session`) without taking
   // the user away from what they look at: into an existing session's active
   // pane, or as a new session. Returns the session that holds it, undefined
@@ -310,19 +497,27 @@ export interface SessionState {
     place: { sessionId: string } | { name: string; cwd: string },
   ) => string | undefined;
   // Open `term` in a new pane split off `targetGroupId` (or the active pane) in
-  // the given direction.
+  // the given direction, and show the session, unless `stay`.
   splitGroup: (
     sessionId: string,
     term: Terminal,
     dir: SplitDir,
     targetGroupId?: string,
+    stay?: boolean,
   ) => void;
   renameTerminal: (terminalId: string, title: string) => void;
   setProcTitle: (terminalId: string, title: string) => void;
   closeTerminal: (terminalId: string) => void;
   setActiveTerminal: (sessionId: string, terminalId: string) => void;
+  /** Shows `view` in the session: in the tab that already shows it, or in a
+   * new tab of the active pane. */
+  openView: (sessionId: string, view: TabView, title: string) => void;
+  /** Changes what a view tab shows, as when a Markdown link is followed. */
+  setView: (terminalId: string, view: TabView, title: string) => void;
   setActiveGroup: (sessionId: string, groupId: string) => void;
   setMaximized: (sessionId: string, maximized: boolean) => void;
+  // Flip the active pane's split between side by side and stacked.
+  flipSplit: (sessionId: string) => void;
   // Swap the active pane with the next one in visual order, wrapping around.
   // Focus stays on the pane, now in its new place.
   swapPaneWithNext: (sessionId: string) => void;
@@ -361,6 +556,18 @@ export interface SessionState {
   setBusy: (terminalId: string, value: boolean) => void;
   setPorts: (terminalId: string, ports: ListenPort[]) => void;
   setIdle: (terminalId: string, value: boolean) => void;
+  // Waking a terminal lets it start, and keeps a later markDormant off it.
+  // With `force`, also the ones woken before, as when their machine lost
+  // them.
+  markDormant: (terminalIds: string[], force?: boolean) => void;
+  // Ends the programs of session `id` and leaves its terminals dormant, so
+  // they start again, resuming agents, when it is shown. Shows the nearest
+  // session that runs something instead, if `id` is on screen.
+  sleepSession: (id: string) => void;
+  wake: (terminalId: string) => void;
+  // What the terminal's Claude Code hooks say of its conversation: `source`
+  // is the SessionStart source, or "end" once the user quit Claude.
+  reportAgentSession: (terminalId: string, agent: string, session: string, source: string) => void;
   markInteracted: (terminalId: string) => void;
   // zoom = undefined resets the terminal to the default zoom.
   setZoom: (terminalId: string, zoom: number | undefined) => void;
@@ -452,7 +659,10 @@ export const useSessions = create<SessionState>((set, get) => ({
   hydrated: false,
 
   addSession: (init) => {
-    const session = newSession({ ...init, name: init?.name ?? `Session ${get().sessions.length + 1}` });
+    const session = {
+      ...newSession({ ...init, name: init?.name ?? `Session ${get().sessions.length + 1}` }),
+      port: freePort(get().sessions),
+    };
     set((s) => ({
       sessions: [...s.sessions, session],
       activeSessionId: session.id,
@@ -466,9 +676,7 @@ export const useSessions = create<SessionState>((set, get) => ({
     // on detach, so closing a session must kill them explicitly.
     const session = get().sessions.find((x) => x.id === id);
     if (session) {
-      for (const g of session.groups) {
-        for (const t of g.terminals) void killTerminalWindow(t.id);
-      }
+      for (const t of sessionTerminals(session)) void killTerminalWindow(t.id);
     }
     // The session is gone, so its notes have nothing left to describe.
     useNotes.getState().removeNote(id);
@@ -533,9 +741,32 @@ export const useSessions = create<SessionState>((set, get) => ({
       };
     }),
 
-  addTerminal: (sessionId, term, groupId) =>
+  setSessionsMerged: (merged) =>
+    set((s) => {
+      if (s.sessions.every((ss) => !(ss.id in merged) || !!ss.merged === merged[ss.id])) return s;
+      return {
+        sessions: s.sessions.map((ss) =>
+          ss.id in merged && !!ss.merged !== merged[ss.id] ? { ...ss, merged: merged[ss.id] } : ss,
+        ),
+      };
+    }),
+
+  setSessionsGithub: (urls) =>
+    set((s) => {
+      if (s.sessions.every((ss) => ss.githubUrl === urls[ss.id])) return s;
+      return {
+        sessions: s.sessions.map((ss) => (ss.githubUrl === urls[ss.id] ? ss : { ...ss, githubUrl: urls[ss.id] })),
+      };
+    }),
+
+  setSessionPanes: (sessionId, panes) =>
     set((s) => ({
-      activeSessionId: sessionId,
+      sessions: s.sessions.map((x) => (x.id === sessionId ? { ...x, ...panes } : x)),
+    })),
+
+  addTerminal: (sessionId, term, groupId, stay) =>
+    set((s) => ({
+      activeSessionId: stay ? s.activeSessionId : sessionId,
       sessions: s.sessions.map((ss) => {
         if (ss.id !== sessionId) return ss;
         const gid = groupId ?? ss.activeGroupId;
@@ -588,9 +819,9 @@ export const useSessions = create<SessionState>((set, get) => ({
     return session.id;
   },
 
-  splitGroup: (sessionId, term, dir, targetGroupId) =>
+  splitGroup: (sessionId, term, dir, targetGroupId, stay) =>
     set((s) => ({
-      activeSessionId: sessionId,
+      activeSessionId: stay ? s.activeSessionId : sessionId,
       sessions: s.sessions.map((ss) => {
         if (ss.id !== sessionId) return ss;
         const target = targetGroupId ?? ss.activeGroupId;
@@ -636,8 +867,11 @@ export const useSessions = create<SessionState>((set, get) => ({
 
   closeTerminal: (terminalId) => {
     // Permanently kill the terminal's daemon tab, which is addressed by id
-    // alone, before dropping it from the layout.
-    void killTerminalWindow(terminalId);
+    // alone, before dropping it from the layout. A view tab has none.
+    const isTerminal = get().sessions.some((ss) =>
+      ss.groups.some((g) => g.terminals.some((t) => t.id === terminalId && !t.view)),
+    );
+    if (isTerminal) void killTerminalWindow(terminalId);
     set((s) => ({
       sessions: s.sessions.map((ss) => {
         const gi = ss.groups.findIndex((g) =>
@@ -702,6 +936,25 @@ export const useSessions = create<SessionState>((set, get) => ({
       }),
     })),
 
+  openView: (sessionId, view, title) => {
+    const s = get().sessions.find((x) => x.id === sessionId);
+    if (!s) return;
+    const tab = sessionTabs(s).find((t) => t.view && sameView(t.view, view));
+    if (!tab) {
+      get().addTerminal(sessionId, { id: crypto.randomUUID(), title, defaultTitle: title, command: "", args: [], view });
+      return;
+    }
+    get().setView(tab.id, view, title);
+    get().setActiveTerminal(sessionId, tab.id);
+  },
+
+  setView: (terminalId, view, title) =>
+    set((s) => ({
+      sessions: updateTerminals(s.sessions, (t) =>
+        t.id === terminalId && t.view ? { ...t, view, title, defaultTitle: title } : t,
+      ),
+    })),
+
   setActiveGroup: (sessionId, groupId) =>
     set((s) => ({
       activeSessionId: sessionId,
@@ -717,6 +970,14 @@ export const useSessions = create<SessionState>((set, get) => ({
       ),
     })),
 
+  flipSplit: (sessionId) =>
+    set((s) => ({
+      sessions: s.sessions.map((ss) =>
+        ss.id === sessionId
+          ? { ...ss, layout: flipSplitAround(ss.layout, ss.activeGroupId) }
+          : ss,
+      ),
+    })),
 
   resizeSplit: (sessionId, path, sizes) =>
     set((s) => ({
@@ -883,6 +1144,46 @@ export const useSessions = create<SessionState>((set, get) => ({
 
   setIdle: (terminalId, value) =>
     set((s) => patched(s, terminalId, { idle: value })),
+  sleepSession: (id) => {
+    const session = get().sessions.find((x) => x.id === id);
+    if (!session) return;
+    const live = new Set(sessionTerminals(session).filter((t) => !t.exited && !t.dormant).map((t) => t.id));
+    const all = new Set(sessionTerminals(session).map((t) => t.id));
+    set((s) => {
+      const sessions = updateTerminals(s.sessions, (t) =>
+        live.has(t.id)
+          ? { ...t, dormant: true, busy: false, idle: undefined, ports: undefined, progress: undefined, attention: false }
+          : all.has(t.id) && t.attention
+            ? { ...t, attention: false }
+            : t,
+      );
+      if (s.activeSessionId !== id) return { sessions };
+      const idx = sessions.findIndex((x) => x.id === id);
+      const others = [...sessions.slice(idx + 1), ...sessions.slice(0, idx).reverse()];
+      return { sessions, activeSessionId: others.find((x) => !isInactive(x, null))?.id };
+    });
+    for (const t of live) void killTerminalWindow(t);
+  },
+  markDormant: (terminalIds, force) =>
+    set((s) => {
+      const ids = new Set(terminalIds);
+      const sessions = updateTerminals(s.sessions, (t) =>
+        ids.has(t.id) && (force ? !t.dormant : t.dormant === undefined) ? { ...t, dormant: true } : t,
+      );
+      return sessions === s.sessions ? s : { sessions };
+    }),
+  wake: (terminalId) =>
+    set((s) => patched(s, terminalId, { dormant: false })),
+  reportAgentSession: (terminalId, agent, session, source) =>
+    set((s) => {
+      const t = s.sessions.flatMap(sessionTerminals).find((x) => x.id === terminalId);
+      if (!t || !UUID.test(session) || !(agent in RESUME)) return s;
+      // The daemon already dropped an agent started inside another one.
+      if (source !== "end") return patched(s, terminalId, { agentSession: session, agent });
+      return t.agentSession === session
+        ? patched(s, terminalId, { agentSession: undefined, agent: undefined })
+        : s;
+    }),
 
   markInteracted: (terminalId) =>
     set((s) => patched(s, terminalId, { interacted: true })),
@@ -915,3 +1216,13 @@ export function revertBrokenIcon(id: string, svg?: string): void {
   console.warn(`session ${id}: icon failed to render, reverting to default`, svg);
   useSessions.getState().setSessionIcon(id, undefined);
 }
+
+/** The SSH target of the machine running terminal `id`; undefined for this
+ * computer, or for a terminal no session holds. */
+export function terminalMachine(id: string): string | undefined {
+  return useSessions
+    .getState()
+    .sessions.find((s) => s.machine && sessionTerminals(s).some((t) => t.id === id))?.machine;
+}
+
+setMachineLookup(terminalMachine);
