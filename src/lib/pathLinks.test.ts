@@ -1,5 +1,5 @@
 import { test, expect } from "vitest";
-import { editorArgv, findPaths, linkRange, locate, resolvePath, urlElsewhere } from "./pathLinks";
+import { editorArgv, findPaths, linkRange, linkTarget, locate, resolvePath, urlElsewhere } from "./pathLinks";
 
 const paths = (s: string) => findPaths(s).map((m) => s.slice(m.start, m.end));
 
@@ -98,4 +98,14 @@ test("a link broken over indented rows gets a range per row", () => {
   const line = { first: 0, parts: ["/tmp/a-long-fold", "er/b.png"], cols: [4, 2] };
   expect(linkRange(line, 1, 0, 24)).toEqual({ start: { x: 5, y: 1 }, end: { x: 20, y: 1 } });
   expect(linkRange(line, 2, 0, 24)).toEqual({ start: { x: 3, y: 2 }, end: { x: 10, y: 2 } });
+});
+
+test("a link in a Markdown file resolves against the file's folder", () => {
+  const from = "/work/app/docs/README.md";
+  expect(linkTarget(from, "https://x.dev/a")).toEqual({ url: "https://x.dev/a" });
+  expect(linkTarget(from, "guide.md#start")).toEqual({ path: "/work/app/docs/guide.md" });
+  expect(linkTarget(from, "../src/a%20b.ts")).toEqual({ path: "/work/app/src/a b.ts" });
+  expect(linkTarget(from, "/etc/x.md")).toEqual({ path: "/etc/x.md" });
+  expect(linkTarget(from, "file:///tmp/y.md")).toEqual({ path: "/tmp/y.md" });
+  expect(linkTarget(from, "#section")).toBeNull();
 });

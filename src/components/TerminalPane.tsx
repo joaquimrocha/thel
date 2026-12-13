@@ -41,7 +41,7 @@ import {
 } from "@/lib/termActivity";
 import { appFocused, onFocusGained } from "@/lib/focus";
 import { isMac } from "@/lib/platform";
-import { findPaths, linkRange, openPath, urlElsewhere, wrappedLine } from "@/lib/pathLinks";
+import { findPaths, isMarkdown, linkRange, openPath, urlElsewhere, wrappedLine } from "@/lib/pathLinks";
 import { findHints, type Hint, type WrappedLine } from "@/lib/hints";
 import {
   copyText,
@@ -87,6 +87,10 @@ import {
   type Grid,
 } from "@/lib/copyMode";
 
+// A Markdown path opens in thel's viewer; Shift sends it where other files go.
+const markdownHint = () =>
+  `${isMac ? "⌘-click" : "Ctrl+click"} to view, with Shift in the ${usePrefs.getState().editorCommand ? "editor" : "default app"}`;
+
 type CopyMode = "raw" | "dedent" | "paragraph";
 
 // Spelled out beside a hovered link: the underline alone would suggest a plain
@@ -96,6 +100,8 @@ const OPEN_LINK_HINT = isMac ? "⌘-click to open" : "Ctrl+click to open";
 interface LinkBadge {
   url: string;
   style: CSSProperties;
+  // A Markdown path, which a click shows in thel's viewer.
+  markdown?: boolean;
 }
 
 // Space between the badge and the hovered row, and the badge's height plus
@@ -382,10 +388,10 @@ export const TerminalPane = memo(function TerminalPane({
   // The link under the pointer and where its target badge goes.
   const [link, setLink] = useState<LinkBadge | null>(null);
   const linkUrl = link?.url ?? null;
-  const showLink = (url: string | null, e?: MouseEvent) =>
+  const showLink = (url: string | null, e?: MouseEvent, markdown = false) =>
     setLink(
       url && e && containerRef.current && termRef.current
-        ? linkBadge(containerRef.current, termRef.current.rows, url, e)
+        ? { ...linkBadge(containerRef.current, termRef.current.rows, url, e), markdown }
         : null,
     );
   // Tracked to show a spinner until the daemon accepts the open.
@@ -489,9 +495,9 @@ export const TerminalPane = memo(function TerminalPane({
               text: text.slice(m.start, m.end),
               activate: (e: MouseEvent) => {
                 if (e.button !== 0 || !(isMac ? e.metaKey : e.ctrlKey)) return;
-                void openPath(tab.id, m);
+                void openPath(tab.id, m, e.shiftKey);
               },
-              hover: (e: MouseEvent, t: string) => showLink(t, e),
+              hover: (e: MouseEvent, t: string) => showLink(t, e, isMarkdown(m.path)),
               leave: () => showLink(null),
             }];
           }),
@@ -1680,7 +1686,9 @@ export const TerminalPane = memo(function TerminalPane({
               className="pointer-events-none absolute z-20 truncate rounded border border-border bg-popover/90 px-1.5 py-0.5 text-xs text-muted-foreground shadow-sm"
             >
               {link.url}
-              <span className="pl-1.5 opacity-60">{OPEN_LINK_HINT}</span>
+              <span className="pl-1.5 opacity-60">
+                {link.markdown ? markdownHint() : OPEN_LINK_HINT}
+              </span>
             </div>
           )}
           {broadcasting && (

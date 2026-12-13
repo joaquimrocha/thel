@@ -377,6 +377,12 @@ function install(config: MockConfig) {
       case "spawn_detached":
         (w.__MOCK__ as Record<string, unknown>).lastDetached = args;
         return null;
+      case "read_markdown": {
+        const files = (w.__MOCK__ as { markdown?: Record<string, string> }).markdown ?? {};
+        const text = files[String(args.path)];
+        if (text === undefined) throw `${args.path}: No such file or directory`;
+        return text;
+      }
       case "open_url": {
         (w.__MOCK__ as Record<string, unknown>).lastOpenedUrl = args.url;
         // The backend refuses some schemes outright; a test opts into that with

@@ -154,6 +154,10 @@ interface UIState {
   sessionNotes: string | null;
   openSessionNotes: (sessionId: string) => void;
   closeSessionNotes: () => void;
+  // The Markdown file the viewer shows, as an absolute path.
+  markdownFile: string | null;
+  openMarkdown: (path: string) => void;
+  closeMarkdown: () => void;
 
   // The session whose layout is being saved (null = dialog closed).
   saveLayoutFor: string | null;
@@ -354,6 +358,9 @@ export const useUI = create<UIState>((set) => ({
   sessionNotes: null,
   openSessionNotes: (sessionId) => set({ sessionNotes: sessionId }),
   closeSessionNotes: () => set({ sessionNotes: null }),
+  markdownFile: null,
+  openMarkdown: (path) => set({ markdownFile: path }),
+  closeMarkdown: () => set({ markdownFile: null }),
 
   saveLayoutFor: null,
   setSaveLayoutFor: (saveLayoutFor) => set({ saveLayoutFor }),
