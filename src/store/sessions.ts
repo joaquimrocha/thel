@@ -951,7 +951,7 @@ export const useSessions = create<SessionState>((set, get) => ({
   setView: (terminalId, view, title) =>
     set((s) => ({
       sessions: updateTerminals(s.sessions, (t) =>
-        t.id === terminalId && t.view ? { ...t, view, title: t.renamed ? t.title : title, defaultTitle: title } : t,
+        t.id === terminalId && t.view ? { ...t, view, title, defaultTitle: title } : t,
       ),
     })),
 

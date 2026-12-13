@@ -70,7 +70,10 @@ test("with the setting on, panels open as tabs and a tab goes back to a panel", 
 
   await fromSessionMenu(page, "Notes");
   await expect(tab(page, "Notes")).toBeVisible();
+  await tab(page, "Notes").dblclick();
+  await expect(tab(page, "Notes").getByRole("textbox")).toHaveCount(0);
   await tab(page, "Notes").click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Rename" })).toHaveCount(0);
   await page.getByRole("menuitem", { name: "Open as panel" }).click();
   await expect(page.getByRole("dialog").getByText("Notes", { exact: true })).toBeVisible();
   await expect(tab(page, "Notes")).toHaveCount(0);

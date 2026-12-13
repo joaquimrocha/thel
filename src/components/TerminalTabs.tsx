@@ -378,17 +378,25 @@ export function TerminalTabs({
               </div>
             )}
             {t.view ? <ViewIcon view={t.view} /> : <StatusDot state={terminalDotState(t)} />}
-            <EditableLabel
-              value={terminalDisplayTitle(t)}
-              onCommit={(v) => renameTerminal(t.id, v)}
-              fallback={t.defaultTitle}
-              editSignal={renameReq?.id === t.id ? renameReq.nonce : undefined}
-              onEditEnd={() => useUI.getState().clearTerminalRename()}
-              className={cn(
-                "truncate",
-                groupActive && t.id === group.activeTerminalId && "font-semibold",
-              )}
-            />
+            {t.view ? (
+              // A view's name comes from what it shows, as a Markdown tab
+              // follows the file it is on.
+              <span className={cn("truncate", groupActive && t.id === group.activeTerminalId && "font-semibold")}>
+                {t.title}
+              </span>
+            ) : (
+              <EditableLabel
+                value={terminalDisplayTitle(t)}
+                onCommit={(v) => renameTerminal(t.id, v)}
+                fallback={t.defaultTitle}
+                editSignal={renameReq?.id === t.id ? renameReq.nonce : undefined}
+                onEditEnd={() => useUI.getState().clearTerminalRename()}
+                className={cn(
+                  "truncate",
+                  groupActive && t.id === group.activeTerminalId && "font-semibold",
+                )}
+              />
+            )}
             {queues[t.id] && (
               <ActionTooltip label={queueHolds[t.id] ? "Queued input, held until a set time" : "Queued input"}>
                 <button
@@ -450,15 +458,6 @@ export function TerminalTabs({
                 }
               }}
             >
-              <ContextMenuItem
-                onSelect={() => {
-                  renaming.current = true;
-                  useUI.getState().requestTerminalRename(t.id);
-                }}
-              >
-                Rename
-                <ContextMenuShortcut>{shortcutLabel("rename-terminal")}</ContextMenuShortcut>
-              </ContextMenuItem>
               {t.view ? (
                 <ContextMenuItem
                   // Deferred past the menu's close, which would take the focus
@@ -469,6 +468,15 @@ export function TerminalTabs({
                 </ContextMenuItem>
               ) : (
                 <>
+                  <ContextMenuItem
+                    onSelect={() => {
+                      renaming.current = true;
+                      useUI.getState().requestTerminalRename(t.id);
+                    }}
+                  >
+                    Rename
+                    <ContextMenuShortcut>{shortcutLabel("rename-terminal")}</ContextMenuShortcut>
+                  </ContextMenuItem>
                   <ContextMenuItem onSelect={() => setMuted(t.id, !t.muted)}>
                     {t.muted ? "Unmute notifications" : "Mute notifications"}
                     <ContextMenuShortcut>{shortcutLabel("mute-terminal")}</ContextMenuShortcut>
