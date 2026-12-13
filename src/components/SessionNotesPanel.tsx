@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Pencil, Check } from "lucide-react";
-import { cn } from "@/lib/utils";
 import {
   Dialog,
   DialogPanel,
@@ -10,17 +9,11 @@ import {
 import { Button } from "@/components/ui/button";
 import { ActionTooltip } from "./ActionTooltip";
 import { isMac } from "@/lib/platform";
-import { openUrl } from "@/lib/pty";
 import { useUI } from "@/store/ui";
 import { useSessions } from "@/store/sessions";
 import { useNotes } from "@/store/notes";
-import {
-  parseBlocks,
-  parseInline,
-  toggleTask,
-  continueList,
-  type Span,
-} from "@/lib/markdown";
+import { toggleTask, continueList } from "@/lib/markdown";
+import { Markdown } from "./Markdown";
 
 // The panel's own keys, so they aren't part of the rebindable global keymap.
 const EDIT_KEYS = isMac ? "⌘⏎" : "Ctrl+Enter";
@@ -219,8 +212,9 @@ export function SessionNotesPanel() {
             title={`${EDIT_KEYS} to edit`}
             className="thin-scrollbar flex-1 overflow-y-auto px-4 py-3 text-sm outline-none"
           >
-            <Rendered
+            <Markdown
               source={text}
+              empty="No notes yet."
               onToggle={(line) => edit(toggleTask(text, line))}
             />
           </div>
@@ -247,182 +241,5 @@ export function SessionNotesPanel() {
         </div>
       </DialogPanel>
     </Dialog>
-  );
-}
-
-function Rendered({
-  source,
-  onToggle,
-}: {
-  source: string;
-  onToggle: (line: number) => void;
-}) {
-  const blocks = parseBlocks(source);
-  if (blocks.length === 0) {
-    return <p className="text-muted-foreground">No notes yet.</p>;
-  }
-  return (
-    <div className="space-y-2">
-      {blocks.map((b, i) => {
-        switch (b.t) {
-          case "h":
-            return (
-              <p
-                key={i}
-                className={cn(
-                  "font-semibold",
-                  b.level === 1 && "text-base",
-                  b.level >= 3 && "text-xs uppercase tracking-wide",
-                )}
-              >
-                <Inline spans={parseInline(b.text)} />
-              </p>
-            );
-          case "hr":
-            return <hr key={i} className="border-border" />;
-          case "code":
-            return (
-              <pre
-                key={i}
-                className="overflow-x-auto rounded-md bg-muted p-2 font-mono text-xs"
-              >
-                {b.text}
-              </pre>
-            );
-          case "quote":
-            return (
-              <p
-                key={i}
-                className="whitespace-pre-wrap border-l-2 border-border pl-3 text-muted-foreground"
-              >
-                <Inline spans={parseInline(b.text)} />
-              </p>
-            );
-          case "table":
-            return (
-              <div key={i} className="overflow-x-auto">
-                <table className="w-full border-collapse text-left">
-                  <thead>
-                    <tr>
-                      {b.header.map((h, c) => (
-                        <th
-                          key={c}
-                          style={{ textAlign: b.align[c] ?? undefined }}
-                          className="border-b border-border px-2 py-1 font-semibold"
-                        >
-                          <Inline spans={parseInline(h)} />
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {b.rows.map((row, r) => (
-                      <tr key={r}>
-                        {row.map((cell, c) => (
-                          <td
-                            key={c}
-                            style={{ textAlign: b.align[c] ?? undefined }}
-                            className="border-b border-border/50 px-2 py-1"
-                          >
-                            <Inline spans={parseInline(cell)} />
-                          </td>
-                        ))}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            );
-          case "list":
-            return (
-              <ul key={i} className="space-y-1">
-                {b.items.map((item, n) => (
-                  <li
-                    key={item.line}
-                    style={{ paddingLeft: `${item.indent * 16}px` }}
-                    className="flex items-start gap-2"
-                  >
-                    {item.task ? (
-                      <input
-                        type="checkbox"
-                        checked={item.done}
-                        onChange={() => onToggle(item.line)}
-                        className="mt-1 size-3.5 shrink-0 accent-emerald-500"
-                      />
-                    ) : (
-                      <span className="mt-px shrink-0 text-muted-foreground">
-                        {b.ordered ? `${b.start + n}.` : "•"}
-                      </span>
-                    )}
-                    <span
-                      className={cn(
-                        "min-w-0 flex-1",
-                        item.done && "text-muted-foreground line-through",
-                      )}
-                    >
-                      <Inline spans={parseInline(item.text)} />
-                    </span>
-                  </li>
-                ))}
-              </ul>
-            );
-          default:
-            return (
-              <p key={i} className="whitespace-pre-wrap">
-                <Inline spans={parseInline(b.text)} />
-              </p>
-            );
-        }
-      })}
-    </div>
-  );
-}
-
-function Inline({ spans }: { spans: Span[] }) {
-  return (
-    <>
-      {spans.map((s, i) => {
-        switch (s.t) {
-          case "code":
-            return (
-              <code key={i} className="rounded bg-muted px-1 font-mono text-xs">
-                {s.v}
-              </code>
-            );
-          case "strong":
-            return (
-              <strong key={i} className="font-semibold">
-                {s.v}
-              </strong>
-            );
-          case "em":
-            return <em key={i}>{s.v}</em>;
-          case "del":
-            return (
-              <span key={i} className="line-through">
-                {s.v}
-              </span>
-            );
-          case "link":
-            return (
-              // Handed to the OS browser: there is nowhere for the webview to
-              // navigate to, and letting it try would strand the app window.
-              <a
-                key={i}
-                href={s.href}
-                onClick={(e) => {
-                  e.preventDefault();
-                  void openUrl(s.href);
-                }}
-                className="text-blue-400 underline underline-offset-2"
-              >
-                {s.v}
-              </a>
-            );
-          default:
-            return <span key={i}>{s.v}</span>;
-        }
-      })}
-    </>
   );
 }

@@ -1,10 +1,12 @@
 import { toast } from "sonner";
+import { invoke } from "@tauri-apps/api/core";
 import type { IBuffer, IBufferCell } from "@xterm/xterm";
 import { splitArgs } from "./launch";
 import { fileUrl } from "./paths";
 import { homeDir, openUrl, spawnDetached } from "./pty";
 import { terminalFolder } from "./actions";
 import { usePrefs } from "@/store/prefs";
+import { useUI } from "@/store/ui";
 import { terminalMachine } from "@/store/sessions";
 
 /** Why `url`, printed in a terminal on `machine`, can't be opened here: a
@@ -206,22 +208,57 @@ export function editorArgv(
   return out;
 }
 
+/** The folder of `path`, with its trailing slash. */
+export const dirOf = (path: string) => path.slice(0, path.lastIndexOf("/") + 1) || "/";
+
+/** Where a link in the Markdown file `from` points: a web address, or an
+ * absolute path for a link to a file, without its #fragment. Null for a link
+ * within the page. */
+export function linkTarget(from: string, href: string): { url: string } | { path: string } | null {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !href.startsWith("file:")) return { url: href };
+  const bare = decodeURI(href.replace(/^file:\/\//, "").replace(/[#?].*$/, ""));
+  if (!bare) return null;
+  const parts = (bare.startsWith("/") ? bare : dirOf(from) + bare).split("/");
+  const out: string[] = [];
+  for (const p of parts) {
+    if (p === "..") out.pop();
+    else if (p && p !== ".") out.push(p);
+  }
+  return { path: `/${out.join("/")}` };
+}
+
+/** Whether `path` names a Markdown file, which thel can show itself. */
+export const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path);
+
 /**
  * Opens a path printed in terminal `terminalId`: relative paths resolve against
- * the folder that terminal is in now. Uses the editor command from Settings,
- * or the default app (which drops the line number) when none is set. The
- * backend refuses to hand the default app a file it would run, since any
- * program can print a path. Failures end in a toast.
+ * the folder that terminal is in now. A Markdown file opens in thel's viewer,
+ * unless `external`; anything else goes to openFile. Failures end in a toast.
  */
-export async function openPath(terminalId: string, m: PathMatch): Promise<void> {
+export async function openPath(terminalId: string, m: PathMatch, external = false): Promise<void> {
   const machine = terminalMachine(terminalId);
   if (machine) return void toast(`${m.path} is on ${machine}, not this computer`);
   const cwd = (await terminalFolder(terminalId)) ?? "/";
   const file = resolvePath(m.path, cwd, await homeDir().catch(() => null));
+  if (!external && isMarkdown(file)) return useUI.getState().openMarkdown(file);
+  await openFile(file, cwd, m.line, m.col);
+}
+
+/** The text of the Markdown file at `path`. Rejects other files, and files
+ * over 2 MB. */
+export const readMarkdown = (path: string) => invoke<string>("read_markdown", { path });
+
+/**
+ * Opens `file` with the editor command from Settings, run in `cwd`, or the
+ * default app (which drops the line number) when none is set. The backend
+ * refuses to hand the default app a file it would run, since any program can
+ * print a path. Failures end in a toast.
+ */
+export async function openFile(file: string, cwd: string, line?: number, col?: number): Promise<void> {
   const editor = usePrefs.getState().editorCommand;
   try {
     if (editor) {
-      const [cmd, ...args] = editorArgv(editor, file, m.line, m.col);
+      const [cmd, ...args] = editorArgv(editor, file, line, col);
       await spawnDetached(cmd, args, cwd);
     } else {
       await openUrl(fileUrl(file));

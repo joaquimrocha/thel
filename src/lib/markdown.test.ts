@@ -158,3 +158,11 @@ describe("toggleTask", () => {
     expect(toggleTask("- [ ] a", 9)).toBe("- [ ] a");
   });
 });
+
+test("relative and file links are kept for the viewer to follow", () => {
+  expect(parseInline("[a](../b.md#c) [d](file:///e.md)")).toEqual([
+    { t: "link", v: "a", href: "../b.md#c" },
+    { t: "text", v: " " },
+    { t: "link", v: "d", href: "file:///e.md" },
+  ]);
+});

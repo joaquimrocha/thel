@@ -51,12 +51,12 @@ test("with an editor set, a path opens there at its line", async ({ page }) => {
   );
   await gotoApp(page);
   const id = await createSession(page);
-  await emit(page, id, "\x1b[H\x1b[2J~/notes/todo.md:4 here\r\n");
+  await emit(page, id, "\x1b[H\x1b[2J~/notes/todo.txt:4 here\r\n");
 
   await ctrlClickFirstCell(page);
   await expect
     .poll(() => mock(page, "lastDetached"))
-    .toMatchObject({ command: "code", args: ["-g", "/home/test/notes/todo.md:4:1"] });
+    .toMatchObject({ command: "code", args: ["-g", "/home/test/notes/todo.txt:4:1"] });
   expect(await mock(page, "lastOpenedUrl")).toBeUndefined();
 });
 
@@ -130,4 +130,45 @@ test("a path resolves against the terminal's own folder when the daemon has none
 
   await ctrlClickFirstCell(page);
   await expect.poll(() => mock(page, "lastOpenedUrl")).toBe("file:///home/test/src/main.ts");
+});
+
+test("a Markdown path opens in thel's viewer, and with Shift where other files go", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  const id = await createSession(page);
+  await page.evaluate(
+    (id) =>
+      Object.assign((window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__, {
+        terminalCwds: { [id]: "/work/app" },
+        markdown: {
+          "/work/app/src/README.md": "# Hello\n\nSee [the guide](../docs/guide.md#start).",
+          "/work/app/docs/guide.md": "# Guide",
+        },
+      }),
+    id,
+  );
+  await emit(page, id, "\x1b[H\x1b[2Jsrc/README.md\r\n");
+
+  await ctrlClickFirstCell(page, /to view, with Shift in the default app$/);
+  const view = page.getByTestId("markdown-view");
+  await expect(view.getByText("Hello")).toBeVisible();
+  expect(await mock(page, "lastOpenedUrl")).toBeUndefined();
+  await view.getByRole("link", { name: "the guide" }).click();
+  await expect(view.getByText("Guide")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(view).toHaveCount(0);
+
+  const box = (await page.locator(".xterm-screen").first().boundingBox())!;
+  await page.mouse.move(box.x + 200, box.y + 200);
+  await page.mouse.move(box.x + 4, box.y + 4);
+  await expect(page.getByText(/to view, with Shift/).last()).toBeVisible();
+  await page.keyboard.down("Control");
+  await page.keyboard.down("Shift");
+  await page.mouse.down();
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  await page.keyboard.up("Control");
+  await expect.poll(() => mock(page, "lastOpenedUrl")).toBe("file:///work/app/src/README.md");
+  await expect(view).toHaveCount(0);
 });
