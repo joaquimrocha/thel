@@ -2,7 +2,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { terminalDisplayTitle, useSessions } from "@/store/sessions";
+import { sessionTerminals, terminalDisplayTitle, useSessions } from "@/store/sessions";
 import { usePrefs } from "@/store/prefs";
 import { useTheme } from "@/store/theme";
 import { sessionDotState, terminalDotState, type DotState } from "@/components/StatusDot";
@@ -98,7 +98,7 @@ export function listenPhoneStarts(): Promise<() => void> {
     const asked = new Set(e.payload);
     const { sessions, wake } = useSessions.getState();
     for (const s of sessions)
-      for (const g of s.groups) for (const t of g.terminals) if (t.dormant && asked.has(t.id)) wake(t.id);
+      for (const t of sessionTerminals(s)) if (t.dormant && asked.has(t.id)) wake(t.id);
   });
 }
 
@@ -122,10 +122,13 @@ export function windowReport(): WindowReport {
       merged: !!s.merged,
       group: item.t === "group" ? { key: item.group.key, name: item.group.name } : null,
       layout: s.layout,
+      // View tabs show thel's own panels, which the page has not.
       groups: s.groups.map((g) => ({
         id: g.id,
-        active: g.activeTerminalId ?? null,
-        tabs: g.terminals.map((t) => ({
+        active: g.terminals.some((t) => t.id === g.activeTerminalId && !t.view)
+          ? g.activeTerminalId!
+          : (g.terminals.find((t) => !t.view)?.id ?? null),
+        tabs: g.terminals.filter((t) => !t.view).map((t) => ({
           id: t.id,
           name: terminalDisplayTitle(t),
           state: (t.exited ? "exited" : t.dormant ? "dormant" : "live") as TabState,
@@ -152,7 +155,7 @@ export function doPageAction(a: PageAction) {
   const store = useSessions.getState();
   const session = store.sessions.find((s) => s.id === a.session);
   if (!session) return;
-  const owns = (terminal: string) => session.groups.some((g) => g.terminals.some((t) => t.id === terminal));
+  const owns = (terminal: string) => sessionTerminals(session).some((t) => t.id === terminal);
   const hasGroup = (group: string) => session.groups.some((g) => g.id === group);
   // A launcher the page names must be one this window reports. None named
   // runs the default, or a plain shell when the default starts a program

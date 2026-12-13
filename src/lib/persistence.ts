@@ -11,6 +11,7 @@ import {
   type LayoutNode,
   type Session,
   type Terminal,
+  type TabView,
 } from "@/store/sessions";
 import { useUI } from "@/store/ui";
 import { useNotes } from "@/store/notes";
@@ -63,6 +64,16 @@ interface PersistedTerminal {
   resumeArgs?: string[];
   agentSession?: string;
   agent?: string;
+  view?: TabView;
+}
+
+// A saved view as this version knows it, or undefined.
+function restoreView(v: unknown): TabView | undefined {
+  const o = v as { kind?: unknown; path?: unknown; session?: unknown } | null;
+  if (o?.kind === "notes" || o?.kind === "shortcuts") return { kind: o.kind };
+  if (o?.kind === "usage") return { kind: "usage", session: typeof o.session === "string" ? o.session : null };
+  if (o?.kind === "markdown" && typeof o.path === "string") return { kind: "markdown", path: o.path };
+  return undefined;
 }
 
 // Project a live terminal down to just its persisted fields, dropping runtime
@@ -83,6 +94,7 @@ export function toPersistedTerminal(t: Terminal): PersistedTerminal {
     resumeArgs: t.resumeArgs,
     agentSession: t.agentSession,
     agent: t.agent,
+    view: t.view,
   };
 }
 
@@ -129,6 +141,7 @@ function restoreTerminal(t: PersistedTerminal): Terminal {
     resumeArgs: t.resumeArgs,
     agentSession: t.agentSession,
     agent: t.agent,
+    view: restoreView(t.view),
   };
 }
 
@@ -339,7 +352,7 @@ export async function savedTerminals(profileId: string): Promise<SavedTerminal[]
     const store = await load(layoutFileFor(profileId), { autoSave: false, defaults: {} });
     const raw = await store.get<PersistedLayout>(KEY);
     return (raw?.sessions ?? []).flatMap((s) =>
-      (s.groups?.flatMap((g) => g.terminals) ?? s.terminals ?? []).map((t) => ({
+      (s.groups?.flatMap((g) => g.terminals) ?? s.terminals ?? []).filter((t) => !t.view).map((t) => ({
         id: t.id,
         session: s.name,
         title: t.title,

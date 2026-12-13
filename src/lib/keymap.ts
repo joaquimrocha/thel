@@ -1,6 +1,8 @@
 import { isMac } from "./platform";
 import type { Side } from "./paneGeometry";
 import { useUI } from "@/store/ui";
+import { useSessions } from "@/store/sessions";
+import { activeViewTab, showShortcuts } from "@/lib/views";
 import { addTerminal, splitPane } from "@/lib/launch";
 import {
   closeActiveTerminal,
@@ -658,7 +660,10 @@ export const SHORTCUTS: Shortcut[] = [
     defaultCombo: def({ code: "Slash", meta: true }, { code: "Slash", ctrl: true }),
     run: () => {
       const s = useUI.getState();
-      s.setHelpOpen(!s.helpOpen);
+      if (s.helpOpen) return s.setHelpOpen(false);
+      const tab = activeViewTab("shortcuts");
+      if (tab) useSessions.getState().closeTerminal(tab);
+      else showShortcuts();
     },
   },
 ];

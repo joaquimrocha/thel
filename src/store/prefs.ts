@@ -20,6 +20,7 @@ const COPY_ON_SELECT_KEY = "thel.copyOnSelect";
 const ZOOM_KEY = "thel.terminalZoom";
 const CUSTOM_TITLEBAR_KEY = "thel.customTitlebar";
 const SESSION_DIR_KEY = "thel.newTerminalInSessionDir";
+const PANELS_AS_TABS_KEY = "thel.panelsAsTabs";
 // Named for the daemon it originally switched on. Kept, along with the "1"/"0"
 // it has always stored for keep/stop, so the setting survives an upgrade in
 // either direction: a build that predates "ask each time" reads that one value
@@ -259,6 +260,10 @@ interface PrefsState {
   // the one you were last in. Default off, so new terminals follow.
   newTerminalInSessionDir: boolean;
   setNewTerminalInSessionDir: (value: boolean) => void;
+  // Notes, resource usage, shortcuts and Markdown files open as tabs in the
+  // active pane rather than as side panels. Default off.
+  panelsAsTabs: boolean;
+  setPanelsAsTabs: (value: boolean) => void;
   // What happens to a window's terminals when it closes (unix): keep them
   // running in the background, stop them, or ask at the time. Default keep.
   sessionsOnClose: SessionsOnClose;
@@ -455,6 +460,11 @@ export const usePrefs = create<PrefsState>((set) => ({
   setNewTerminalInSessionDir: (newTerminalInSessionDir) => {
     persistBool(SESSION_DIR_KEY, newTerminalInSessionDir);
     set({ newTerminalInSessionDir });
+  },
+  panelsAsTabs: readBool(PANELS_AS_TABS_KEY, false),
+  setPanelsAsTabs: (panelsAsTabs) => {
+    persistBool(PANELS_AS_TABS_KEY, panelsAsTabs);
+    set({ panelsAsTabs });
   },
   // Only where the daemon runs (Linux + macOS). Off elsewhere regardless of any
   // saved value, so Windows never activates the daemon (and never restores

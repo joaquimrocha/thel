@@ -1503,7 +1503,7 @@ export const TerminalPane = memo(function TerminalPane({
     return layoutLeafIds(s.layout).flatMap((groupId, i) => {
       const g = s.groups.find((x) => x.id === groupId);
       const t = g?.terminals.find((x) => x.id === g.activeTerminalId);
-      return t && t.id !== tab.id && mountedTerms.has(t.id)
+      return t && !t.view && t.id !== tab.id && mountedTerms.has(t.id)
         ? [{ sessionId: s.id, id: t.id, title: terminalDisplayTitle(t), pane: i + 1 }]
         : [];
     });

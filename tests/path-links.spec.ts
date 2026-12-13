@@ -172,3 +172,30 @@ test("a Markdown path opens in thel's viewer, and with Shift where other files g
   await expect.poll(() => mock(page, "lastOpenedUrl")).toBe("file:///work/app/src/README.md");
   await expect(view).toHaveCount(0);
 });
+
+test("with panels as tabs, a Markdown path opens in a tab and its links stay there", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.panelsAsTabs", "1"));
+  await gotoApp(page);
+  const id = await createSession(page);
+  await page.evaluate(
+    (id) =>
+      Object.assign((window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__, {
+        terminalCwds: { [id]: "/work/app" },
+        markdown: {
+          "/work/app/src/README.md": "# Hello\n\nSee [the guide](../docs/guide.md).",
+          "/work/app/docs/guide.md": "# Guide",
+        },
+      }),
+    id,
+  );
+  await emit(page, id, "\x1b[H\x1b[2Jsrc/README.md\r\n");
+
+  await ctrlClickFirstCell(page, /to view/);
+  const tabs = page.getByTestId("terminal-tab");
+  await expect(tabs.filter({ hasText: "README.md" })).toBeVisible();
+  const view = page.locator('[data-view="markdown"]');
+  await view.getByRole("link", { name: "the guide" }).click();
+  await expect(view.getByText("Guide", { exact: true })).toBeVisible();
+  await expect(tabs.filter({ hasText: "guide.md" })).toBeVisible();
+  await expect(tabs).toHaveCount(2);
+});

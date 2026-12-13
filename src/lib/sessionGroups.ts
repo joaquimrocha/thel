@@ -47,7 +47,7 @@ export function sidebarItems(sessions: Session[]): SidebarItem[] {
 export function isInactive(s: Session, activeId: string | null | undefined): boolean {
   return (
     s.id !== activeId &&
-    s.groups.every((g) => g.terminals.every((t) => (t.exited || t.dormant) && !t.attention))
+    s.groups.every((g) => g.terminals.every((t) => t.view || ((t.exited || t.dormant) && !t.attention)))
   );
 }
 

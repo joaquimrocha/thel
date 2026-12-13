@@ -43,6 +43,7 @@ import { LayoutsSettings } from "./LayoutsSettings";
 import { PhoneSettings } from "./PhoneSettings";
 import { MachinesSettings } from "./MachinesSettings";
 import { useUI } from "@/store/ui";
+import { showShortcuts } from "@/lib/views";
 import { useTheme } from "@/store/theme";
 import { usePrefs, type SessionsOnClose } from "@/store/prefs";
 import {
@@ -259,7 +260,6 @@ export function SettingsDialog() {
   const open = useUI((s) => s.settingsOpen);
   const settingsTab = useUI((s) => s.settingsTab);
   const setOpen = useUI((s) => s.setSettingsOpen);
-  const openHelp = useUI((s) => s.openHelp);
   const openLaunchers = useUI((s) => s.openLaunchers);
   const setInitialScreenOpen = useUI((s) => s.setInitialScreenOpen);
   const theme = useTheme((s) => s.theme);
@@ -301,6 +301,8 @@ export function SettingsDialog() {
   const customTitlebar = usePrefs((s) => s.customTitlebar);
   const setCustomTitlebar = usePrefs((s) => s.setCustomTitlebar);
   const newTerminalInSessionDir = usePrefs((s) => s.newTerminalInSessionDir);
+  const panelsAsTabs = usePrefs((s) => s.panelsAsTabs);
+  const setPanelsAsTabs = usePrefs((s) => s.setPanelsAsTabs);
   const groupSessionsByRepo = usePrefs((s) => s.groupSessionsByRepo);
   const setGroupSessionsByRepo = usePrefs((s) => s.setGroupSessionsByRepo);
   const markIdle = usePrefs((s) => s.markIdle);
@@ -635,6 +637,13 @@ export function SettingsDialog() {
           onChange={setNewTerminalInSessionDir}
         />
         <Toggle
+          label="Open panels as tabs"
+          find="notes usage resources shortcuts markdown viewer panel tab"
+          help="Notes, resource usage, keyboard shortcuts and Markdown files open as a tab in the active pane instead of a side panel. Each panel and tab can still be moved to the other."
+          checked={panelsAsTabs}
+          onChange={setPanelsAsTabs}
+        />
+        <Toggle
           label="Group sessions by repo"
           find="git worktree sidebar"
           help="Sessions in the same git repo, its worktrees included, sit under a header named after the repo's folder. Click the header to fold them away."
@@ -785,7 +794,7 @@ export function SettingsDialog() {
         <p className="text-sm text-muted-foreground">
           View and rebind keyboard shortcuts.
         </p>
-        <Button variant="outline" size="sm" onClick={go(openHelp)}>
+        <Button variant="outline" size="sm" onClick={go(() => showShortcuts())}>
           <Keyboard className="size-4" /> Edit shortcuts…
         </Button>
       </Setting>

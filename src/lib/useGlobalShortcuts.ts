@@ -16,6 +16,7 @@ import {
 import { endSessionWalk } from "@/lib/sessionHistory";
 import { useKeybindings, effectiveCombo } from "@/store/keybindings";
 import { useUI } from "@/store/ui";
+import { showShortcuts } from "@/lib/views";
 
 function isTyping(): boolean {
   const el = document.activeElement as HTMLElement | null;
@@ -97,7 +98,7 @@ export function useGlobalShortcuts() {
         !isTyping()
       ) {
         e.preventDefault();
-        useUI.getState().openHelp();
+        showShortcuts();
         return;
       }
 

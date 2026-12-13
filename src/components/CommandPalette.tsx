@@ -12,6 +12,7 @@ import {
   type Session,
 } from "@/store/sessions";
 import { useUI } from "@/store/ui";
+import { showShortcuts } from "@/lib/views";
 import { SHORTCUTS } from "@/lib/keymap";
 import { shortcutLabel } from "@/store/keybindings";
 
@@ -71,7 +72,6 @@ export function CommandPalette({ open, onOpenChange }: Props) {
   const openNewSession = useUI((s) => s.openNewSession);
   const openSettings = useUI((s) => s.openSettings);
   const openLaunchers = useUI((s) => s.openLaunchers);
-  const openHelp = useUI((s) => s.openHelp);
   const launchers = useLaunchers((s) => s.launchers);
 
   const run = (fn: () => void) => {
@@ -251,7 +251,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
               <Item onSelect={() => run(openLaunchers)}>
                 <TerminalSquare className="size-4" /> Launchers…
               </Item>
-              <Item onSelect={() => run(openHelp)}>
+              <Item onSelect={() => run(() => showShortcuts())}>
                 <Keyboard className="size-4" /> Keyboard shortcuts…
               </Item>
             </Command.Group>

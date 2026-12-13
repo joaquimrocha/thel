@@ -4,9 +4,26 @@ import { useNotes } from "@/store/notes";
 import type { TermProgress } from "@/lib/ansi";
 import { isInactive } from "@/lib/sessionGroups";
 
+/** What a tab that holds no terminal shows: one of thel's panels. Notes are
+ * about the session the tab is in; usage is about one session, or every
+ * session of the profile when `session` is null. */
+export type TabView =
+  | { kind: "notes" }
+  | { kind: "usage"; session: string | null }
+  | { kind: "shortcuts" }
+  | { kind: "markdown"; path: string };
+
+/** Whether two views show the same thing, so a session needs only one tab. */
+export const sameView = (a: TabView, b: TabView) =>
+  a.kind === b.kind && (a.kind !== "markdown" || a.path === (b as { path: string }).path);
+
 export interface Terminal {
   id: string;
   title: string;
+  // Set on a tab that shows one of thel's panels instead of a terminal. Such
+  // a tab has no process: nothing opens, kills or listens to it, and its
+  // command is empty.
+  view?: TabView;
   // The title to fall back to when the user clears a rename.
   defaultTitle?: string;
   // True once the user manually renamed the tab; pins the name so the running
@@ -329,7 +346,13 @@ export function broadcastPeers(
 }
 
 /** All terminals in a session, flattened across its split groups. */
+/** The session's terminals, without its view tabs (see Terminal.view). */
 export function sessionTerminals(s: Session): Terminal[] {
+  return s.groups.flatMap((g) => g.terminals.filter((t) => !t.view));
+}
+
+/** Every tab of the session, view tabs included. */
+export function sessionTabs(s: Session): Terminal[] {
   return s.groups.flatMap((g) => g.terminals);
 }
 
@@ -486,6 +509,11 @@ export interface SessionState {
   setProcTitle: (terminalId: string, title: string) => void;
   closeTerminal: (terminalId: string) => void;
   setActiveTerminal: (sessionId: string, terminalId: string) => void;
+  /** Shows `view` in the session: in the tab that already shows it, or in a
+   * new tab of the active pane. */
+  openView: (sessionId: string, view: TabView, title: string) => void;
+  /** Changes what a view tab shows, as when a Markdown link is followed. */
+  setView: (terminalId: string, view: TabView, title: string) => void;
   setActiveGroup: (sessionId: string, groupId: string) => void;
   setMaximized: (sessionId: string, maximized: boolean) => void;
   // Flip the active pane's split between side by side and stacked.
@@ -648,9 +676,7 @@ export const useSessions = create<SessionState>((set, get) => ({
     // on detach, so closing a session must kill them explicitly.
     const session = get().sessions.find((x) => x.id === id);
     if (session) {
-      for (const g of session.groups) {
-        for (const t of g.terminals) void killTerminalWindow(t.id);
-      }
+      for (const t of sessionTerminals(session)) void killTerminalWindow(t.id);
     }
     // The session is gone, so its notes have nothing left to describe.
     useNotes.getState().removeNote(id);
@@ -841,8 +867,11 @@ export const useSessions = create<SessionState>((set, get) => ({
 
   closeTerminal: (terminalId) => {
     // Permanently kill the terminal's daemon tab, which is addressed by id
-    // alone, before dropping it from the layout.
-    void killTerminalWindow(terminalId);
+    // alone, before dropping it from the layout. A view tab has none.
+    const isTerminal = get().sessions.some((ss) =>
+      ss.groups.some((g) => g.terminals.some((t) => t.id === terminalId && !t.view)),
+    );
+    if (isTerminal) void killTerminalWindow(terminalId);
     set((s) => ({
       sessions: s.sessions.map((ss) => {
         const gi = ss.groups.findIndex((g) =>
@@ -905,6 +934,25 @@ export const useSessions = create<SessionState>((set, get) => ({
           ),
         };
       }),
+    })),
+
+  openView: (sessionId, view, title) => {
+    const s = get().sessions.find((x) => x.id === sessionId);
+    if (!s) return;
+    const tab = sessionTabs(s).find((t) => t.view && sameView(t.view, view));
+    if (!tab) {
+      get().addTerminal(sessionId, { id: crypto.randomUUID(), title, defaultTitle: title, command: "", args: [], view });
+      return;
+    }
+    get().setView(tab.id, view, title);
+    get().setActiveTerminal(sessionId, tab.id);
+  },
+
+  setView: (terminalId, view, title) =>
+    set((s) => ({
+      sessions: updateTerminals(s.sessions, (t) =>
+        t.id === terminalId && t.view ? { ...t, view, title: t.renamed ? t.title : title, defaultTitle: title } : t,
+      ),
     })),
 
   setActiveGroup: (sessionId, groupId) =>

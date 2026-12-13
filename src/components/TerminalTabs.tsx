@@ -10,6 +10,10 @@ import {
   Minimize2,
   ListEnd,
   Clock,
+  FileText,
+  Activity,
+  Keyboard,
+  BookOpen,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -18,7 +22,9 @@ import {
   terminalDisplayTitle,
   terminalMachine,
   type PaneGroup,
+  type TabView,
 } from "@/store/sessions";
+import { viewToPanel } from "@/lib/views";
 import { addTerminal, splitPane } from "@/lib/launch";
 import {
   reorderIndex,
@@ -371,7 +377,7 @@ export function TerminalTabs({
                 />
               </div>
             )}
-            <StatusDot state={terminalDotState(t)} />
+            {t.view ? <ViewIcon view={t.view} /> : <StatusDot state={terminalDotState(t)} />}
             <EditableLabel
               value={terminalDisplayTitle(t)}
               onCommit={(v) => renameTerminal(t.id, v)}
@@ -413,7 +419,7 @@ export function TerminalTabs({
                 </button>
               </ActionTooltip>
             )}
-            <ActionTooltip label="Close terminal" shortcutId="close-terminal">
+            <ActionTooltip label={t.view ? "Close tab" : "Close terminal"} shortcutId="close-terminal">
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -425,7 +431,7 @@ export function TerminalTabs({
                   // window after a drag before the pointer moves (stuck :hover).
                   hoverArmed && "group-hover:opacity-100",
                 )}
-                aria-label="Close terminal"
+                aria-label={t.view ? "Close tab" : "Close terminal"}
               >
                 <X className="size-3.5" />
               </button>
@@ -453,26 +459,38 @@ export function TerminalTabs({
                 Rename
                 <ContextMenuShortcut>{shortcutLabel("rename-terminal")}</ContextMenuShortcut>
               </ContextMenuItem>
-              <ContextMenuItem onSelect={() => setMuted(t.id, !t.muted)}>
-                {t.muted ? "Unmute notifications" : "Mute notifications"}
-                <ContextMenuShortcut>{shortcutLabel("mute-terminal")}</ContextMenuShortcut>
-              </ContextMenuItem>
-              <ContextMenuItem
-                // Deferred past the menu's close, which would take the focus
-                // back from the dialog.
-                onSelect={() => setTimeout(() => setQueueEditing(t.id), 0)}
-              >
-                Queue input…
-                <ContextMenuShortcut>{shortcutLabel("queue-input")}</ContextMenuShortcut>
-              </ContextMenuItem>
-              <ContextMenuSeparator />
-              <ContextMenuItem onSelect={() => void copyTerminalFolder(t.id)}>
-                Copy folder path
-              </ContextMenuItem>
-              {!terminalMachine(t.id) && (
-                <ContextMenuItem onSelect={() => void openTerminalFolder(t.id)}>
-                  Open folder
+              {t.view ? (
+                <ContextMenuItem
+                  // Deferred past the menu's close, which would take the focus
+                  // back from the panel.
+                  onSelect={() => setTimeout(() => viewToPanel(t.id, t.view!, sessionId), 0)}
+                >
+                  Open as panel
                 </ContextMenuItem>
+              ) : (
+                <>
+                  <ContextMenuItem onSelect={() => setMuted(t.id, !t.muted)}>
+                    {t.muted ? "Unmute notifications" : "Mute notifications"}
+                    <ContextMenuShortcut>{shortcutLabel("mute-terminal")}</ContextMenuShortcut>
+                  </ContextMenuItem>
+                  <ContextMenuItem
+                    // Deferred past the menu's close, which would take the focus
+                    // back from the dialog.
+                    onSelect={() => setTimeout(() => setQueueEditing(t.id), 0)}
+                  >
+                    Queue input…
+                    <ContextMenuShortcut>{shortcutLabel("queue-input")}</ContextMenuShortcut>
+                  </ContextMenuItem>
+                  <ContextMenuSeparator />
+                  <ContextMenuItem onSelect={() => void copyTerminalFolder(t.id)}>
+                    Copy folder path
+                  </ContextMenuItem>
+                  {!terminalMachine(t.id) && (
+                    <ContextMenuItem onSelect={() => void openTerminalFolder(t.id)}>
+                      Open folder
+                    </ContextMenuItem>
+                  )}
+                </>
               )}
               <ContextMenuSeparator />
               <ContextMenuItem
@@ -503,4 +521,11 @@ export function TerminalTabs({
       </div>
     </div>
   );
+}
+
+const VIEW_ICONS = { notes: FileText, usage: Activity, shortcuts: Keyboard, markdown: BookOpen };
+
+function ViewIcon({ view }: { view: TabView }) {
+  const Icon = VIEW_ICONS[view.kind];
+  return <Icon className="size-3.5 shrink-0" />;
 }
