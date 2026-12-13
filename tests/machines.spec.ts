@@ -30,7 +30,7 @@ test("Settings > Machines adds, tests and removes a machine", async ({ page }) =
 
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByRole("status")).toHaveText("mac: Permission denied (publickey).");
-  await expect(page.getByTestId("machine-hint")).toHaveText(/Set up a thel key/);
+  await expect(page.getByTestId("machine-hint")).toHaveText(/Set up key/);
   await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByRole("status")).toHaveText("Connected to thel 0.9.0");
@@ -308,4 +308,19 @@ test("without Tailscale, Settings > Machines offers nothing", async ({ page }) =
   await expect(page.getByLabel("SSH host")).toBeVisible();
   await expect(page.getByText("On your tailnet")).toHaveCount(0);
   await expect(page.getByText(/Can't list/)).toHaveCount(0);
+});
+
+test("Set up key puts thel's key on the machine from a terminal tab here", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await createSession(page);
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Machines" }).click();
+  await page.getByRole("button", { name: "Set up key" }).click();
+  await expect(page.getByRole("tab", { name: "Machines" })).toHaveCount(0);
+  const tab = page.getByTestId("terminal-tab").filter({ hasText: "Set up mac" });
+  await expect(tab).toBeVisible();
+  const id = (await tab.getAttribute("data-tab-id"))!;
+  await expect.poll(async () => JSON.stringify((await mock(page)).spawns?.[id])).toContain("thel-key-setup");
+  expect((await mock(page)).spawns[id].machine).toBeUndefined();
 });

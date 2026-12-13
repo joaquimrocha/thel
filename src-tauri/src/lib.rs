@@ -121,6 +121,21 @@ async fn connect_machine(target: String) -> Result<String, String> {
     }
 }
 
+/// Makes thel's own SSH key for `target` and returns the command that puts
+/// it on the machine (daemon::machine_key_setup).
+#[cfg(unix)]
+#[tauri::command]
+async fn machine_key_setup(target: String) -> Result<daemon::KeySetup, String> {
+    blocking(move || daemon::machine_key_setup(&target)).await
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+async fn machine_key_setup(target: String) -> Result<(), String> {
+    let _ = target;
+    Err("remote machines need the session daemon, which this platform lacks".into())
+}
+
 /// Reaches thel on the machine at SSH target `target` and returns its version.
 #[tauri::command]
 async fn test_machine(target: String) -> Result<String, String> {
@@ -1023,6 +1038,10 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            #[cfg(unix)]
+            if let Ok(dir) = app.path().app_config_dir() {
+                daemon::set_machine_keys_dir(dir.join("machine-keys"));
+            }
             // Without an app set, mac-notification-sys asks AppleScript for
             // the id of an app named "use_default" before the first
             // notification, and macOS shows a picker to find that app.
@@ -1068,6 +1087,7 @@ pub fn run() {
             live_terminals,
             test_machine,
             tailnet_machines,
+            machine_key_setup,
             connect_machine,
             session_usage,
             stop_port_process,

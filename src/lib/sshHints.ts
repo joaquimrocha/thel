@@ -5,11 +5,11 @@ export function sshHint(error: string): string | null {
   if (e.includes("remote host identification has changed"))
     return "The other computer's host key changed since you last logged in. If you did not reinstall it, someone may be in between; check before you trust it.";
   if (e.includes("agent refused operation") || /-sk\b|security key|confirm user presence/.test(e))
-    return "Your key needs a touch or a confirmation, which thel can't ask for. Set up a thel key for this machine.";
+    return "Your key needs a touch or a confirmation, which thel can't ask for. Press Set up key.";
   if (e.includes("host key verification failed"))
-    return "ssh does not know this computer yet. Set up a thel key, which asks you to trust it, or log in once with ssh.";
+    return "ssh does not know this computer yet. Press Set up key, which asks you to trust it, or log in once with ssh.";
   if (e.includes("permission denied"))
-    return "The other computer did not accept a key without a prompt. Set up a thel key for this machine.";
+    return "The other computer did not accept a key without a prompt. Press Set up key.";
   if (e.includes("could not resolve hostname"))
     return "ssh can't find this host name. Check it, or pick the computer from your tailnet.";
   if (e.includes("connection refused"))
