@@ -22,6 +22,7 @@ import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { SessionSettingsDialog } from "@/components/SessionSettingsDialog";
 import { UsageDialog } from "@/components/UsageDialog";
 import { SessionNotesPanel } from "@/components/SessionNotesPanel";
+import { MarkdownViewer } from "@/components/MarkdownViewer";
 import { AddIconDialog } from "@/components/AddIconDialog";
 import { SaveLayoutDialog } from "@/components/SaveLayoutDialog";
 import { StatusBoardDialog } from "@/components/StatusBoardDialog";
@@ -328,6 +329,7 @@ export default function App() {
       <SessionSettingsDialog />
       <UsageDialog />
       <SessionNotesPanel />
+      <MarkdownViewer />
       <AddIconDialog />
       <CloseAllDialog />
       <SaveLayoutDialog />

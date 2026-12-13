@@ -59,8 +59,9 @@ const INLINE = new RegExp(
 );
 
 // Rendered as <a href>, so anything that could execute (javascript:, data:) is
-// left as plain text instead.
-const SAFE_HREF = /^(https?:\/\/|mailto:)/i;
+// left as plain text instead. A relative link, or a file one, is for the
+// Markdown viewer to follow.
+const SAFE_HREF = /^(https?:\/\/|mailto:|file:\/\/|(?![a-z][a-z0-9+.-]*:))/i;
 
 // GFM leaves intraword underscores alone, so snake_case_names survive.
 const isWordChar = (c: string | undefined) => !!c && /\w/.test(c);

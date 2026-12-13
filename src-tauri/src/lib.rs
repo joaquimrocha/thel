@@ -788,6 +788,32 @@ fn read_note(app: tauri::AppHandle, session_id: String) -> Result<String, String
     session::read_note(&session::note_file(&notes_dir(&app)?, &session_id)?)
 }
 
+/// Largest Markdown file the viewer reads.
+const MARKDOWN_MAX: u64 = 2 << 20;
+
+/// The text of the Markdown file at `path`, for the viewer. Refuses other
+/// extensions, so the page can read nothing else, and files over
+/// MARKDOWN_MAX. Invalid UTF-8 is replaced.
+#[tauri::command]
+async fn read_markdown(path: String) -> Result<String, String> {
+    blocking(move || {
+        let p = std::path::Path::new(&path);
+        let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        if !matches!(ext.as_deref(), Some("md" | "markdown" | "mdx")) {
+            return Err(format!("{path} is not a Markdown file"));
+        }
+        let f = std::fs::File::open(p).map_err(|e| format!("{path}: {e}"))?;
+        if f.metadata().map_err(|e| e.to_string())?.len() > MARKDOWN_MAX {
+            return Err(format!("{path} is over 2 MB"));
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(f, MARKDOWN_MAX), &mut bytes)
+            .map_err(|e| format!("{path}: {e}"))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })
+    .await
+}
+
 /// Save a session's notes. Emptying them removes the file. With `base`, what
 /// the window last saw on disk, a note that changed since is left alone and
 /// returned (see session::save_note).
@@ -1059,6 +1085,7 @@ pub fn run() {
             open_url,
             clipboard_files,
             read_note,
+            read_markdown,
             write_note,
             git::git_info,
             git::worktree_info,
