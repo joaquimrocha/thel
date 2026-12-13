@@ -68,11 +68,24 @@ describe("shortcut defaults", () => {
     const seen = new Map<string, string>();
     const clashes: string[] = [];
     for (const s of await shortcutsFor(mac as boolean)) {
+      if (!s.defaultCombo) continue;
       const k = combo(s.defaultCombo);
       const other = seen.get(k);
       if (other) clashes.push(`${k}: ${other} vs ${s.id}`);
       else seen.set(k, s.id);
     }
     expect(clashes).toEqual([]);
+  });
+
+  test("Linux has no default to move a divider: GNOME takes the arrows", async () => {
+    const linux = await shortcutsFor(false);
+    expect(linux.filter((s) => s.id.startsWith("resize-pane-")).map((s) => s.defaultCombo)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
+    const mac = await shortcutsFor(true);
+    expect(mac.find((s) => s.id === "resize-pane-left")?.defaultCombo).toEqual({ code: "ArrowLeft", meta: true, ctrl: true });
   });
 });

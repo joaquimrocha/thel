@@ -6,6 +6,7 @@ import {
   terminalDisplayTitle,
 } from "@/store/sessions";
 import { useUI } from "@/store/ui";
+import { activeViewTab, showNotes, showUsage } from "@/lib/views";
 import { usePrefs } from "@/store/prefs";
 import { clampZoomOffset } from "@/lib/theme";
 import { openUrl, terminalBusy, terminalCwdWithin } from "@/lib/pty";
@@ -411,7 +412,9 @@ export function runTerminalAction(shortcutId: string) {
 function activeTerminalId(): string | undefined {
   const { sessions, activeSessionId } = useSessions.getState();
   const s = sessions.find((x) => x.id === activeSessionId);
-  return (s && activeGroupOf(s))?.activeTerminalId;
+  const g = s && activeGroupOf(s);
+  // A view tab has no terminal for these actions to act on.
+  return g?.terminals.some((t) => t.id === g.activeTerminalId && !t.view) ? g.activeTerminalId : undefined;
 }
 
 /** Close the active session (with the usual confirmation). */
@@ -430,19 +433,20 @@ export function openActiveSessionSettings() {
 // same shortcut is the natural way to dismiss it.
 export function toggleActiveSessionUsage() {
   const ui = useUI.getState();
-  if (ui.usage) {
-    ui.closeUsage();
-    return;
-  }
+  if (ui.usage) return ui.closeUsage();
+  const tab = activeViewTab("usage");
+  if (tab) return useSessions.getState().closeTerminal(tab);
   const { activeSessionId } = useSessions.getState();
-  if (activeSessionId) ui.openUsage(activeSessionId);
+  if (activeSessionId) showUsage(activeSessionId);
 }
 
 /** Toggle the resource usage panel for every session of this profile. */
 export function toggleProfileUsage() {
   const ui = useUI.getState();
-  if (ui.usage?.sessionId === null) ui.closeUsage();
-  else ui.openUsage(null);
+  if (ui.usage?.sessionId === null) return ui.closeUsage();
+  const tab = activeViewTab("usage");
+  if (tab) return useSessions.getState().closeTerminal(tab);
+  showUsage(null);
 }
 
 /** Toggle the notes panel for the active session (same reasoning as usage). */
@@ -454,12 +458,11 @@ export function toggleActiveSessionBroadcast() {
 
 export function toggleActiveSessionNotes() {
   const ui = useUI.getState();
-  if (ui.sessionNotes) {
-    ui.closeSessionNotes();
-    return;
-  }
+  if (ui.sessionNotes) return ui.closeSessionNotes();
+  const tab = activeViewTab("notes");
+  if (tab) return useSessions.getState().closeTerminal(tab);
   const { activeSessionId } = useSessions.getState();
-  if (activeSessionId) ui.openSessionNotes(activeSessionId);
+  if (activeSessionId) showNotes(activeSessionId);
 }
 
 /** Start renaming the active terminal's tab label. */
