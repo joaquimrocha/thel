@@ -44,7 +44,7 @@ import {
 import { idleAway } from "@/lib/notifyCommand";
 import { appFocused, onFocusGained } from "@/lib/focus";
 import { isMac } from "@/lib/platform";
-import { findPaths, locate, openPath, urlElsewhere, wrappedLine } from "@/lib/pathLinks";
+import { findPaths, linkRange, openPath, urlElsewhere, wrappedLine } from "@/lib/pathLinks";
 import { findHints, type Hint, type WrappedLine } from "@/lib/hints";
 import {
   copyText,
@@ -483,26 +483,14 @@ export const TerminalPane = memo(function TerminalPane({
       provideLinks: (y, done) => {
         // Paths name the files of the machine the terminal runs on.
         if (terminalMachine(tab.id)) return done(undefined);
-        const { first, parts, cols } = wrappedLine(term.buffer.active, y - 1, term.cols);
-        const text = parts.join("");
-        // 1-based cell of character `i`, as xterm's link ranges count.
-        const cell = (i: number) => {
-          const { part, index } = locate(parts, i);
-          return { x: cols[part] + index + 1, y: first + part + 1 };
-        };
-        // A link's range covers every cell between its ends, so one broken
-        // over indented rows gets a link per row, or the indent would be
-        // part of it.
+        const line = wrappedLine(term.buffer.active, y - 1, term.cols);
+        const text = line.parts.join("");
         done(
           findPaths(text).flatMap((m) => {
-            const start = cell(m.start);
-            const end = cell(m.end - 1);
-            if (y < start.y || end.y < y) return [];
-            const row = y - first - 1;
-            const from = y === start.y ? start : { x: cols[row] + 1, y };
-            const to = y === end.y ? end : { x: cols[row] + parts[row].length, y };
+            const range = linkRange(line, y, m.start, m.end);
+            if (!range) return [];
             return [{
-              range: { start: from, end: to },
+              range,
               text: text.slice(m.start, m.end),
               activate: (e: MouseEvent) => {
                 if (e.button !== 0 || !(isMac ? e.metaKey : e.ctrlKey)) return;
