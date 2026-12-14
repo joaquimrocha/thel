@@ -54,6 +54,15 @@ export function copySessionPort(port: number): Promise<void> {
   );
 }
 
+/** Copy a session's or terminal's ID, as `thel` and the daemon name it, and
+ * show it in the toast. */
+export function copyId(what: "session" | "terminal", id: string): Promise<void> {
+  return copyTextOrFail(id).then(
+    () => void toast(`Copied ${what} ID`, { description: id }),
+    (e) => void toast.error(`Could not copy the ${what} ID: ${e}`),
+  );
+}
+
 /** Open the folder `dir` in the file manager; a failure ends in a toast. */
 export function openFolder(dir: string): Promise<void> {
   return openUrl(fileUrl(dir)).catch((e) => void toast.error(`Could not open the folder: ${e}`));
