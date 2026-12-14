@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Ban, Plus, Trash2 } from "lucide-react";
+import { Ban, Copy, Plus, Trash2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { SvgIcon } from "./SvgIcon";
 import { ActionTooltip } from "./ActionTooltip";
@@ -17,7 +17,7 @@ import { useSessions } from "@/store/sessions";
 import { useIconLibrary, DEFAULT_ICONS } from "@/store/icons";
 import { useProfiles } from "@/store/profiles";
 import { sessionNameForDir } from "@/lib/launch";
-import { moveSessionsToProfileToasted } from "@/lib/actions";
+import { copyId, moveSessionsToProfileToasted } from "@/lib/actions";
 
 export function SessionSettingsDialog() {
   const sessionId = useUI((s) => s.sessionSettings);
@@ -72,6 +72,20 @@ export function SessionSettingsDialog() {
             Rename the session, give it a sidebar icon, or move it to another profile.
           </DialogDescription>
         </DialogHeader>
+
+        {sessionId && (
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <span>ID</span>
+            <code data-testid="session-id" className="min-w-0 flex-1 select-all truncate font-mono">
+              {sessionId}
+            </code>
+            <ActionTooltip label="Copy session ID">
+              <Button variant="ghost" size="icon" className="size-7" aria-label="Copy session ID" onClick={() => void copyId("session", sessionId)}>
+                <Copy className="size-3.5" />
+              </Button>
+            </ActionTooltip>
+          </div>
+        )}
 
         <label className="text-xs font-medium text-muted-foreground">Name</label>
         <input

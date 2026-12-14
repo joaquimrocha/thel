@@ -36,6 +36,7 @@ import {
   moveSessionsToProfileToasted,
   openFolder,
   toggleProfileUsage,
+  copyId,
 } from "@/lib/actions";
 import { useProfiles, type Profile } from "@/store/profiles";
 import { abbreviatePath } from "@/lib/paths";
@@ -1314,6 +1315,7 @@ function SessionRow({
   const settings = [
     { label: "Save layout…", run: () => useUI.getState().setSaveLayoutFor(session.id) },
     { label: "Settings", shortcut: "session-settings", run: () => openSessionSettings(session.id) },
+    { label: "Copy session ID", hint: session.id.slice(0, 8), run: () => copyId("session", session.id) },
   ];
   const close = [
     ...(sessionTerminals(session).some((t) => !t.exited && !t.dormant)
@@ -1324,6 +1326,8 @@ function SessionRow({
   type MenuEntry = {
     label: string;
     shortcut?: string;
+    // Shown at the right instead of a shortcut.
+    hint?: string;
     run: () => unknown;
     leavesFocus?: boolean;
     destructive?: boolean;
@@ -1344,6 +1348,7 @@ function SessionRow({
       >
         {it.label}
         {it.shortcut && <ContextMenuShortcut>{shortcutLabel(it.shortcut)}</ContextMenuShortcut>}
+        {it.hint && <ContextMenuShortcut className="font-mono">{it.hint}</ContextMenuShortcut>}
       </Item>
     ));
   const menuItems = (kit: MenuKit) => (

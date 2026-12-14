@@ -39,6 +39,7 @@ import {
   copyTerminalFolder,
   openTerminalFolder,
   toggleMaximizePane,
+  copyId,
 } from "@/lib/actions";
 import { useUI } from "@/store/ui";
 import { shortcutLabel } from "@/store/keybindings";
@@ -468,6 +469,10 @@ export function TerminalTabs({
                       Open folder
                     </ContextMenuItem>
                   )}
+                  <ContextMenuItem onSelect={() => void copyId("terminal", t.id)}>
+                    Copy terminal ID
+                    <ContextMenuShortcut className="font-mono">{t.id.slice(0, 8)}</ContextMenuShortcut>
+                  </ContextMenuItem>
                 </>
               )}
               <ContextMenuSeparator />
