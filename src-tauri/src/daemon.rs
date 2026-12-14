@@ -3115,7 +3115,9 @@ fn ping_link(client: std::sync::Weak<DaemonClient>) {
 }
 
 /// What [`handshake`] says when the other end closed or stayed silent.
-const NO_ANSWER: &str = "no answer from thel there; it may be missing or older than `thel bridge`";
+// thel 0.9.0 and older have no `thel bridge`; they take it for a GUI start.
+const NO_ANSWER: &str = "no answer from thel there. It may be missing, or thel 0.9.0 or older, which has no \
+                         `thel bridge`: check with `thel --help` there, and install the same build as here";
 
 /// Sends the hello on a fresh connection and reads the answer: the daemon's
 /// build, or why it refused, for the user. With `wait`, gives up when no
