@@ -1,10 +1,29 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, Ellipsis, KeyRound, Trash2 } from "lucide-react";
+import { open } from "@tauri-apps/plugin-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
-import { ActionTooltip } from "./ActionTooltip";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { usePrefs } from "@/store/prefs";
-import { machineKeySetup, tailnetMachines, testMachine, type TailnetMachine } from "@/lib/pty";
+import {
+  homeDir,
+  machineKeySetup,
+  machineSsh,
+  setMachineSsh,
+  sshKeys,
+  tailnetMachines,
+  testMachine,
+  type KeyChoice,
+  type SshKey,
+  type TailnetMachine,
+} from "@/lib/pty";
 import { runLocally } from "@/lib/launch";
 import { useUI } from "@/store/ui";
 import { sshHint } from "@/lib/sshHints";
@@ -23,6 +42,8 @@ export function MachinesSettings() {
   const [tests, setTests] = useState<Record<string, { ok?: boolean; text: string }>>({});
   const [tailnet, setTailnet] = useState<{ list?: TailnetMachine[]; error?: string }>({});
   const input = useRef<HTMLInputElement>(null);
+  // The machine whose SSH setup is open.
+  const [sshOf, setSshOf] = useState<string | null>(null);
 
   useEffect(() => {
     tailnetMachines().then(
@@ -95,9 +116,9 @@ export function MachinesSettings() {
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">
-                    <DropdownMenuItem onSelect={() => void setUpKey(m)}>
+                    <DropdownMenuItem onSelect={() => setSshOf(m)}>
                       <span className="flex items-center gap-2">
-                        <KeyRound className="size-4" /> Set up key
+                        <KeyRound className="size-4" /> SSH setup
                       </span>
                     </DropdownMenuItem>
                     <DropdownMenuItem onSelect={() => setMachines(machines.filter((x) => x !== m))}>
@@ -124,12 +145,10 @@ export function MachinesSettings() {
                   <p data-testid="machine-hint" className="min-w-0 flex-1 text-xs">
                     {hint}
                   </p>
-                  {hint.includes("Set up key") && (
-                    <ActionTooltip label="Make a key for thel alone, and put it on this machine from a terminal tab">
-                      <Button variant="outline" size="sm" onClick={() => void setUpKey(m)}>
-                        Set up key
-                      </Button>
-                    </ActionTooltip>
+                  {hint.includes("SSH setup") && (
+                    <Button variant="outline" size="sm" onClick={() => setSshOf(m)}>
+                      SSH setup
+                    </Button>
                   )}
                 </div>
               )}
@@ -195,6 +214,200 @@ export function MachinesSettings() {
       {tailnet.error && !/not installed/.test(tailnet.error) && (
         <p className="text-xs text-muted-foreground">Can't list your tailnet's computers: {tailnet.error}</p>
       )}
+      {sshOf && <SshDialog machine={sshOf} onClose={() => setSshOf(null)} setUpKey={setUpKey} />}
     </div>
+  );
+}
+
+/** How thel logs in to `machine`: the port, and which key ssh gets. */
+function SshDialog({
+  machine,
+  onClose,
+  setUpKey,
+}: {
+  machine: string;
+  onClose: () => void;
+  setUpKey: (m: string) => Promise<void>;
+}) {
+  const [own, setOwn] = useState(false);
+  const [kind, setKind] = useState<KeyChoice["kind"]>("ssh");
+  const [path, setPath] = useState("");
+  const [port, setPort] = useState("");
+  const [keys, setKeys] = useState<SshKey[]>([]);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    machineSsh(machine).then(
+      (s) => {
+        setOwn(s.own);
+        setKind(s.key.kind);
+        if (s.key.kind === "file") setPath(s.key.path);
+        setPort(s.port ? String(s.port) : "");
+      },
+      (e) => setError(String(e)),
+    );
+    sshKeys().then(setKeys, () => {});
+  }, [machine]);
+
+  const portNumber = port.trim() ? Number(port.trim()) : null;
+  const portBad = portNumber !== null && !(Number.isInteger(portNumber) && portNumber > 0 && portNumber < 65536);
+  const file = path.trim();
+  const settings = (k: KeyChoice["kind"]) => ({
+    key: (k === "file" ? { kind: k, path: file } : { kind: k }) as KeyChoice,
+    port: portNumber,
+  });
+  const save = () => setMachineSsh(machine, settings(kind)).then(onClose, (e) => setError(String(e)));
+  const browse = async () => {
+    const home = await homeDir();
+    const picked = await open({ defaultPath: home ? `${home}/.ssh` : undefined });
+    if (typeof picked !== "string") return;
+    setKind("file");
+    setPath(picked.replace(/\.pub$/, ""));
+  };
+  const option = (k: KeyChoice["kind"], label: string, about: React.ReactNode) => (
+    <label className="flex items-start gap-2">
+      <input type="radio" name="ssh-key" className="mt-1" checked={kind === k} onChange={() => setKind(k)} />
+      <span className="min-w-0 flex-1">
+        <span className="block text-sm">{label}</span>
+        <span className="block text-xs text-muted-foreground">{about}</span>
+      </span>
+    </label>
+  );
+
+  return (
+    <Dialog open onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-lg">
+        <DialogHeader>
+          <DialogTitle>SSH setup for {machine}</DialogTitle>
+          <DialogDescription>
+            thel logs in with no prompt, so a key with a passphrase works only
+            from your SSH agent.
+          </DialogDescription>
+        </DialogHeader>
+        <label className="flex items-center gap-2 text-sm">
+          <span className="w-12 shrink-0">Port</span>
+          <input
+            value={port}
+            onChange={(e) => setPort(e.target.value)}
+            inputMode="numeric"
+            placeholder="From your SSH config, or 22"
+            aria-label="Port"
+            spellCheck={false}
+            className={cn(inputClass, "min-w-0 flex-1 font-mono")}
+          />
+        </label>
+        {portBad && <p className="text-xs text-destructive">A port is a number from 1 to 65535.</p>}
+        <fieldset className="min-w-0 space-y-3">
+          <legend className="mb-2 text-sm font-medium">Key</legend>
+          {option(
+            "ssh",
+            "Your SSH setup",
+            <>
+              As <code className="font-mono">ssh {machine}</code> logs in, from your SSH config and agent.
+            </>,
+          )}
+          {option("file", "A key of yours", "One ssh would not pick on its own.")}
+          {kind === "file" && (
+            <div className="space-y-1 pl-6">
+              <div className="flex gap-2">
+                <input
+                  autoFocus
+                  value={path}
+                  onChange={(e) => setPath(e.target.value)}
+                  onKeyDown={(e) => e.key === "Enter" && file && !portBad && void save()}
+                  placeholder="~/.ssh/id_ed25519"
+                  aria-label="Key file"
+                  spellCheck={false}
+                  className={cn(inputClass, "min-w-0 flex-1 font-mono")}
+                />
+                {keys.length > 0 && (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="outline" size="sm">
+                        Your keys <ChevronDown className="size-3.5" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end" aria-label="Your keys" className="max-w-[min(28rem,90vw)]">
+                      {keys.map((k) => (
+                        <DropdownMenuItem
+                          key={k.path}
+                          data-testid="ssh-key"
+                          aria-label={`Use ${k.path}`}
+                          onSelect={() => setPath(k.path)}
+                        >
+                          <span className="min-w-0">
+                            <span className="block truncate font-mono text-sm">{k.path.replace(/^.*\//, "")}</span>
+                            <span className="block truncate text-xs text-muted-foreground">
+                              {k.kind.replace(/@openssh\.com$/, "")}
+                              {k.comment && ` · ${k.comment}`}
+                              {k.touch && " · needs a touch, which thel can't ask for"}
+                            </span>
+                          </span>
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                )}
+                <Button variant="outline" size="sm" onClick={() => void browse()}>
+                  Browse…
+                </Button>
+              </div>
+              {file.endsWith(".pub") && (
+                <p className="text-xs text-destructive">
+                  That is the public half, which goes on the other computer. Pick the
+                  file without .pub.
+                </p>
+              )}
+              {keys.find((k) => k.path === file)?.touch && (
+                <p className="text-xs text-destructive">
+                  A security key needs a touch on each login, which thel can't ask for. Use thel's own key.
+                </p>
+              )}
+            </div>
+          )}
+          {option(
+            "own",
+            "thel's own key",
+            own
+              ? "A key for thel alone, which can only run thel there."
+              : "A key for thel alone, for when yours needs a prompt or a touch. Not set up yet.",
+          )}
+          {kind === "own" && (
+            <div className="pl-6">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={portBad}
+                onClick={() =>
+                  void setMachineSsh(machine, settings("own")).then(() => setUpKey(machine), (e) => setError(String(e)))
+                }
+              >
+                {own ? "Install key again" : "Set up key"}
+              </Button>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Makes the key and puts it on {machine} from a terminal tab, where ssh can ask you to log in.
+              </p>
+            </div>
+          )}
+        </fieldset>
+        {error && (
+          <p role="alert" className="break-words text-xs text-destructive">
+            {error}
+          </p>
+        )}
+        <DialogFooter>
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            size="sm"
+            onClick={() => void save()}
+            disabled={portBad || (kind === "file" && (!file || file.endsWith(".pub")))}
+          >
+            Save
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

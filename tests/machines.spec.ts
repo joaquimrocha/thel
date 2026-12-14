@@ -30,8 +30,8 @@ test("Settings > Machines adds, tests and removes a machine", async ({ page }) =
 
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByRole("status")).toHaveText("mac: Permission denied (publickey).");
-  await expect(page.getByTestId("machine-hint")).toHaveText(/Set up key/);
-  await expect(page.getByRole("button", { name: "Set up key" })).toBeVisible();
+  await expect(page.getByTestId("machine-hint")).toHaveText(/SSH setup/);
+  await expect(page.getByRole("button", { name: "SSH setup" })).toBeVisible();
   await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByRole("status")).toHaveText("Connected to thel 0.9.0");
@@ -320,11 +320,62 @@ test("Set up key puts thel's key on the machine from a terminal tab here", async
   await page.keyboard.press("Control+Comma");
   await page.getByRole("tab", { name: "Machines" }).click();
   await page.getByRole("button", { name: "More for mac" }).click();
-  await page.getByRole("menuitem", { name: "Set up key" }).click();
+  await page.getByRole("menuitem", { name: "SSH setup" }).click();
+  await page.getByRole("radio", { name: /thel's own key/ }).check();
+  await page.getByRole("button", { name: "Set up key" }).click();
   await expect(page.getByRole("tab", { name: "Machines" })).toHaveCount(0);
+  expect((await mock(page)).machineSsh.key).toEqual({ kind: "own" });
   const tab = page.getByTestId("terminal-tab").filter({ hasText: "Set up mac" });
   await expect(tab).toBeVisible();
   const id = (await tab.getAttribute("data-tab-id"))!;
   await expect.poll(async () => JSON.stringify((await mock(page)).spawns?.[id])).toContain("thel-key-setup");
   expect((await mock(page)).spawns[id].machine).toBeUndefined();
+});
+
+test("SSH setup picks the port and key thel logs in to a machine with", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page, {
+    sshKeys: [
+      { path: "/home/me/.ssh/id_ed25519", kind: "ssh-ed25519", comment: "me@laptop", touch: false },
+      { path: "/home/me/.ssh/id_sk", kind: "sk-ssh-ed25519@openssh.com", comment: "", touch: true },
+    ],
+  });
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Machines" }).click();
+  await page.getByRole("button", { name: "More for mac" }).click();
+  await page.getByRole("menuitem", { name: "SSH setup" }).click();
+  const dialog = page.getByRole("dialog", { name: "SSH setup for mac" });
+  await expect(dialog.getByRole("radio", { name: /Your SSH setup/ })).toBeChecked();
+  const save = dialog.getByRole("button", { name: "Save" });
+
+  await dialog.getByLabel("Port").fill("99999");
+  await expect(save).toBeDisabled();
+  await dialog.getByLabel("Port").fill("2222");
+
+  await dialog.getByRole("radio", { name: /A key of yours/ }).check();
+  await expect(save).toBeDisabled();
+  const file = dialog.getByRole("textbox", { name: "Key file" });
+  await file.fill("keys/thel");
+  await save.click();
+  await expect(dialog.getByRole("alert")).toHaveText(/full path/);
+  await file.fill("/home/me/.ssh/id_ed25519.pub");
+  await expect(dialog.getByText(/public half/)).toBeVisible();
+  await expect(save).toBeDisabled();
+
+  await dialog.getByRole("button", { name: "Your keys" }).click();
+  await expect(page.getByTestId("ssh-key")).toHaveCount(2);
+  await page.getByRole("menuitem", { name: "Use /home/me/.ssh/id_sk" }).click();
+  await expect(dialog.getByText(/needs a touch on each login/)).toBeVisible();
+
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.pickedFolder = "/home/me/.ssh/work.pub"));
+  await dialog.getByRole("button", { name: "Browse…" }).click();
+  await expect(file).toHaveValue("/home/me/.ssh/work");
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect((await mock(page)).machineSsh).toMatchObject({ key: { kind: "file", path: "/home/me/.ssh/work" }, port: 2222 });
+
+  await page.getByRole("button", { name: "More for mac" }).click();
+  await page.getByRole("menuitem", { name: "SSH setup" }).click();
+  await expect(file).toHaveValue("/home/me/.ssh/work");
+  await expect(dialog.getByLabel("Port")).toHaveValue("2222");
 });

@@ -136,6 +136,47 @@ async fn machine_key_setup(target: String) -> Result<(), String> {
     Err("remote machines need the session daemon, which this platform lacks".into())
 }
 
+/// How thel logs in to `target` (daemon::machine_ssh).
+#[cfg(unix)]
+#[tauri::command]
+async fn machine_ssh(target: String) -> Result<daemon::MachineSsh, String> {
+    blocking(move || daemon::machine_ssh(&target)).await
+}
+
+/// Sets how thel logs in to `target` (daemon::set_machine_ssh).
+#[cfg(unix)]
+#[tauri::command]
+async fn set_machine_ssh(target: String, settings: daemon::SshSettings) -> Result<(), String> {
+    blocking(move || daemon::set_machine_ssh(&target, settings)).await
+}
+
+/// The key pairs in the user's ~/.ssh (daemon::ssh_keys).
+#[cfg(unix)]
+#[tauri::command]
+async fn ssh_keys() -> Vec<daemon::SshKey> {
+    blocking(daemon::ssh_keys).await
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+async fn machine_ssh(target: String) -> Result<(), String> {
+    let _ = target;
+    Err("remote machines need the session daemon, which this platform lacks".into())
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+async fn set_machine_ssh(target: String, settings: serde_json::Value) -> Result<(), String> {
+    let _ = (target, settings);
+    Err("remote machines need the session daemon, which this platform lacks".into())
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+async fn ssh_keys() -> Vec<()> {
+    vec![]
+}
+
 /// Reaches thel on the machine at SSH target `target` and returns its version.
 #[tauri::command]
 async fn test_machine(target: String) -> Result<String, String> {
@@ -1088,6 +1129,9 @@ pub fn run() {
             test_machine,
             tailnet_machines,
             machine_key_setup,
+            machine_ssh,
+            set_machine_ssh,
+            ssh_keys,
             connect_machine,
             session_usage,
             stop_port_process,

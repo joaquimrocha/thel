@@ -208,6 +208,34 @@ export interface KeySetup {
  * install it there. thel uses it for that machine from then on. */
 export const machineKeySetup = (target: string) => invoke<KeySetup>("machine_key_setup", { target });
 
+/** The key thel logs in to a machine with: what ssh picks from the user's
+ * config and agent, thel's own key, or a key file. */
+export type KeyChoice = { kind: "ssh" } | { kind: "own" } | { kind: "file"; path: string };
+
+/** How thel logs in to a machine: the key, the port (null for ssh's), and
+ * whether thel's own key for it exists. */
+export const machineSsh = (target: string) =>
+  invoke<{ key: KeyChoice; port: number | null; own: boolean }>("machine_ssh", { target });
+
+/** Makes thel log in to `target` this way from now on. Rejects when a key
+ * file does not exist. */
+export const setMachineSsh = (target: string, settings: { key: KeyChoice; port: number | null }) =>
+  invoke<void>("set_machine_ssh", { target, settings });
+
+/** A key pair in the user's ~/.ssh. */
+export interface SshKey {
+  /** The private half. */
+  path: string;
+  /** Its type, as in the public half: ssh-ed25519, sk-ssh-ed25519@openssh.com… */
+  kind: string;
+  comment: string;
+  /** A security key, which needs a touch on each login. */
+  touch: boolean;
+}
+
+/** The key pairs in ~/.ssh. */
+export const sshKeys = () => invoke<SshKey[]>("ssh_keys");
+
 /** A computer on the tailnet that could run thel. */
 export interface TailnetMachine {
   /** Its MagicDNS name, which ssh takes as a host. */

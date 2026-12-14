@@ -22,9 +22,24 @@ host `ssh` can log in to.
    says what to do next.
 
 thel's logins can't ask anything: no password, passphrase, touch or "trust
-this host?". If your key works only with one of those, use **Set up key**,
-in the machine's menu or beside the hint after a failed test. It makes a
-key for thel alone, with no passphrase, in thel's config folder
+this host?". **SSH setup**, in the machine's menu or beside the hint after
+a failed test, sets how thel logs in:
+
+- **Port**, when not the one in `~/.ssh/config` or 22.
+- **Your SSH setup**: the key `ssh <host>` picks from `~/.ssh/config` and
+  the agent. The default.
+- **A key of yours**: one ssh would not pick on its own, typed, browsed
+  for, or picked from **Your keys**, the pairs in `~/.ssh`. thel passes it
+  with `-i` and `IdentitiesOnly`. It needs no passphrase, or is in the
+  agent. A security key needs a touch, so it can't work.
+- **thel's own key**, with **Set up key**: for a key that works only with
+  a prompt or a touch.
+
+A change stops thel's shared SSH connection to the host from taking new
+logins; sessions already open keep theirs. The settings live in thel's
+config folder (`machine-keys/<host>.json`).
+
+Set up key makes a key for thel alone, with no passphrase, in thel's config folder
 (`machine-keys/<host>`), and opens a terminal tab here that adds it to the
 machine's `~/.ssh/authorized_keys`. In that tab ssh asks what it needs,
 once. thel then uses this key for that host, and nothing else changes in
@@ -173,9 +188,10 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
   sessions working.
 - Machines are a list of SSH targets, shared by every profile, as
   sessions move between profiles. The target is the name: a
-  `~/.ssh/config` host is already short. No passwords, ever; a key only
-  as thel's own, made by Set up key, which the machine limits to the
-  bridge.
+  `~/.ssh/config` host is already short. No passwords, ever. A key
+  either comes from the user's SSH setup, is a key file picked in SSH
+  setup, or is thel's own, made by Set up key, which the machine limits
+  to the bridge.
 - New session dialog: a machine picker next to the folder field. The
   folder is a full remote path typed as text, or empty for the remote
   home. No completion, browsing or git there.
