@@ -871,7 +871,7 @@ export function SettingsDialog() {
           defaultValue={settingsTab}
           onValueChange={() => setQuery("")}
           orientation="vertical"
-          className="flex gap-5"
+          className="flex min-w-0 gap-5"
         >
           <TabsList
             onClick={() => setQuery("")}
@@ -893,7 +893,7 @@ export function SettingsDialog() {
 
           <div
             data-testid="settings-tab-content"
-            className="thin-scrollbar h-[min(30rem,60vh)] flex-1 overflow-y-auto"
+            className="thin-scrollbar h-[min(30rem,60vh)] min-w-0 flex-1 overflow-y-auto"
           >
             <Query.Provider value={q}>
               {q ? (
