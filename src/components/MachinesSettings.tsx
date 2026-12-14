@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { Trash2 } from "lucide-react";
+import { ChevronDown, Ellipsis, KeyRound, Trash2 } from "lucide-react";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
 import { ActionTooltip } from "./ActionTooltip";
 import { usePrefs } from "@/store/prefs";
@@ -71,54 +72,70 @@ export function MachinesSettings() {
   return (
     <div className="space-y-3">
       <p className="text-sm text-muted-foreground">
-        Open sessions that run on another computer. thel connects with your
-        own <code className="font-mono">ssh</code> and{" "}
-        <code className="font-mono">~/.ssh/config</code>, so the key must work
-        without a prompt. If yours needs a passphrase or a touch, Set up key
-        makes one for thel that can only start thel there. The other computer
-        needs the same version of thel.
+        Open sessions that run on another computer with the same version of
+        thel. thel logs in with your own <code className="font-mono">ssh</code>,
+        which must work without a prompt.
       </p>
       <ul className="space-y-2">
-        {machines.map((m) => (
-          <li key={m} data-testid="machine-row" className="space-y-1">
-            <div className="flex items-center gap-2">
-              <span className="min-w-0 flex-1 truncate font-mono text-sm">{m}</span>
-              <Button variant="outline" size="sm" onClick={() => test(m)}>
-                Test connection
-              </Button>
-              <ActionTooltip label="Make a key for thel alone, and put it on this machine from a terminal tab">
-                <Button variant="ghost" size="sm" onClick={() => void setUpKey(m)}>
-                  Set up key
+        {machines.map((m) => {
+          const hint = tests[m]?.ok === false ? sshHint(tests[m].text) : null;
+          return (
+            <li key={m} data-testid="machine-row" className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="min-w-0 flex-1 truncate font-mono text-sm" title={m}>
+                  {m}
+                </span>
+                <Button variant="outline" size="sm" onClick={() => test(m)}>
+                  Test connection
                 </Button>
-              </ActionTooltip>
-              <Button
-                variant="ghost"
-                size="icon"
-                className="size-8"
-                aria-label={`Remove ${m}`}
-                onClick={() => setMachines(machines.filter((x) => x !== m))}
-              >
-                <Trash2 className="size-4" />
-              </Button>
-            </div>
-            {tests[m] && (
-              <p
-                role="status"
-                className={cn(
-                  "whitespace-pre-wrap text-xs",
-                  tests[m].ok === false ? "text-destructive" : "text-muted-foreground",
-                )}
-              >
-                {tests[m].text}
-              </p>
-            )}
-            {tests[m]?.ok === false && sshHint(tests[m].text) && (
-              <p data-testid="machine-hint" className="text-xs">
-                {sshHint(tests[m].text)}
-              </p>
-            )}
-          </li>
-        ))}
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button variant="ghost" size="icon" className="size-8" aria-label={`More for ${m}`}>
+                      <Ellipsis className="size-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    <DropdownMenuItem onSelect={() => void setUpKey(m)}>
+                      <span className="flex items-center gap-2">
+                        <KeyRound className="size-4" /> Set up key
+                      </span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setMachines(machines.filter((x) => x !== m))}>
+                      <span className="flex items-center gap-2">
+                        <Trash2 className="size-4" /> Remove
+                      </span>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+              {tests[m] && (
+                <p
+                  role="status"
+                  className={cn(
+                    "whitespace-pre-wrap break-words text-xs",
+                    tests[m].ok === false ? "text-destructive" : "text-muted-foreground",
+                  )}
+                >
+                  {tests[m].text}
+                </p>
+              )}
+              {hint && (
+                <div className="flex items-start gap-2">
+                  <p data-testid="machine-hint" className="min-w-0 flex-1 text-xs">
+                    {hint}
+                  </p>
+                  {hint.includes("Set up key") && (
+                    <ActionTooltip label="Make a key for thel alone, and put it on this machine from a terminal tab">
+                      <Button variant="outline" size="sm" onClick={() => void setUpKey(m)}>
+                        Set up key
+                      </Button>
+                    </ActionTooltip>
+                  )}
+                </div>
+              )}
+            </li>
+          );
+        })}
       </ul>
       <div className="flex items-center gap-2">
         <input
@@ -129,45 +146,52 @@ export function MachinesSettings() {
           placeholder="mac, or user@host"
           aria-label="SSH host"
           ref={input}
-          className={cn(inputClass, "flex-1 font-mono")}
+          className={cn(inputClass, "min-w-0 flex-1 font-mono")}
         />
+        {offered.length > 0 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm">
+                From tailnet <ChevronDown className="size-3.5" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              aria-label="On your tailnet"
+              className="max-w-[min(28rem,90vw)]"
+              // Back to the field, so a user name can go in front.
+              onCloseAutoFocus={(e) => {
+                e.preventDefault();
+                input.current?.focus();
+              }}
+            >
+              {offered.map((m) => (
+                <DropdownMenuItem
+                  key={m.host}
+                  data-testid="tailnet-machine"
+                  aria-label={`Use ${m.name}`}
+                  onSelect={() => setTarget(m.host)}
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={cn("size-2 shrink-0 rounded-full", m.online ? "bg-emerald-500" : "bg-muted-foreground/40")}
+                      title={m.online ? "Online" : "Offline"}
+                    />
+                    <span className="truncate">{m.name}</span>
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground">
+                    {m.os === "macOS" ? "Mac" : "Linux"} · {m.host}
+                  </span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
         <Button variant="outline" size="sm" onClick={add} disabled={!typed || !!problem}>
           Add machine
         </Button>
       </div>
       {problem && <p className="text-xs text-destructive">{problem}</p>}
-      {offered.length > 0 && (
-        <section aria-label="On your tailnet" className="space-y-1 pt-2">
-          <h3 className="text-xs font-medium text-muted-foreground">On your tailnet</h3>
-          {offered.map((m) => (
-            <div key={m.host} data-testid="tailnet-machine" className="flex items-center gap-2 text-sm">
-              <span
-                className={cn("size-2 shrink-0 rounded-full", m.online ? "bg-emerald-500" : "bg-muted-foreground/40")}
-                title={m.online ? "Online" : "Offline"}
-              />
-              <span className="min-w-0 flex-1 truncate">
-                {m.name} <span className="text-xs text-muted-foreground">{m.os === "macOS" ? "Mac" : "Linux"} · {m.host}</span>
-              </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                aria-label={`Use ${m.name}`}
-                onClick={() => {
-                  // Into the field rather than the list, so a different user
-                  // name can go in front of it first.
-                  setTarget(m.host);
-                  input.current?.focus();
-                }}
-              >
-                Use
-              </Button>
-            </div>
-          ))}
-          <p className="text-xs text-muted-foreground">
-            ssh logs in with your user name here; put another in front, as in user@host, if it differs there.
-          </p>
-        </section>
-      )}
       {tailnet.error && !/not installed/.test(tailnet.error) && (
         <p className="text-xs text-muted-foreground">Can't list your tailnet's computers: {tailnet.error}</p>
       )}

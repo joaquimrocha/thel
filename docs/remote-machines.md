@@ -15,19 +15,20 @@ host `ssh` can log in to.
    `/Applications/thel.app/Contents/MacOS`, or on the PATH of a
    non-interactive SSH shell.
 3. In **Settings > Machines**, add the host, the same name you give `ssh`.
-   With Tailscale, **On your tailnet** lists its Linux and Mac computers;
-   **Use** puts one in the field. ssh logs in with your user name here, so
-   put another in front (`user@host`) if it differs there.
+   With Tailscale, **From tailnet** lists its Linux and Mac computers and
+   puts the one you pick in the field. ssh logs in with your user name
+   here, so put another in front (`user@host`) if it differs there.
 4. Press **Test connection**. When it fails, a line under ssh's message
    says what to do next.
 
 thel's logins can't ask anything: no password, passphrase, touch or "trust
-this host?". If your key works only with one of those, press **Set up
-key**. It makes a key for thel alone, with no passphrase, in thel's config
-folder (`machine-keys/<host>`), and opens a terminal tab here that adds it
-to the machine's `~/.ssh/authorized_keys`. In that tab ssh asks what it
-needs, once. thel then uses this key for that host, and nothing else
-changes in `~/.ssh`.
+this host?". If your key works only with one of those, use **Set up key**,
+in the machine's menu or beside the hint after a failed test. It makes a
+key for thel alone, with no passphrase, in thel's config folder
+(`machine-keys/<host>`), and opens a terminal tab here that adds it to the
+machine's `~/.ssh/authorized_keys`. In that tab ssh asks what it needs,
+once. thel then uses this key for that host, and nothing else changes in
+`~/.ssh`.
 
 On the machine the key can only start `thel bridge`, with no forwarding
 and no terminal of its own (`restrict,command=...`). Whoever can read the

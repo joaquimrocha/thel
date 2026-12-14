@@ -31,11 +31,13 @@ test("Settings > Machines adds, tests and removes a machine", async ({ page }) =
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByRole("status")).toHaveText("mac: Permission denied (publickey).");
   await expect(page.getByTestId("machine-hint")).toHaveText(/Set up key/);
+  await expect(page.getByRole("button", { name: "Set up key" })).toBeVisible();
   await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByRole("status")).toHaveText("Connected to thel 0.9.0");
 
-  await page.getByRole("button", { name: "Remove mac" }).click();
+  await page.getByRole("button", { name: "More for mac" }).click();
+  await page.getByRole("menuitem", { name: "Remove" }).click();
   await expect(page.getByTestId("machine-row")).toHaveCount(0);
 });
 
@@ -292,13 +294,14 @@ test("Settings > Machines offers the tailnet's computers", async ({ page }) => {
   });
   await page.keyboard.press("Control+Comma");
   await page.getByRole("tab", { name: "Machines" }).click();
+  await page.getByRole("button", { name: "From tailnet" }).click();
   await expect(page.getByTestId("tailnet-machine")).toHaveCount(1);
-  await page.getByRole("button", { name: "Use laptop" }).click();
+  await page.getByRole("menuitem", { name: "Use laptop" }).click();
   const host = page.getByLabel("SSH host");
   await expect(host).toHaveValue("laptop.tail0.ts.net");
   await expect(host).toBeFocused();
   await host.press("Enter");
-  await expect(page.getByTestId("tailnet-machine")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "From tailnet" })).toHaveCount(0);
 });
 
 test("without Tailscale, Settings > Machines offers nothing", async ({ page }) => {
@@ -306,7 +309,7 @@ test("without Tailscale, Settings > Machines offers nothing", async ({ page }) =
   await page.keyboard.press("Control+Comma");
   await page.getByRole("tab", { name: "Machines" }).click();
   await expect(page.getByLabel("SSH host")).toBeVisible();
-  await expect(page.getByText("On your tailnet")).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "From tailnet" })).toHaveCount(0);
   await expect(page.getByText(/Can't list/)).toHaveCount(0);
 });
 
@@ -316,7 +319,8 @@ test("Set up key puts thel's key on the machine from a terminal tab here", async
   await createSession(page);
   await page.keyboard.press("Control+Comma");
   await page.getByRole("tab", { name: "Machines" }).click();
-  await page.getByRole("button", { name: "Set up key" }).click();
+  await page.getByRole("button", { name: "More for mac" }).click();
+  await page.getByRole("menuitem", { name: "Set up key" }).click();
   await expect(page.getByRole("tab", { name: "Machines" })).toHaveCount(0);
   const tab = page.getByTestId("terminal-tab").filter({ hasText: "Set up mac" });
   await expect(tab).toBeVisible();
