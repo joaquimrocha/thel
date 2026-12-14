@@ -123,7 +123,7 @@ const OUTPUT: u8 = 1; // d→c: [u16 LE id_len][id][raw bytes]
 const INPUT: u8 = 2; // c→d: [u16 LE id_len][id][raw bytes]
 
 fn build_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+    crate::version()
 }
 
 pub fn is_daemon_arg() -> bool {

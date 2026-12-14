@@ -1007,6 +1007,16 @@ mod tests {
     }
 }
 
+/// The release version and, when built from git, the commit, as in
+/// "0.9.0 (9ccf29d8)". `thel --version` prints it, and a window shows the
+/// one a machine runs.
+pub fn version() -> String {
+    match env!("THEL_COMMIT") {
+        "" => env!("THEL_VERSION").to_string(),
+        commit => format!("{} ({commit})", env!("THEL_VERSION")),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // CLI dispatch, handled before any GUI/daemon work so these exit immediately.
@@ -1040,7 +1050,7 @@ pub fn run() {
             return;
         }
         Some("-V" | "--version") => {
-            println!("thel {}", env!("CARGO_PKG_VERSION"));
+            println!("thel {}", version());
             return;
         }
         _ => {}
