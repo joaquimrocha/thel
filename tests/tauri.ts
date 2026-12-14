@@ -45,6 +45,10 @@ export interface MockConfig {
   machineError?: string;
   // tailnet_machines' answer (default: Tailscale is not installed).
   tailnet?: { host: string; name: string; os: string; online: boolean }[];
+  // What machine_ssh answers; set_machine_ssh changes it.
+  machineSsh?: { key?: { kind: string; path?: string }; port?: number | null; own?: boolean };
+  // ssh_keys' answer (default: none).
+  sshKeys?: { path: string; kind: string; comment: string; touch: boolean }[];
   // Folder returned by the "Browse for folder" dialog (null = cancelled).
   pickedFolder?: string;
   // Directory completions returned by complete_dir.
@@ -217,6 +221,17 @@ function install(config: MockConfig) {
         return "0.9.0";
       case "machine_key_setup":
         return { key: `/cfg/machine-keys/${args.target}`, command: ["sh", "-c", "printf '%s' \"$1\" | ssh -- \"$2\"", "thel-key-setup", "restrict ssh-ed25519 AAA", args.target] };
+      case "machine_ssh":
+        return { key: { kind: "ssh" }, port: null, own: false, ...m.machineSsh };
+      case "set_machine_ssh": {
+        const settings = args.settings as NonNullable<MockConfig["machineSsh"]>;
+        if (settings.key?.kind === "file" && !settings.key.path?.startsWith("/"))
+          throw `${settings.key.path}: give the key file's full path`;
+        m.machineSsh = { ...m.machineSsh, ...settings };
+        return null;
+      }
+      case "ssh_keys":
+        return m.sshKeys ?? [];
       case "tailnet_machines":
         if (!m.tailnet) throw "Tailscale is not installed";
         return m.tailnet;

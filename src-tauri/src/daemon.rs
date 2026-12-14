@@ -3036,6 +3036,13 @@ fn link_lost(machine: &str, routes: &Arc<Mutex<HashMap<String, Channel<TermMsg>>
             None
         }
     };
+    if gone.is_some() {
+        // The shared connection under a dead link is dead too, but lives on
+        // until ssh's keepalive gives up, and the next connect would wait on
+        // it.
+        let target = machine.to_string();
+        std::thread::spawn(move || control_shared_ssh(&target, "exit"));
+    }
     drop(gone);
     if let Some(sent) = SENT_KILLS.lock().remove(machine) {
         let again = sent.into_iter().filter(|(_, at)| at.elapsed() < 2 * LINK_SILENCE).map(|(id, _)| id);
@@ -3160,9 +3167,168 @@ fn machine_key_in(dir: &Path, target: &str) -> PathBuf {
     dir.join(target.chars().map(|c| if c.is_ascii_alphanumeric() || "._@-".contains(c) { c } else { '_' }).collect::<String>())
 }
 
-/// thel's own key for `target`, once one was set up.
-fn machine_key(target: &str) -> Option<PathBuf> {
-    MACHINE_KEYS.get().map(|d| machine_key_in(d, target)).filter(|k| k.exists())
+/// The key thel logs in to a machine with: what ssh picks from the user's
+/// config and agent, thel's own key (see machine_key_setup), or a key file.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+#[serde(tag = "kind", content = "path", rename_all = "lowercase")]
+pub enum KeyChoice {
+    Ssh,
+    Own,
+    File(String),
+}
+
+/// How thel logs in to a machine: the key, and a port when not ssh's.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Default)]
+pub struct SshSettings {
+    /// None when never chosen: thel's own key once it exists, else ssh's.
+    #[serde(default)]
+    pub key: Option<KeyChoice>,
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
+/// A machine's SSH settings, with the key resolved, and whether thel's own
+/// key for it exists.
+#[derive(Serialize, Debug)]
+pub struct MachineSsh {
+    key: KeyChoice,
+    port: Option<u16>,
+    own: bool,
+}
+
+fn settings_file_in(dir: &Path, target: &str) -> PathBuf {
+    let mut p = machine_key_in(dir, target).into_os_string();
+    p.push(".json");
+    p.into()
+}
+
+fn ssh_settings_in(dir: &Path, target: &str) -> SshSettings {
+    let mut s: SshSettings = std::fs::read(settings_file_in(dir, target))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    if s.key.is_none() {
+        s.key = Some(if machine_key_in(dir, target).exists() { KeyChoice::Own } else { KeyChoice::Ssh });
+    }
+    s
+}
+
+/// Saves `s` for `target`. A key file may start with `~/` and must exist.
+fn set_ssh_settings_in(dir: &Path, target: &str, mut s: SshSettings) -> Result<(), String> {
+    if target.is_empty() || target.starts_with('-') || target.chars().any(char::is_whitespace) {
+        return Err(format!("not an SSH host: {target:?}"));
+    }
+    if s.port == Some(0) {
+        return Err("port 0 is not a port".into());
+    }
+    if let Some(KeyChoice::File(p)) = &s.key {
+        let p = p.trim();
+        let p = match p.strip_prefix("~/") {
+            Some(rest) => format!("{}/{rest}", std::env::var("HOME").map_err(|_| "HOME is not set")?),
+            None => p.to_string(),
+        };
+        if !p.starts_with('/') {
+            return Err(format!("{p}: give the key file's full path"));
+        }
+        if !Path::new(&p).is_file() {
+            return Err(format!("{p}: no such file"));
+        }
+        s.key = Some(KeyChoice::File(p));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    let json = serde_json::to_vec(&s).map_err(|e| e.to_string())?;
+    std::fs::write(settings_file_in(dir, target), json).map_err(|e| format!("can't save the SSH settings: {e}"))
+}
+
+/// The ssh options that log in to `target` as its settings say: the port,
+/// and the key file, if any.
+fn ssh_login_args(target: &str) -> Vec<String> {
+    let Some(dir) = MACHINE_KEYS.get() else { return vec![] };
+    let s = ssh_settings_in(dir, target);
+    let mut args = vec![];
+    if let Some(port) = s.port {
+        args.extend(["-p".to_string(), port.to_string()]);
+    }
+    let key = match s.key {
+        Some(KeyChoice::Own) => Some(machine_key_in(dir, target)).filter(|k| k.exists()),
+        Some(KeyChoice::File(p)) => Some(p.into()),
+        _ => None,
+    };
+    if let Some(key) = key {
+        args.extend(["-o".into(), "IdentitiesOnly=yes".into(), "-i".into(), key.display().to_string()]);
+    }
+    args
+}
+
+/// `target`'s SSH settings (see SshSettings).
+pub fn machine_ssh(target: &str) -> Result<MachineSsh, String> {
+    let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
+    let s = ssh_settings_in(dir, target);
+    Ok(MachineSsh { key: s.key.unwrap_or(KeyChoice::Ssh), port: s.port, own: machine_key_in(dir, target).exists() })
+}
+
+/// Makes thel log in to `target` as `s` says from now on. A shared
+/// connection already open keeps its login, so it stops taking new ones.
+pub fn set_machine_ssh(target: &str, s: SshSettings) -> Result<(), String> {
+    let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
+    // The shared connection's path depends on the port, so stop it first.
+    control_shared_ssh(target, "stop");
+    set_ssh_settings_in(dir, target, s)
+}
+
+/// Sends `op` ("stop" or "exit", see ssh's -O) to the shared SSH connection
+/// to `target`. Fails when none is open, which is fine.
+fn control_shared_ssh(target: &str, op: &str) {
+    if dir_is_safe(&runtime_dir()) {
+        let _ = std::process::Command::new("ssh")
+            .args(["-O", op, "-o", "BatchMode=yes", "-o"])
+            .arg(format!("ControlPath={}", runtime_dir().join("ssh-%C").display()))
+            .args(ssh_login_args(target))
+            .arg("--")
+            .arg(target)
+            .output();
+    }
+}
+
+/// A key pair in the user's `~/.ssh`: the private half's path, its type, its
+/// comment, and whether it needs a touch (a security key).
+#[derive(Serialize, Debug, PartialEq)]
+pub struct SshKey {
+    path: String,
+    kind: String,
+    comment: String,
+    touch: bool,
+}
+
+/// The key pairs in `~/.ssh`: each file with a `.pub` beside it.
+pub fn ssh_keys() -> Vec<SshKey> {
+    std::env::var("HOME").map(|h| ssh_keys_in(&Path::new(&h).join(".ssh"))).unwrap_or_default()
+}
+
+fn ssh_keys_in(dir: &Path) -> Vec<SshKey> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+    let mut keys: Vec<SshKey> = entries
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            let private = PathBuf::from(path.to_str()?.strip_suffix(".pub")?);
+            let public = std::fs::read_to_string(&path).ok()?;
+            if !private.is_file() {
+                return None;
+            }
+            let mut fields = public.split_whitespace();
+            let kind = fields.next()?.to_string();
+            fields.next()?;
+            Some(SshKey {
+                path: private.display().to_string(),
+                touch: kind.starts_with("sk-"),
+                kind,
+                comment: fields.collect::<Vec<_>>().join(" "),
+            })
+        })
+        .collect();
+    keys.sort_by(|a, b| a.path.cmp(&b.path));
+    keys
 }
 
 /// What setting up thel's key for a machine takes: the key's file, and the
@@ -3177,8 +3343,9 @@ pub struct KeySetup {
 }
 
 // Reads the authorized_keys line from stdin on the machine and adds it,
-// unless it is there already. $1 is the line, $2 the SSH target.
-const INSTALL_SCRIPT: &str = r#"printf '%s\n' "$1" | ssh -o ControlPath=none -- "$2" 'umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && read -r l && { grep -qxF "$l" ~/.ssh/authorized_keys || printf "%s\n" "$l" >> ~/.ssh/authorized_keys; }' && printf '\nDone: thel can now reach %s. Back in thel, press Test connection.\n' "$2""#;
+// unless it is there already. $1 is the line, $2 the SSH target, $3 its
+// port or empty.
+const INSTALL_SCRIPT: &str = r#"printf '%s\n' "$1" | ssh -o ControlPath=none ${3:+-p "$3"} -- "$2" 'umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && read -r l && { grep -qxF "$l" ~/.ssh/authorized_keys || printf "%s\n" "$l" >> ~/.ssh/authorized_keys; }' && printf '\nDone: thel can now reach %s. Back in thel, press Test connection.\n' "$2""#;
 
 /// Makes thel's own key for `target` in `dir`, unless it exists, and says how
 /// to install it there. The key has no passphrase, so thel can log in
@@ -3210,9 +3377,10 @@ fn key_setup_in(dir: &Path, target: &str) -> Result<KeySetup, String> {
     let public = std::fs::read_to_string(format!("{}.pub", key.display()))
         .map_err(|e| format!("can't read the key's public half: {e}"))?;
     let line = format!("restrict,command=\"{BRIDGE_COMMAND}\" {}", public.trim());
+    let port = ssh_settings_in(dir, target).port.map(|p| p.to_string()).unwrap_or_default();
     Ok(KeySetup {
         key: key.display().to_string(),
-        command: ["sh", "-c", INSTALL_SCRIPT, "thel-key-setup", &line, target].map(String::from).into(),
+        command: ["sh", "-c", INSTALL_SCRIPT, "thel-key-setup", &line, target, &port].map(String::from).into(),
     })
 }
 
@@ -3240,9 +3408,7 @@ fn ssh_connect(target: &str) -> Result<Bridged, String> {
         cmd.args(["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o"])
             .arg(format!("ControlPath={}", runtime_dir().join("ssh-%C").display()));
     }
-    if let Some(key) = machine_key(target) {
-        cmd.args(["-o", "IdentitiesOnly=yes", "-i"]).arg(key);
-    }
+    cmd.args(ssh_login_args(target));
     cmd.arg("--").arg(target).arg(BRIDGE_COMMAND
     );
     bridge_over(cmd, BRIDGE_ANSWER).map_err(|e| format!("{target}: {e}"))
@@ -4709,6 +4875,21 @@ mod tests {
         let again = key_setup_in(&keys, "me@laptop.tail0.ts.net").unwrap();
         assert_eq!(first.command, again.command, "an existing key is kept");
         assert!(key_setup_in(&keys, "-oProxyCommand=x").is_err());
+
+        let target = "me@laptop.tail0.ts.net";
+        let key = |t| ssh_settings_in(&keys, t).key.unwrap();
+        assert_eq!(key(target), KeyChoice::Own, "an existing own key is used");
+        set_ssh_settings_in(&keys, target, SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222) }).unwrap();
+        assert_eq!(ssh_settings_in(&keys, target), SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222) });
+        let file = |p: String| SshSettings { key: Some(KeyChoice::File(p)), port: None };
+        assert!(set_ssh_settings_in(&keys, target, file(tmp.join("none").display().to_string())).is_err());
+        assert!(set_ssh_settings_in(&keys, target, file("relative".into())).is_err());
+        set_ssh_settings_in(&keys, target, file(first.key.clone())).unwrap();
+        assert_eq!(key(target), KeyChoice::File(first.key.clone()));
+        assert_eq!(key("other"), KeyChoice::Ssh);
+        let found = ssh_keys_in(&keys);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].path.as_str(), found[0].kind.as_str(), found[0].touch), (first.key.as_str(), "ssh-ed25519", false));
 
         let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
         for _ in 0..2 {
