@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, Check, ChevronDown } from "lucide-react";
+import { ArrowDown, ArrowLeft, Check, ChevronDown } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -154,6 +154,8 @@ export function MobileTerminal({
   const [ended, setEnded] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [selecting, setSelecting] = useState<{ text: string; at: number } | null>(null);
+  // Whether the terminal shows history rather than its latest output.
+  const [scrolledUp, setScrolledUp] = useState(false);
   const selectBox = useRef<HTMLPreElement>(null);
   const [commands, setCommands] = useState(false);
   const [switching, setSwitching] = useState(false);
@@ -273,6 +275,9 @@ export function MobileTerminal({
     refitRef.current = refit;
     const observer = new ResizeObserver(refit);
     const stopTouchScroll = touchScroll(el, t);
+    const where = () => setScrolledUp(t.buffer.active.viewportY < t.buffer.active.baseY);
+    const onScroll = t.onScroll(where);
+    const onWrite = t.onWriteParsed(where);
     observer.observe(el);
 
     // A hidden page lets go of the terminal, so its size stops holding the
@@ -294,6 +299,8 @@ export function MobileTerminal({
       document.removeEventListener("visibilitychange", onVisible);
       observer.disconnect();
       stopTouchScroll();
+      onScroll.dispose();
+      onWrite.dispose();
       onData.dispose();
       onBinary.dispose();
       keyboard?.dispose();
@@ -484,6 +491,16 @@ export function MobileTerminal({
         )}
         {downNote}
         {endedBox}
+        {scrolledUp && !selecting && (
+          <button
+            aria-label="Jump to the latest output"
+            className={`absolute right-3 rounded-full border border-border bg-muted p-2 shadow active:opacity-70 ${banner ? "bottom-16" : "bottom-3"}`}
+            onPointerDown={(e) => e.preventDefault()}
+            onClick={() => term.current?.scrollToBottom()}
+          >
+            <ArrowDown className="size-5" />
+          </button>
+        )}
         {banner && <div className="absolute inset-x-2 bottom-1">{banner}</div>}
       </div>
       {selecting ? (
