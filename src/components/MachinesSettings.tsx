@@ -85,7 +85,11 @@ export function MachinesSettings() {
     const settle = (r: { ok?: boolean; text: string }) => setTests((t) => ({ ...t, [m]: r }));
     settle({ text: "Connecting…" });
     testMachine(m).then(
-      (version) => settle({ ok: true, text: `Connected to thel ${version}` }),
+      ({ there, here }) =>
+        settle({
+          ok: true,
+          text: `Connected to thel ${there}` + (there === here ? "" : `. This computer runs ${here}.`),
+        }),
       (e) => settle({ ok: false, text: String(e) }),
     );
   };

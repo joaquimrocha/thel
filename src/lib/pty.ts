@@ -193,9 +193,10 @@ export const spawnDetached = (command: string, args: string[], cwd?: string) =>
  * Resolves to the thel version there; rejects with why it could not. */
 export const connectMachine = (target: string) => invoke<string>("connect_machine", { target });
 
-/** Reaches thel on the machine at SSH target `target` over SSH, through a
- * shared connection if one is open. Resolves to its version; rejects with what went wrong. */
-export const testMachine = (target: string) => invoke<string>("test_machine", { target });
+/** The thel version on machine `target` and on this computer, reached over
+ * SSH through a shared connection if one is open. Rejects with what went
+ * wrong. */
+export const testMachine = (target: string) => invoke<{ there: string; here: string }>("test_machine", { target });
 
 /** thel's own key for a machine, and the command that puts it there. */
 export interface KeySetup {
