@@ -135,7 +135,71 @@ test("a slow drag scrolls the terminal as far as the finger moved, while output 
   await drag(page, -row * 6, Math.ceil((row * 6) / 2));
   expect(await topLine(page)).toBe(from - 6);
 
+  // Mid-drag, the screen follows the finger by less than a row.
+  await page.waitForTimeout(300);
+  const shift = await page.evaluate(async (px) => {
+    const el = document.querySelector<HTMLElement>(".xterm-screen")!;
+    const at = (y: number) => [new Touch({ identifier: 1, target: el, clientX: 100, clientY: y, pageX: 100, pageY: y })];
+    const send = (type: string, y: number) =>
+      el.dispatchEvent(new TouchEvent(type, { touches: at(y), changedTouches: at(y), bubbles: true, cancelable: true }));
+    send("touchstart", 400);
+    // The first move only sets where the drag starts.
+    send("touchmove", 400);
+    send("touchmove", 400 + px);
+    await new Promise(requestAnimationFrame);
+    return new DOMMatrix(getComputedStyle(el).transform).m42;
+  }, Math.round(row / 3));
+  expect(shift).toBeCloseTo(Math.round(row / 3) - row, 0);
+
   await page.getByRole("button", { name: "Jump to the latest output" }).click();
   await expect(page.locator(".xterm-rows")).toContainText("working");
   await expect(page.getByRole("button", { name: "Jump to the latest output" })).toHaveCount(0);
+});
+
+test("a fling never shows the terminal a row back", async ({ page }) => {
+  await openTerminal(page);
+  await expect(page.locator(".xterm-rows")).toContainText("line 199");
+  const back = await page.evaluate(async () => {
+    const el = document.querySelector<HTMLElement>(".xterm-screen")!;
+    const rows = document.querySelector(".xterm-rows")!;
+    const h = el.clientHeight / rows.children.length;
+    // How far down the buffer the screen shows, in pixels.
+    const pos = () =>
+      Number(/line (\d+)/.exec(rows.children[0].textContent!)?.[1]) * h - new DOMMatrix(getComputedStyle(el).transform).m42;
+    const seen: number[] = [];
+    let on = true;
+    const sample = () => {
+      // After the frame's callbacks, so as it is painted.
+      setTimeout(() => seen.push(pos()), 0);
+      if (on) requestAnimationFrame(sample);
+    };
+    requestAnimationFrame(sample);
+    const at = (y: number) => [new Touch({ identifier: 1, target: el, clientX: 100, clientY: y, pageX: 100, pageY: y })];
+    const send = (type: string, y: number) =>
+      el.dispatchEvent(new TouchEvent(type, { touches: type === "touchend" ? [] : at(y), changedTouches: at(y), bubbles: true, cancelable: true }));
+    send("touchstart", 200);
+    for (let i = 0; i <= 6; i++) {
+      send("touchmove", 200 + i * 20);
+      await new Promise((r) => setTimeout(r, 16));
+    }
+    send("touchend", 320);
+    await new Promise((r) => setTimeout(r, 1500));
+    on = false;
+    return seen.filter((p, i) => i > 0 && p > seen[i - 1] + 0.5).length;
+  });
+  expect(back).toBe(0);
+});
+
+test("a tap on the terminal brings the keyboard back", async ({ page }) => {
+  await openTerminal(page);
+  const focused = await page.evaluate(async () => {
+    const box = document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
+    box.blur();
+    const el = document.querySelector(".xterm-screen")!;
+    const at = [new Touch({ identifier: 1, target: el, clientX: 100, clientY: 300, pageX: 100, pageY: 300 })];
+    el.dispatchEvent(new TouchEvent("touchstart", { touches: at, changedTouches: at, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: at, bubbles: true, cancelable: true }));
+    return document.activeElement === box;
+  });
+  expect(focused).toBe(true);
 });
