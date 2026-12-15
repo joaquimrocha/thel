@@ -4043,6 +4043,10 @@ enum Probe {
     Ready(UnixStream, String),
     /// A daemon is running but speaks a different protocol (incompatible version).
     Skew,
+    /// A daemon took the connection but did not answer within
+    /// [`HELLO_TIMEOUT`]. It still holds the socket, so starting another
+    /// would not help.
+    Silent,
     /// No daemon reachable.
     None,
 }
@@ -4056,8 +4060,6 @@ fn probe_existing() -> Probe {
         build: build_version(),
     })
     .unwrap_or_default();
-    // A daemon that takes the connection but never answers counts as none,
-    // so `thel bridge` reports it instead of hanging.
     if write_frame(&mut stream, CONTROL, &hello).is_err() || stream.set_read_timeout(Some(HELLO_TIMEOUT)).is_err() {
         return Probe::None;
     }
@@ -4069,9 +4071,13 @@ fn probe_existing() -> Probe {
             Some(reply) if reply.protocol != PROTOCOL_VERSION => Probe::Skew,
             _ => Probe::None,
         },
+        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Probe::Silent,
         _ => Probe::None,
     }
 }
+
+/// Why a daemon that is running can't be used: see [`Probe::Silent`].
+const SILENT_DAEMON: &str = "the thel daemon did not answer in 5 s";
 
 fn connect_or_spawn() -> Result<(UnixStream, String), String> {
     match probe_existing() {
@@ -4079,13 +4085,16 @@ fn connect_or_spawn() -> Result<(UnixStream, String), String> {
         // Don't spawn over an incompatible daemon (it holds the socket); the GUI
         // resolves this via the restart prompt.
         Probe::Skew => return Err("thel daemon version mismatch".into()),
+        Probe::Silent => return Err(SILENT_DAEMON.into()),
         Probe::None => {}
     }
     spawn_daemon()?;
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(30));
-        if let Probe::Ready(s, build) = probe_existing() {
-            return Ok((s, build));
+        match probe_existing() {
+            Probe::Ready(s, build) => return Ok((s, build)),
+            Probe::Silent => return Err(SILENT_DAEMON.into()),
+            _ => {}
         }
     }
     Err("thel daemon did not become ready".into())
@@ -4097,11 +4106,14 @@ fn connect_or_spawn() -> Result<(UnixStream, String), String> {
 /// it, handshake included, so a version mismatch reaches that window as is.
 /// Returns the process exit code.
 pub fn bridge() -> i32 {
-    if matches!(probe_existing(), Probe::None) {
-        if let Err(e) = connect_or_spawn() {
-            eprintln!("thel bridge: {e}");
-            return 1;
-        }
+    let ready = match probe_existing() {
+        Probe::None => connect_or_spawn().map(|_| ()),
+        Probe::Silent => Err(SILENT_DAEMON.to_string()),
+        Probe::Ready(..) | Probe::Skew => Ok(()),
+    };
+    if let Err(e) = ready {
+        eprintln!("thel bridge: {e}");
+        return 1;
     }
     let sock = match UnixStream::connect(socket_path()) {
         Ok(s) => s,
@@ -4128,7 +4140,7 @@ pub fn bridge() -> i32 {
                 BRIDGE_QUIET.as_secs()
             );
         } else if !o.load(Ordering::Relaxed) {
-            eprintln!("thel bridge: the thel daemon here did not answer in {} s", BRIDGE_QUIET.as_secs());
+            eprintln!("thel bridge: the thel daemon did not answer in {} s", BRIDGE_QUIET.as_secs());
         }
     });
     let input = Seen(std::fs::File::from(input), came_in);
@@ -4187,7 +4199,7 @@ pub fn check() -> &'static str {
     match probe_existing() {
         Probe::Ready(..) => "ok",
         Probe::Skew => "skew",
-        Probe::None => "none",
+        Probe::Silent | Probe::None => "none",
     }
 }
 

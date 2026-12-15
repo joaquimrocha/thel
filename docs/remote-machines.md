@@ -151,8 +151,9 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
   what ssh printed.
 - `thel bridge` prints why it is stuck when either side stays quiet for
   8 s: nothing came in over SSH (a shell startup file read the input), or
-  the daemon there did not answer. Its probe of that daemon gives up after
-  5 s instead of hanging.
+  the daemon there did not answer. A daemon that takes the bridge's
+  connection but does not answer its probe in 5 s makes the bridge exit
+  with that message; a second daemon could not take the socket anyway.
 
 ### Install and versions
 
