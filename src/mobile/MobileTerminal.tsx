@@ -671,68 +671,124 @@ function touchScroll(el: HTMLElement, t: Terminal): () => void {
   const scrolls = () => t.modes.mouseTrackingMode === "none";
   let samples: { y: number; t: number }[] = [];
   let lastY = 0;
-  // Pixels moved but not yet a whole row.
+  let startY = 0;
+  let started = false;
+  let dragged = false;
+  // How far, in pixels from 0 to under a row, the screen sits above the
+  // top row xterm.js shows. xterm.js only scrolls by whole rows, so the
+  // part of a row is drawn by moving its screen.
   let rest = 0;
   let frame = 0;
+  // When the last fling or settle frame ran.
+  let animated = 0;
   const stop = () => cancelAnimationFrame(frame);
-  const rowHeight = () => (el.querySelector(".xterm-screen")?.clientHeight ?? 0) / t.rows || 16;
+  const screen = () => el.querySelector<HTMLElement>(".xterm-screen");
+  const rowHeight = () => (screen()?.clientHeight ?? 0) / t.rows || 16;
+  if (t.element) t.element.style.overflow = "hidden";
+  el.style.touchAction = "none";
+  const first = screen();
+  if (first) first.style.willChange = "transform";
+  const paint = () => {
+    const s = screen();
+    if (s) s.style.transform = rest ? `translateY(${-rest}px)` : "";
+  };
+  // xterm.js draws scrolled rows in a later frame; moving the screen before
+  // then shows the old rows a row off.
+  let drawing = false;
+  const rendered = t.onRender(() => {
+    if (drawing) paint();
+    drawing = false;
+  });
   // Scrolls by `px`, + down, and says whether the terminal could move.
   const scroll = (px: number) => {
+    const h = rowHeight();
     rest += px;
-    const rows = Math.trunc(rest / rowHeight());
-    if (!rows) return true;
-    rest -= rows * rowHeight();
+    // The 0.01 keeps a float error from leaving the screen a row short.
+    const rows = Math.floor((rest + 0.01) / h);
+    rest = Math.max(0, rest - rows * h);
     const b = t.buffer.active;
     const at = b.viewportY;
-    t.scrollLines(rows);
-    if (b.viewportY !== at) return true;
-    rest = 0;
-    return false;
+    if (rows) t.scrollLines(rows);
+    const moved = at + rows >= 0 && b.viewportY < b.baseY;
+    if (!moved) rest = 0;
+    if (b.viewportY !== at) drawing = true;
+    if (!drawing) paint();
+    return moved;
+  };
+  // Eases the screen to the nearest whole row.
+  const settle = () => {
+    const step = () => {
+      animated = performance.now();
+      const to = rest > rowHeight() / 2 ? rowHeight() : 0;
+      const d = to - rest;
+      if (Math.abs(d) < 0.5) return void scroll(d);
+      scroll(d * 0.35);
+      frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
   };
   const onStart = (e: TouchEvent) => {
     stop();
-    rest = 0;
-    lastY = e.touches[0].pageY;
+    lastY = startY = e.touches[0].pageY;
+    started = false;
+    // A touch that stops a fling is no tap.
+    dragged = performance.now() - animated < 100;
+    // Chrome holds back the moves of a touch it may scroll until the
+    // finger passes its slop, which made a drag slow to start. Taking the
+    // touch also takes its click, so onEnd focuses on a tap.
+    if (scrolls() && e.touches.length === 1 && e.cancelable) e.preventDefault();
     samples = [{ y: lastY, t: e.timeStamp }];
   };
   const onMove = (e: TouchEvent) => {
     if (!scrolls() || e.touches.length !== 1) return;
     const y = e.touches[0].pageY;
-    scroll(lastY - y);
+    // A browser that held back the first moves, up to its touch slop,
+    // gives them at once; the drag starts from the finger instead.
+    if (started) scroll(lastY - y);
+    started = true;
+    dragged ||= Math.abs(y - startY) > 10;
     lastY = y;
     samples.push({ y, t: e.timeStamp });
-    // Only the last 100 ms of the swipe sets its speed.
-    while (samples.length > 2 && e.timeStamp - samples[0].t > 100) samples.shift();
+    // Only the last 50 ms of the swipe sets its speed: a flick speeds up
+    // to the end, and an older move would slow the fling.
+    while (samples.length > 2 && e.timeStamp - samples[0].t > 50) samples.shift();
     // Also keeps the page from scrolling or reloading on a pull at the top.
     if (e.cancelable) e.preventDefault();
     e.stopPropagation();
   };
   const onEnd = (e: TouchEvent) => {
+    if (!dragged && scrolls()) {
+      t.focus();
+      return settle();
+    }
     // A finger that stopped before lifting doesn't fling.
-    const first = samples[0];
+    const from = samples[0];
     const last = samples[samples.length - 1];
-    if (!first || e.timeStamp - last.t > 100 || last.t === first.t || !scrolls()) return;
-    let v = (first.y - last.y) / (last.t - first.t); // px per ms, + scrolls down
-    if (Math.abs(v) < 0.3) return;
+    if (!from || e.timeStamp - last.t > 100 || last.t === from.t || !scrolls()) return settle();
+    let v = (from.y - last.y) / (last.t - from.t); // px per ms, + scrolls down
+    if (Math.abs(v) < 0.3) return settle();
     let then = performance.now();
     const step = (now: number) => {
+      animated = now;
       // The first frame can have begun before the finger lifted.
       const dt = Math.min(Math.max(now - then, 0), 50);
       then = now;
       if (!scroll(v * dt)) return;
-      v *= Math.pow(0.995, dt); // about half the speed every 140 ms
+      v *= Math.pow(0.998, dt); // iOS's deceleration: half the speed every 350 ms
       if (Math.abs(v) > 0.02) frame = requestAnimationFrame(step);
+      else settle();
     };
     frame = requestAnimationFrame(step);
   };
   const passive = { capture: true, passive: true };
   const active = { capture: true, passive: false };
-  el.addEventListener("touchstart", onStart, passive);
+  el.addEventListener("touchstart", onStart, active);
   el.addEventListener("touchmove", onMove, active);
   el.addEventListener("touchend", onEnd, passive);
   return () => {
     stop();
-    el.removeEventListener("touchstart", onStart, passive);
+    rendered.dispose();
+    el.removeEventListener("touchstart", onStart, active);
     el.removeEventListener("touchmove", onMove, active);
     el.removeEventListener("touchend", onEnd, passive);
   };
