@@ -10,6 +10,7 @@ async function openTerminal(page: Page) {
     const w = window as unknown as { __sent: string[]; WebSocket: unknown };
     w.__sent = [];
     const decoder = new TextDecoder();
+    const encoder = new TextEncoder();
     w.WebSocket = class {
       static OPEN = 1;
       readyState = 0;
@@ -21,6 +22,9 @@ async function openTerminal(page: Page) {
         setTimeout(() => {
           this.readyState = 1;
           this.onopen?.();
+          const lines = Array.from({ length: 200 }, (_, i) => `line ${i}\r\n`).join("");
+          this.onmessage?.({ data: encoder.encode(lines).buffer });
+          (w as unknown as { __out: (s: string) => void }).__out = (s) => this.onmessage?.({ data: encoder.encode(s).buffer });
         }, 0);
       }
       send(d: unknown) {
@@ -86,4 +90,48 @@ test("a key with a key code, as from a hardware keyboard, goes out once", async 
   await page.keyboard.press("Enter");
   await androidType(page, [{ value: "c" }, { value: "cd", end: true }]);
   expect(await sent(page)).toBe("pwd\rcd");
+});
+
+// Drags one finger over the terminal by `dy` px, + up, in `steps` moves.
+async function drag(page: Page, dy: number, steps: number) {
+  await page.evaluate(
+    async ([dy, steps]) => {
+      const el = document.querySelector(".xterm-screen")!;
+      const at = (y: number) => [new Touch({ identifier: 1, target: el, clientX: 100, clientY: y, pageX: 100, pageY: y })];
+      const send = (type: string, y: number) =>
+        el.dispatchEvent(new TouchEvent(type, { touches: type === "touchend" ? [] : at(y), changedTouches: at(y), bubbles: true, cancelable: true }));
+      send("touchstart", 400);
+      for (let i = 1; i <= steps; i++) {
+        send("touchmove", 400 - (dy * i) / steps);
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      // A pause before lifting, so the swipe doesn't fling.
+      await new Promise((r) => setTimeout(r, 200));
+      send("touchend", 400 - dy);
+    },
+    [dy, steps],
+  );
+}
+
+// The number of the "line N" at the top of the screen.
+const topLine = (page: Page) =>
+  page.evaluate(() => Number(/line (\d+)/.exec(document.querySelector(".xterm-rows")!.children[0].textContent!)?.[1]));
+
+test("a slow drag scrolls the terminal as far as the finger moved, while output comes", async ({ page }) => {
+  await openTerminal(page);
+  await expect(page.locator(".xterm-rows")).toContainText("line 199");
+  const row = await page.evaluate(
+    () => document.querySelector(".xterm-screen")!.clientHeight / document.querySelector(".xterm-rows")!.children.length,
+  );
+  await drag(page, -row * 20, 4);
+  const from = await topLine(page);
+  // Each new line repaints, which xterm.js's own touch scrolling took as a
+  // reason to round its position to a whole row.
+  await page.evaluate(() => {
+    let n = 0;
+    setInterval(() => (window as unknown as { __out: (s: string) => void }).__out(`working ${n++}\r\n`), 20);
+  });
+  // 2 px a move, far below half a row, as a slow finger gives.
+  await drag(page, -row * 6, Math.ceil((row * 6) / 2));
+  expect(await topLine(page)).toBe(from - 6);
 });

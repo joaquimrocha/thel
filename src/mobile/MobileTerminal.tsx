@@ -272,7 +272,7 @@ export function MobileTerminal({
     };
     refitRef.current = refit;
     const observer = new ResizeObserver(refit);
-    const stopFling = fling(el, () => t.modes.mouseTrackingMode === "none");
+    const stopTouchScroll = touchScroll(el, t);
     observer.observe(el);
 
     // A hidden page lets go of the terminal, so its size stops holding the
@@ -293,7 +293,7 @@ export function MobileTerminal({
       clearTimeout(downTimer);
       document.removeEventListener("visibilitychange", onVisible);
       observer.disconnect();
-      stopFling();
+      stopTouchScroll();
       onData.dispose();
       onBinary.dispose();
       keyboard?.dispose();
@@ -643,31 +643,58 @@ async function copyAll(text: string, shown: HTMLElement | null): Promise<boolean
 }
 
 /**
- * Keeps the terminal scrolling after a swipe, slowing to a stop, as a page
- * does. xterm.js follows the finger but stops dead when it lifts. Listens
- * in the capture phase, beside xterm's own touch handling. `scrolls` says
- * whether touch scrolls at all: it doesn't while the program reads the mouse.
+ * Scrolls the terminal with the finger, and keeps it scrolling after a
+ * swipe, slowing to a stop, as a page does. Replaces xterm.js's own touch
+ * scrolling, which rounds each move to whole rows and drops the rest, so a
+ * slow drag barely moves, and which stops dead when the finger lifts.
+ * Touch does not scroll while the program reads the mouse.
  * Returns a function that removes the listeners.
  */
-function fling(el: HTMLElement, scrolls: () => boolean): () => void {
+function touchScroll(el: HTMLElement, t: Terminal): () => void {
+  const scrolls = () => t.modes.mouseTrackingMode === "none";
   let samples: { y: number; t: number }[] = [];
+  let lastY = 0;
+  // Pixels moved but not yet a whole row.
+  let rest = 0;
   let frame = 0;
   const stop = () => cancelAnimationFrame(frame);
+  const rowHeight = () => (el.querySelector(".xterm-screen")?.clientHeight ?? 0) / t.rows || 16;
+  // Scrolls by `px`, + down, and says whether the terminal could move.
+  const scroll = (px: number) => {
+    rest += px;
+    const rows = Math.trunc(rest / rowHeight());
+    if (!rows) return true;
+    rest -= rows * rowHeight();
+    const b = t.buffer.active;
+    const at = b.viewportY;
+    t.scrollLines(rows);
+    if (b.viewportY !== at) return true;
+    rest = 0;
+    return false;
+  };
   const onStart = (e: TouchEvent) => {
     stop();
-    samples = [{ y: e.touches[0].pageY, t: e.timeStamp }];
+    rest = 0;
+    lastY = e.touches[0].pageY;
+    samples = [{ y: lastY, t: e.timeStamp }];
   };
   const onMove = (e: TouchEvent) => {
-    samples.push({ y: e.touches[0].pageY, t: e.timeStamp });
+    if (!scrolls() || e.touches.length !== 1) return;
+    const y = e.touches[0].pageY;
+    scroll(lastY - y);
+    lastY = y;
+    samples.push({ y, t: e.timeStamp });
     // Only the last 100 ms of the swipe sets its speed.
     while (samples.length > 2 && e.timeStamp - samples[0].t > 100) samples.shift();
+    // Also keeps the page from scrolling or reloading on a pull at the top.
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
   };
   const onEnd = (e: TouchEvent) => {
-    const viewport = el.querySelector<HTMLElement>(".xterm-viewport");
     // A finger that stopped before lifting doesn't fling.
     const first = samples[0];
     const last = samples[samples.length - 1];
-    if (!viewport || !first || e.timeStamp - last.t > 100 || last.t === first.t || !scrolls()) return;
+    if (!first || e.timeStamp - last.t > 100 || last.t === first.t || !scrolls()) return;
     let v = (first.y - last.y) / (last.t - first.t); // px per ms, + scrolls down
     if (Math.abs(v) < 0.3) return;
     let then = performance.now();
@@ -675,21 +702,22 @@ function fling(el: HTMLElement, scrolls: () => boolean): () => void {
       // The first frame can have begun before the finger lifted.
       const dt = Math.min(Math.max(now - then, 0), 50);
       then = now;
-      viewport.scrollTop += v * dt;
+      if (!scroll(v * dt)) return;
       v *= Math.pow(0.995, dt); // about half the speed every 140 ms
       if (Math.abs(v) > 0.02) frame = requestAnimationFrame(step);
     };
     frame = requestAnimationFrame(step);
   };
-  const opts = { capture: true, passive: true };
-  el.addEventListener("touchstart", onStart, opts);
-  el.addEventListener("touchmove", onMove, opts);
-  el.addEventListener("touchend", onEnd, opts);
+  const passive = { capture: true, passive: true };
+  const active = { capture: true, passive: false };
+  el.addEventListener("touchstart", onStart, passive);
+  el.addEventListener("touchmove", onMove, active);
+  el.addEventListener("touchend", onEnd, passive);
   return () => {
     stop();
-    el.removeEventListener("touchstart", onStart, opts);
-    el.removeEventListener("touchmove", onMove, opts);
-    el.removeEventListener("touchend", onEnd, opts);
+    el.removeEventListener("touchstart", onStart, passive);
+    el.removeEventListener("touchmove", onMove, active);
+    el.removeEventListener("touchend", onEnd, passive);
   };
 }
 
