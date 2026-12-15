@@ -6,6 +6,11 @@ test.use({ ...devices["Pixel 5"], defaultBrowserType: undefined });
 
 async function openTerminal(page: Page) {
   await page.addInitScript(() => {
+    // Without WebGL the terminal draws its rows as text the tests can read.
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (this: HTMLCanvasElement, id: string, ...rest: unknown[]) {
+      return id === "webgl2" ? null : getContext.call(this, id, ...rest);
+    } as typeof getContext;
     localStorage.setItem("thel.key", "k");
     const w = window as unknown as { __sent: string[]; WebSocket: unknown };
     w.__sent = [];

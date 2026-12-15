@@ -3,6 +3,7 @@ import { ArrowDown, ArrowLeft, Check, ChevronDown } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
+import { WebglAddon } from "@xterm/addon-webgl";
 import { TERMINAL_SCHEMES, DEFAULT_SCHEME, type TerminalSchemeId } from "@/lib/schemes";
 import { arrow, bufferText, ctrlSequence, homeEnd, PAGE_DOWN, PAGE_UP, reconnectBudget, textEdit, withCtrl } from "./keys";
 import { attachUrl } from "./api";
@@ -185,6 +186,15 @@ export function MobileTerminal({
     const fit = new FitAddon();
     t.loadAddon(fit);
     t.open(el);
+    try {
+      // Each row a scroll passes redraws the screen; the GPU does it in a
+      // fraction of the time the DOM renderer takes on a phone.
+      const webgl = new WebglAddon();
+      webgl.onContextLoss(() => webgl.dispose());
+      t.loadAddon(webgl);
+    } catch {
+      // Without WebGL the DOM renderer draws.
+    }
     fit.fit();
     term.current = t;
 
