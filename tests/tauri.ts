@@ -43,6 +43,8 @@ export interface MockConfig {
   // test_machine and opens on any other machine fail with this message
   // (default: thel there answers).
   machineError?: string;
+  // The thel version Test connection finds on a machine.
+  machineVersion?: string;
   // tailnet_machines' answer (default: Tailscale is not installed).
   tailnet?: { host: string; name: string; os: string; online: boolean }[];
   // What machine_ssh answers; set_machine_ssh changes it.
@@ -218,7 +220,7 @@ function install(config: MockConfig) {
         return "0.9.0";
       case "test_machine":
         if (m.machineError) throw m.machineError;
-        return "0.9.0";
+        return { there: m.machineVersion ?? "0.9.0", here: "0.9.0" };
       case "machine_key_setup":
         return { key: `/cfg/machine-keys/${args.target}`, command: ["sh", "-c", "printf '%s' \"$1\" | ssh -- \"$2\"", "thel-key-setup", "restrict ssh-ed25519 AAA", args.target] };
       case "machine_ssh":

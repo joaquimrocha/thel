@@ -35,6 +35,9 @@ test("Settings > Machines adds, tests and removes a machine", async ({ page }) =
   await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineError = undefined));
   await page.getByRole("button", { name: "Test connection" }).click();
   await expect(page.getByRole("status")).toHaveText("Connected to thel 0.9.0");
+  await page.evaluate(() => ((window as unknown as { __MOCK__: Mock }).__MOCK__.machineVersion = "0.9.0 (1a2b3c4d)"));
+  await page.getByRole("button", { name: "Test connection" }).click();
+  await expect(page.getByRole("status")).toHaveText("Connected to thel 0.9.0 (1a2b3c4d). This computer runs 0.9.0.");
 
   await page.getByRole("button", { name: "More for mac" }).click();
   await page.getByRole("menuitem", { name: "Remove" }).click();

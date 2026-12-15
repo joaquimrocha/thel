@@ -177,11 +177,18 @@ async fn ssh_keys() -> Vec<()> {
     vec![]
 }
 
+/// The version of thel on a machine, and of this one.
+#[derive(serde::Serialize)]
+struct Versions {
+    there: String,
+    here: String,
+}
+
 /// Reaches thel on the machine at SSH target `target` and returns its version.
 #[tauri::command]
-async fn test_machine(target: String) -> Result<String, String> {
+async fn test_machine(target: String) -> Result<Versions, String> {
     #[cfg(unix)]
-    return blocking(move || daemon::test_machine(&target)).await;
+    return blocking(move || daemon::test_machine(&target)).await.map(|there| Versions { there, here: version() });
     #[cfg(not(unix))]
     {
         let _ = target;
