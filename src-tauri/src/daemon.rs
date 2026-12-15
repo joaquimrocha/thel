@@ -3114,21 +3114,28 @@ fn ping_link(client: std::sync::Weak<DaemonClient>) {
     }
 }
 
-/// What [`handshake`] says when the other end closed or stayed silent.
-// thel 0.9.0 and older have no `thel bridge`; they take it for a GUI start.
-const NO_ANSWER: &str = "no answer from thel there. It may be missing, or thel 0.9.0 or older, which has no \
-                         `thel bridge`: check with `thel --help` there, and install the same build as here";
+/// What [`handshake`] says when the other end stayed silent and printed
+/// nothing. A `thel bridge` from this build prints why it is stuck, so
+/// silence means it never started.
+const NO_ANSWER: &str = "no answer from thel there, and nothing printed. Install the same thel build there as \
+                         here: an older one may print nothing. If the builds match, a shell startup file there may \
+                         read the input before thel starts";
+
+/// What [`handshake`] says when the other end closed without an answer or
+/// a word.
+const CLOSED: &str = "the connection to thel there closed without an answer. Check that `thel --help` there \
+                      lists bridge";
 
 /// Sends the hello on a fresh connection and reads the answer: the daemon's
 /// build, or why it refused, for the user. With `wait`, gives up when no
 /// answer starts within it.
 fn handshake<R: Read + AsRawFd>(r: &mut R, w: &mut impl Write, wait: Option<Duration>) -> Result<String, String> {
     let hello = Hello { protocol: PROTOCOL_VERSION, build: build_version() };
-    write_frame(w, CONTROL, &serde_json::to_vec(&hello).unwrap_or_default()).map_err(|_| NO_ANSWER.to_string())?;
+    write_frame(w, CONTROL, &serde_json::to_vec(&hello).unwrap_or_default()).map_err(|_| CLOSED.to_string())?;
     if wait.is_some_and(|wait| !readable_within(r.as_raw_fd(), wait)) {
         return Err(NO_ANSWER.into());
     }
-    let (ty, p) = read_frame(r).map_err(|_| NO_ANSWER.to_string())?;
+    let (ty, p) = read_frame(r).map_err(|_| CLOSED.to_string())?;
     match (ty, parse_json::<HelloReply>(&p)) {
         (CONTROL, Some(reply)) if reply.ok => Ok(reply.build),
         (CONTROL, Some(reply)) if reply.protocol != PROTOCOL_VERSION => Err(format!(
@@ -3454,7 +3461,7 @@ fn bridge_over(mut cmd: std::process::Command, wait: Duration) -> Result<Bridged
             // stderr open, so don't wait for its end for long.
             let _ = wait_end.recv_timeout(Duration::from_millis(500));
             let why = why.lock().trim().to_string();
-            Err(if e == NO_ANSWER && !why.is_empty() { why } else { e })
+            Err(if (e == NO_ANSWER || e == CLOSED) && !why.is_empty() { why } else { e })
         }
     }
 }
@@ -4049,12 +4056,14 @@ fn probe_existing() -> Probe {
         build: build_version(),
     })
     .unwrap_or_default();
-    if write_frame(&mut stream, CONTROL, &hello).is_err() {
+    // A daemon that takes the connection but never answers counts as none,
+    // so `thel bridge` reports it instead of hanging.
+    if write_frame(&mut stream, CONTROL, &hello).is_err() || stream.set_read_timeout(Some(HELLO_TIMEOUT)).is_err() {
         return Probe::None;
     }
     match read_frame(&mut stream) {
         Ok((CONTROL, p)) => match parse_json::<HelloReply>(&p) {
-            Some(reply) if reply.ok => Probe::Ready(stream, reply.build),
+            Some(reply) if reply.ok && stream.set_read_timeout(None).is_ok() => Probe::Ready(stream, reply.build),
             // Reachable but rejected us with a different protocol: an older,
             // incompatible daemon is still running.
             Some(reply) if reply.protocol != PROTOCOL_VERSION => Probe::Skew,
@@ -4108,8 +4117,56 @@ pub fn bridge() -> i32 {
     else {
         return 1;
     };
-    pipe(std::fs::File::from(input), std::fs::File::from(output), sock);
+    let came_in = Arc::new(AtomicBool::new(false));
+    let went_out = Arc::new(AtomicBool::new(false));
+    let (i, o) = (came_in.clone(), went_out.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(BRIDGE_QUIET);
+        if !i.load(Ordering::Relaxed) {
+            eprintln!(
+                "thel bridge: nothing came in over SSH in {} s. A shell startup file here may read the input",
+                BRIDGE_QUIET.as_secs()
+            );
+        } else if !o.load(Ordering::Relaxed) {
+            eprintln!("thel bridge: the thel daemon here did not answer in {} s", BRIDGE_QUIET.as_secs());
+        }
+    });
+    let input = Seen(std::fs::File::from(input), came_in);
+    let output = Seen(std::fs::File::from(output), went_out);
+    pipe(input, output, sock);
     0
+}
+
+/// How long `thel bridge` waits for the first bytes each way before it says
+/// which end is silent. Below the window's wait for an answer, which also
+/// covers the SSH connect, so the window gets the reason.
+const BRIDGE_QUIET: Duration = Duration::from_secs(8);
+
+/// A file that notes when bytes first pass through it.
+struct Seen(std::fs::File, Arc<AtomicBool>);
+
+impl Read for Seen {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if n > 0 {
+            self.1.store(true, Ordering::Relaxed);
+        }
+        Ok(n)
+    }
+}
+
+impl Write for Seen {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.0.write(buf)?;
+        if n > 0 {
+            self.1.store(true, Ordering::Relaxed);
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
 }
 
 /// Copies `input` to `sock` and `sock` to `output` until the daemon closes.
