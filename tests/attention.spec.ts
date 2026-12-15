@@ -251,3 +251,41 @@ test("the visual bell flashes the terminal only when turned on", async ({ page }
   await emitTerminal(page, id, "\x07");
   await expect.poll(flashes).toBe(1);
 });
+
+test("a notification plays the chime, at the volume set, unless turned off", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __chimes: number[] };
+    w.__chimes = [];
+    // The volume of each chime started, from the gain it goes through.
+    const connect = AudioNode.prototype.connect;
+    AudioBufferSourceNode.prototype.start = function (this: AudioBufferSourceNode & { __gain?: number }) {
+      w.__chimes.push(Math.round((this.__gain ?? -1) * 100) / 100);
+    };
+    AudioNode.prototype.connect = function (this: AudioNode, to: AudioNode, ...rest: number[]) {
+      if (this instanceof AudioBufferSourceNode && to instanceof GainNode)
+        (this as AudioBufferSourceNode & { __gain?: number }).__gain = to.gain.value;
+      return (connect as (...a: unknown[]) => AudioNode).call(this, to, ...rest);
+    } as typeof connect;
+  });
+  const chimes = () => page.evaluate(() => (window as unknown as { __chimes: number[] }).__chimes);
+  await gotoApp(page);
+  await createSession(page);
+  const background = await page.getByTestId("terminal-tab").first().getAttribute("data-tab-id");
+  await engageActiveTerminal(page);
+  await createSession(page);
+  await waitTerminalListener(page, background!);
+
+  await emitTerminal(page, background!, "\x1b]9;first\x07");
+  await expect.poll(chimes).toEqual([0.6]);
+
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Notifications" }).click();
+  await page.getByText("Play a chime for each notification").click();
+  await expect(page.getByLabel("Chime volume")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  // Past the gap that folds a burst into one chime.
+  await page.waitForTimeout(1100);
+  await emitTerminal(page, background!, "\x1b]9;second\x07");
+  await page.waitForTimeout(300);
+  expect(await chimes()).toEqual([0.6]);
+});
