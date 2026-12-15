@@ -4187,10 +4187,26 @@ impl Write for Seen {
 fn pipe(mut input: impl Read + Send + 'static, mut output: impl Write, sock: UnixStream) {
     let Ok(mut w) = sock.try_clone() else { return };
     std::thread::spawn(move || {
-        let _ = io::copy(&mut input, &mut w);
+        let _ = copy_plain(&mut input, &mut w);
         let _ = w.shutdown(Shutdown::Write);
     });
-    let _ = io::copy(&mut &sock, &mut output);
+    let _ = copy_plain(&mut &sock, &mut output);
+}
+
+/// Copies `r` to `w` until `r` ends, with plain reads and writes. Between
+/// a socket and a pipe, std's io::copy uses Linux splice, which holds the
+/// pipe's lock while it waits for more from the socket: a reply already in
+/// the pipe can't be read until the daemon sends something else.
+fn copy_plain(r: &mut impl Read, w: &mut impl Write) -> io::Result<()> {
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => w.write_all(&buf[..n])?,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Probe the running daemon for the GUI's startup check: "ok", "skew" (an
@@ -4767,6 +4783,33 @@ mod tests {
                 seen.extend_from_slice(data);
             }
         }
+    }
+
+    fn os_pipe() -> (std::fs::File, std::fs::File) {
+        use std::os::fd::FromRawFd;
+        let mut fds = [0; 2];
+        // SAFETY: fds has room for the two fds pipe writes.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: pipe just opened both fds and nothing else owns them.
+        unsafe { (std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1])) }
+    }
+
+    #[test]
+    fn the_bridge_answers_over_pipes_as_sshd_gives_them() {
+        // sshd hands `thel bridge` pipes. A copy that holds a pipe's lock
+        // while it waits leaves the reply in the pipe, unreadable.
+        let d = Daemon::new();
+        let (a, b) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || handle_client(a, d));
+        let (stdin_r, mut stdin_w) = os_pipe();
+        let (stdout_r, stdout_w) = os_pipe();
+        std::thread::spawn(move || pipe(stdin_r, stdout_w, b));
+        let hello = Hello { protocol: PROTOCOL_VERSION, build: build_version() };
+        write_frame(&mut stdin_w, CONTROL, &serde_json::to_vec(&hello).unwrap()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_frame(&mut &stdout_r).map(|(_, p)| p)));
+        let p = rx.recv_timeout(Duration::from_secs(5)).expect("the reply can't be read").unwrap();
+        assert!(parse_json::<HelloReply>(&p).unwrap().ok);
     }
 
     #[test]
