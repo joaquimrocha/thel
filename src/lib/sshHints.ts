@@ -13,10 +13,14 @@ export function sshHint(error: string): string | null {
   if (e.includes("could not resolve hostname"))
     return "ssh can't find this host name. Check it, or pick the computer from your tailnet.";
   if (e.includes("connection refused"))
-    return "SSH logins are off on the other computer. On a Mac: System Settings > General > Sharing > Remote Login.";
+    return "SSH logins are off on the other computer, or its SSH server listens on another port: set it in SSH setup. On a Mac: System Settings > General > Sharing > Remote Login.";
   if (/timed out|no route to host|network is unreachable/.test(e))
     return "The other computer can't be reached. Is it awake, and on the same network or tailnet?";
   if (/thel: (command )?not found|command not found: thel/.test(e))
     return "thel is not installed on the other computer, or not in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin or /Applications.";
+  if (e.includes("nothing came in over ssh"))
+    return "ssh starts thel there through your login shell. Look in its startup files (~/.bashrc, ~/.zshenv, ~/.config/fish/config.fish) for a command that reads input, and run it only in an interactive shell.";
+  if (e.includes("daemon here did not answer"))
+    return "thel's daemon on the other computer is stuck. Ending its `thel __daemon` process there lets the next connection start a fresh one, and ends the terminals it runs.";
   return null;
 }
