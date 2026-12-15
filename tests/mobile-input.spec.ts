@@ -134,4 +134,8 @@ test("a slow drag scrolls the terminal as far as the finger moved, while output 
   // 2 px a move, far below half a row, as a slow finger gives.
   await drag(page, -row * 6, Math.ceil((row * 6) / 2));
   expect(await topLine(page)).toBe(from - 6);
+
+  await page.getByRole("button", { name: "Jump to the latest output" }).click();
+  await expect(page.locator(".xterm-rows")).toContainText("working");
+  await expect(page.getByRole("button", { name: "Jump to the latest output" })).toHaveCount(0);
 });
