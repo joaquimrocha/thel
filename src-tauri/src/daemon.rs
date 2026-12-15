@@ -3420,7 +3420,20 @@ fn ssh_connect(target: &str) -> Result<Bridged, String> {
     cmd.args(ssh_login_args(target));
     cmd.arg("--").arg(target).arg(BRIDGE_COMMAND
     );
-    bridge_over(cmd, BRIDGE_ANSWER).map_err(|e| format!("{target}: {e}"))
+    let how = MACHINE_KEYS.get().map(|dir| login_note(&ssh_settings_in(dir, target))).unwrap_or_default();
+    bridge_over(cmd, BRIDGE_ANSWER).map_err(|e| format!("{target}{how}: {e}"))
+}
+
+/// The SSH setup thel logged in with, for an error: the port and key
+/// when set in SSH setup, as " (port 221, thel's own key)", else "".
+fn login_note(s: &SshSettings) -> String {
+    let key = match &s.key {
+        Some(KeyChoice::Own) => Some("thel's own key".to_string()),
+        Some(KeyChoice::File(p)) => Some(format!("key {p}")),
+        _ => None,
+    };
+    let parts: Vec<String> = s.port.map(|p| format!("port {p}")).into_iter().chain(key).collect();
+    if parts.is_empty() { String::new() } else { format!(" ({})", parts.join(", ")) }
 }
 
 /// Runs `cmd`, which must end in a `thel bridge`, and handshakes through it,
@@ -4953,6 +4966,15 @@ mod tests {
         let mut c = std::process::Command::new("sh");
         c.args(["-c", script]);
         c
+    }
+
+    #[test]
+    fn an_error_names_the_port_and_key_from_ssh_setup() {
+        let note = |key, port| login_note(&SshSettings { key, port });
+        assert_eq!(note(None, None), "");
+        assert_eq!(note(Some(KeyChoice::Ssh), None), "");
+        assert_eq!(note(Some(KeyChoice::Own), Some(221)), " (port 221, thel's own key)");
+        assert_eq!(note(Some(KeyChoice::File("/k".into())), None), " (key /k)");
     }
 
     #[test]
