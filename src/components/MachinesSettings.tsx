@@ -218,7 +218,17 @@ export function MachinesSettings() {
       {tailnet.error && !/not installed/.test(tailnet.error) && (
         <p className="text-xs text-muted-foreground">Can't list your tailnet's computers: {tailnet.error}</p>
       )}
-      {sshOf && <SshDialog machine={sshOf} onClose={() => setSshOf(null)} setUpKey={setUpKey} />}
+      {sshOf && (
+        <SshDialog
+          machine={sshOf}
+          onClose={() => setSshOf(null)}
+          onSaved={() => {
+            setSshOf(null);
+            test(sshOf);
+          }}
+          setUpKey={setUpKey}
+        />
+      )}
     </div>
   );
 }
@@ -227,10 +237,13 @@ export function MachinesSettings() {
 function SshDialog({
   machine,
   onClose,
+  onSaved,
   setUpKey,
 }: {
   machine: string;
   onClose: () => void;
+  // Saved: the machine is tested with the new settings.
+  onSaved: () => void;
   setUpKey: (m: string) => Promise<void>;
 }) {
   const [own, setOwn] = useState(false);
@@ -260,7 +273,7 @@ function SshDialog({
     key: (k === "file" ? { kind: k, path: file } : { kind: k }) as KeyChoice,
     port: portNumber,
   });
-  const save = () => setMachineSsh(machine, settings(kind)).then(onClose, (e) => setError(String(e)));
+  const save = () => setMachineSsh(machine, settings(kind)).then(onSaved, (e) => setError(String(e)));
   const browse = async () => {
     const home = await homeDir();
     const picked = await open({ defaultPath: home ? `${home}/.ssh` : undefined });

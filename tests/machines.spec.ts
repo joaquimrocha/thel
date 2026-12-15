@@ -375,6 +375,7 @@ test("SSH setup picks the port and key thel logs in to a machine with", async ({
   await expect(file).toHaveValue("/home/me/.ssh/work");
   await save.click();
   await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("status")).toHaveText("Connected to thel 0.9.0");
   expect((await mock(page)).machineSsh).toMatchObject({ key: { kind: "file", path: "/home/me/.ssh/work" }, port: 2222 });
 
   await page.getByRole("button", { name: "More for mac" }).click();
