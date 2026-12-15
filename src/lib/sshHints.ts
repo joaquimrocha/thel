@@ -20,7 +20,7 @@ export function sshHint(error: string): string | null {
     return "thel is not installed on the other computer, or not in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin or /Applications.";
   if (e.includes("nothing came in over ssh"))
     return "ssh starts thel there through your login shell. Look in its startup files (~/.bashrc, ~/.zshenv, ~/.config/fish/config.fish) for a command that reads input, and run it only in an interactive shell.";
-  if (e.includes("daemon here did not answer"))
+  if (e.includes("daemon did not answer"))
     return "thel's daemon on the other computer is stuck. Ending its `thel __daemon` process there lets the next connection start a fresh one, and ends the terminals it runs.";
   return null;
 }
