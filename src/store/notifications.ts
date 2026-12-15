@@ -4,6 +4,7 @@ import { usePrefs } from "./prefs";
 import { systemNotify } from "@/lib/systemNotify";
 import { appFocused } from "@/lib/focus";
 import { raisedToTop } from "@/lib/sessionGroups";
+import { playChime } from "@/lib/chime";
 
 export type NotificationKind = "bell" | "idle" | "message" | "waiting";
 
@@ -93,6 +94,7 @@ export function notify(
       // banner. Same idea as muting a browser tab.
       if (t.muted) return;
       setAttention(terminalId, true);
+      if (p.notifyChime) playChime(p.chimeVolume);
       if (p.raiseOnAttention) {
         useSessions.setState((st) => ({
           sessions: raisedToTop(st.sessions, s.id, p.groupSessionsByRepo, st.activeSessionId),

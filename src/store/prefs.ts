@@ -58,6 +58,8 @@ function toScheme(v: unknown): TerminalSchemeId {
     ? (v as TerminalSchemeId)
     : DEFAULT_SCHEME;
 }
+const CHIME_KEY = "thel.notifyChime";
+const CHIME_VOLUME_KEY = "thel.notifyChimeVolume";
 
 // Prefs live in localStorage shared by every app window, but each window caches
 // them in its own store. We broadcast each change so the others update live
@@ -278,6 +280,11 @@ interface PrefsState {
   /** Serve the phone page to the user's tailnet (see docs/phone.md). */
   phoneAccess: boolean;
   setPhoneAccess: (on: boolean) => void;
+  // Play a chime for each notification, at chimeVolume percent.
+  notifyChime: boolean;
+  setNotifyChime: (on: boolean) => void;
+  chimeVolume: number;
+  setChimeVolume: (value: number) => void;
 }
 
 export const usePrefs = create<PrefsState>((set) => ({
@@ -482,7 +489,22 @@ export const usePrefs = create<PrefsState>((set) => ({
     persistBool(PHONE_ACCESS_KEY, phoneAccess);
     set({ phoneAccess });
   },
+  notifyChime: readBool(CHIME_KEY, true),
+  setNotifyChime: (notifyChime) => {
+    persistBool(CHIME_KEY, notifyChime);
+    set({ notifyChime });
+  },
+  chimeVolume: clampVolume(readNum(CHIME_VOLUME_KEY, 60)),
+  setChimeVolume: (value) => {
+    const chimeVolume = clampVolume(value);
+    persistNum(CHIME_VOLUME_KEY, chimeVolume);
+    set({ chimeVolume });
+  },
 }));
+
+function clampVolume(v: number): number {
+  return Number.isFinite(v) ? Math.min(100, Math.max(0, Math.round(v))) : 60;
+}
 
 // Apply a change received from another window. Reuses the public setters (under
 // the `applyingRemote` guard so they don't re-broadcast), which also refreshes
@@ -529,6 +551,8 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
   [LAYOUTS_KEY]: (v) =>
     usePrefs.getState().setSessionLayouts(parseLayouts(String(v ?? ""))),
   [MACHINES_KEY]: (v) => usePrefs.getState().setMachines(toMachines(String(v ?? ""))),
+  [CHIME_KEY]: (v) => usePrefs.getState().setNotifyChime(Boolean(v)),
+  [CHIME_VOLUME_KEY]: (v) => usePrefs.getState().setChimeVolume(Number(v)),
 };
 
 /** Mirror preference changes made in other app windows. No-op outside Tauri. */

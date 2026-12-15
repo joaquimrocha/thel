@@ -57,6 +57,7 @@ import { isMac, runsDaemon } from "@/lib/platform";
 import { agyPlugin, openUrl, setAgyPlugin } from "@/lib/pty";
 import { cn, inputClass } from "@/lib/utils";
 import { Logo } from "@/components/Logo";
+import { playChime } from "@/lib/chime";
 
 // What a closing window does to the terminals it was showing. The hint below the
 // choices describes the selected one.
@@ -125,6 +126,42 @@ function Toggle({
         {label}
       </label>
       {help && <p className="pl-9 text-xs text-muted-foreground">{help}</p>}
+    </Setting>
+  );
+}
+
+function ChimeSetting() {
+  const on = usePrefs((s) => s.notifyChime);
+  const setOn = usePrefs((s) => s.setNotifyChime);
+  const volume = usePrefs((s) => s.chimeVolume);
+  const setVolume = usePrefs((s) => s.setChimeVolume);
+  return (
+    <Setting find="chime sound audio volume bell play">
+      <label className="flex items-center gap-2 text-sm">
+        <Switch checked={on} onCheckedChange={setOn} />
+        Play a chime for each notification
+      </label>
+      {on && (
+        <div className="flex items-center gap-2 pl-9 text-xs text-muted-foreground">
+          Volume
+          <input
+            type="range"
+            min={0}
+            max={100}
+            step={5}
+            value={volume}
+            aria-label="Chime volume"
+            onChange={(e) => setVolume(Number(e.target.value))}
+            onPointerUp={() => playChime(usePrefs.getState().chimeVolume)}
+            onKeyUp={() => playChime(usePrefs.getState().chimeVolume)}
+            className="w-40 accent-primary"
+          />
+          <span className="w-8 tabular-nums">{volume}%</span>
+          <Button variant="outline" size="sm" onClick={() => playChime(volume)}>
+            Play
+          </Button>
+        </div>
+      )}
     </Setting>
   );
 }
@@ -703,6 +740,7 @@ export function SettingsDialog() {
           checked={notifyDesktop}
           onChange={setNotifyDesktop}
         />
+        <ChimeSetting />
         <Toggle
           label="Move a session to the top of the list when it notifies"
           find="sidebar order raise"
