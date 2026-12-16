@@ -1,18 +1,18 @@
 import type { IBuffer } from "@xterm/xterm";
-import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { readText } from "@tauri-apps/plugin-clipboard-manager";
 import { invoke } from "@tauri-apps/api/core";
 import { scanClipboardWrites } from "@/lib/ansi";
 
-// Clipboard via the Tauri plugin (reliable under WebKitGTK, where the browser
-// Clipboard API is restricted).
+// The clipboard goes through Rust, not the browser Clipboard API, which
+// WebKitGTK restricts. Writes use copy_text, which uses GTK on Linux.
+
+/** Copy `text`; rejects when the clipboard refuses it. */
+export const copyTextOrFail = (text: string): Promise<void> => invoke("copy_text", { text });
 
 /** Copy `text`, best-effort: a failure is swallowed. */
 export async function copyText(text: string): Promise<void> {
-  await writeText(text).catch(() => {});
+  await copyTextOrFail(text).catch(() => {});
 }
-
-/** Copy `text`; rejects when the clipboard refuses it. */
-export const copyTextOrFail = (text: string): Promise<void> => writeText(text);
 
 /**
  * A sink for one terminal's output that copies what the program asks for with

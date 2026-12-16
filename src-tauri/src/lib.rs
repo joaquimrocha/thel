@@ -904,6 +904,29 @@ fn write_note(
     session::save_note(&session::note_file(&notes_dir(&app)?, &session_id)?, base.as_deref(), &text)
 }
 
+/// Puts `text` on the clipboard.
+///
+/// On Linux it goes through GTK, so it is offered on the clipboard of the
+/// session thel's window is on. arboard, which the clipboard plugin uses,
+/// falls back to X11 where the compositor has no data-control protocol
+/// (GNOME), and Chromium on Wayland can't paste text that comes over that
+/// bridge.
+#[tauri::command]
+fn copy_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        app.run_on_main_thread(move || {
+            gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(&text);
+        })
+        .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard().write_text(text).map_err(|e| e.to_string())
+    }
+}
+
 /// The files on the clipboard (a file-manager "Copy"), as paths. Empty when
 /// the clipboard holds no file list, so a paste can fall back to text.
 #[tauri::command]
@@ -1182,6 +1205,7 @@ pub fn run() {
             notify,
             open_url,
             clipboard_files,
+            copy_text,
             read_note,
             read_markdown,
             write_note,
