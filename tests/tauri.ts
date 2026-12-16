@@ -614,7 +614,7 @@ function install(config: MockConfig) {
         return Promise.resolve(
           (w.__MOCK__ as MockConfig).pickedFolder ?? null,
         );
-      if (cmd.startsWith("plugin:clipboard-manager|")) {
+      if (cmd.startsWith("plugin:clipboard-manager|") || cmd === "copy_text") {
         if (cmd.endsWith("read_text"))
           return Promise.resolve((w.__MOCK__ as Record<string, unknown>).clipboard || "");
         // __MOCK__.clipboardFails makes every write fail, as when a Wayland
