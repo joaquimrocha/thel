@@ -3,7 +3,8 @@ import { invoke, Channel } from "@tauri-apps/api/core";
 export type TermMsg =
   | { kind: "data"; data: string }
   | { kind: "busy"; busy: boolean }
-  | { kind: "notify"; message: string }
+  // `event` is "finished" or "asking" when an agent's hook sent it, else "".
+  | { kind: "notify"; message: string; event?: string }
   // The TCP listeners in the terminal's process tree, pushed when they change.
   | { kind: "ports"; ports: ListenPort[] }
   // The terminal has run nothing but its shell for a while, or stopped doing so.

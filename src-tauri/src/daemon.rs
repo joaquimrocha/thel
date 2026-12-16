@@ -546,6 +546,10 @@ enum Command {
     Notify {
         id: String,
         message: String,
+        /// "finished" or "asking" when an agent's hook reports its turn, as
+        /// agents::Agent::attention does. Empty for `thel notify`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        turn: String,
     },
     /// Busy state of every tab the daemon owns (foreground pgrp != shell). The
     /// reply is a StatusReply; used for the GUI's working-dot poll.
@@ -614,7 +618,12 @@ enum Event {
     TabBusy { id: String, busy: bool },
     // An out-of-band notification for a tab (from `thel notify`), delivered to the
     // GUI regardless of the caller's tty.
-    TabNotify { id: String, message: String },
+    TabNotify {
+        id: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        turn: String,
+    },
     // The TCP listeners in a tab's process tree changed. Also sent on attach
     // when the tab has any.
     TabPorts { id: String, ports: Vec<crate::pty::ListenPort> },
@@ -1644,7 +1653,7 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
         Command::Resize { id, cols, rows } => daemon.resize(&id, cols, rows, client),
         Command::Detach { id } => daemon.detach(&id, client),
         Command::Kill { id } => daemon.kill(&id),
-        Command::Notify { id, message } => daemon.notify_tab(&id, message),
+        Command::Notify { id, message, turn } => daemon.notify_tab(&id, message, turn),
         Command::Status => {
             let busy = daemon.statuses();
             client.enqueue(Arc::new(control_json(&StatusReply { busy })));
@@ -2025,7 +2034,7 @@ impl Daemon {
     // Forward an out-of-band notification to a tab's GUI subscribers. No-op if the
     // tab is unknown (e.g. a stale id). Mirrors busy_monitor's send: snapshot the
     // subscribers under the tabs lock, then enqueue.
-    fn notify_tab(&self, id: &str, message: String) {
+    fn notify_tab(&self, id: &str, message: String, turn: String) {
         let subs = match self.tabs.lock().get(id) {
             Some(t) => t.shared.lock().subscribers.iter().map(|s| s.client.clone()).collect::<Vec<_>>(),
             None => return,
@@ -2033,6 +2042,7 @@ impl Daemon {
         let ev = Arc::new(control_json(&Event::TabNotify {
             id: id.to_string(),
             message,
+            turn,
         }));
         for c in &subs {
             c.enqueue(ev.clone());
@@ -3875,9 +3885,16 @@ impl AttachReader {
 /// Returns whether it was handed off, which says the daemon accepted the frame,
 /// not that it owns the tab. Used by `thel notify` when a daemon is running.
 pub fn send_notify(id: &str, message: &str) -> bool {
+    send_agent_notify(id, message, "")
+}
+
+/// Like [`send_notify`], for an agent's hook that reports its turn `event`
+/// (see Command::Notify). A daemon too old to know events shows `message`.
+pub fn send_agent_notify(id: &str, message: &str, event: &str) -> bool {
     query_send(&Command::Notify {
         id: id.to_string(),
         message: message.to_string(),
+        turn: event.to_string(),
     })
     .is_ok()
 }
@@ -4006,9 +4023,9 @@ fn client_read_loop(
                         let _ = ch.send(TermMsg::Busy { busy });
                     }
                 }
-                Some(Event::TabNotify { id, message }) => {
+                Some(Event::TabNotify { id, message, turn }) => {
                     if let Some(ch) = routes.lock().get(&id) {
-                        let _ = ch.send(TermMsg::Notify { message });
+                        let _ = ch.send(TermMsg::Notify { message, event: turn });
                     }
                 }
                 Some(Event::TabPorts { id, ports }) => {
@@ -6153,10 +6170,10 @@ mod tests {
     fn a_sandboxed_peer_may_only_notify_and_read() {
         let id = || "t".to_string();
         let own = Some("t");
-        assert!(Command::Notify { id: id(), message: "m".into() }.harmless(own));
+        assert!(Command::Notify { id: id(), message: "m".into(), turn: String::new() }.harmless(own));
         assert!(Command::Cwd { id: id() }.harmless(own));
         // Only for its own terminal.
-        assert!(!Command::Notify { id: "u".into(), message: "m".into() }.harmless(own));
+        assert!(!Command::Notify { id: "u".into(), message: "m".into(), turn: String::new() }.harmless(own));
         assert!(!Command::Cwd { id: "u".into() }.harmless(own));
         assert!(!Command::Cwd { id: id() }.harmless(None));
         assert!(!Command::Kill { id: id() }.harmless(own));

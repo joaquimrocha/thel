@@ -15,7 +15,7 @@ import { shortcutLabel } from "@/store/keybindings";
 import { createSession, closeSession, liveTerminals } from "@/lib/pty";
 import { clearActivity, noteBurst } from "@/lib/activity";
 import { createTerminalActivity, AGENT_QUIET_MS } from "@/lib/termActivity";
-import { notify } from "@/store/notifications";
+import { agentEvent, agentGone, notify } from "@/store/notifications";
 import {
   hasVisibleOutput,
   oscNotifications,
@@ -528,11 +528,15 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
         } else if (msg.kind === "busy") {
           activity.noteBusy(msg.busy);
           // The command that owned the progress bar is over; see TerminalPane.
-          if (!msg.busy) setProgress(terminal.id, undefined);
+          if (!msg.busy) {
+            setProgress(terminal.id, undefined);
+            agentGone(terminal.id);
+          }
         } else if (msg.kind === "notify") {
           // `thel notify` via the daemon: a background tab is never watched, so
           // deliver it straight through (skips the replay gate -- it's live).
-          notify(terminal.id, "message", msg.message);
+          if (msg.event) agentEvent(terminal.id, msg.event, msg.message, false);
+          else notify(terminal.id, "message", msg.message);
         } else if (msg.kind === "ports") {
           setPorts(terminal.id, msg.ports);
         } else if (msg.kind === "idle") {

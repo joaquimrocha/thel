@@ -6,7 +6,7 @@ import { appFocused } from "@/lib/focus";
 import { raisedToTop } from "@/lib/sessionGroups";
 import { playChime } from "@/lib/chime";
 
-export type NotificationKind = "bell" | "idle" | "message" | "waiting";
+export type NotificationKind = "bell" | "idle" | "message" | "waiting" | "finished" | "asking";
 
 export function kindLabel(kind: NotificationKind, detail?: string): string {
   switch (kind) {
@@ -20,6 +20,13 @@ export function kindLabel(kind: NotificationKind, detail?: string): string {
     // foreground: its turn ended and it's waiting for you.
     case "waiting":
       return "Waiting for input";
+    // An agent's hook said its turn ended.
+    case "finished":
+      return "Finished";
+    // An agent's hook said it shows a permission dialog or a question;
+    // detail says which.
+    case "asking":
+      return detail ?? "Needs your input";
     case "idle":
       return "Command finished";
   }
@@ -65,6 +72,29 @@ export const useNotifications = create<NotificationsState>((set) => ({
   clear: () => set({ items: [] }),
 }));
 
+// Terminals whose agent reports its turns through hooks, until their
+// foreground program ends. Their screen check stays quiet: the hooks say the
+// same thing sooner, and tell a finished turn from a question.
+const hooked = new Set<string>();
+
+/** Handles a turn `event` ("finished" or "asking") an agent's hook sent for
+ * a terminal, with its text. Notifies unless `watched`. */
+export function agentEvent(terminalId: string, event: string, message: string, watched: boolean) {
+  if (event !== "finished" && event !== "asking") return;
+  hooked.add(terminalId);
+  if (!watched) notify(terminalId, event, event === "asking" ? message : undefined);
+}
+
+/** Whether a terminal's agent reports its turns itself; see agentEvent. */
+export function agentHooked(terminalId: string): boolean {
+  return hooked.has(terminalId);
+}
+
+/** Forget agentEvent's mark once the terminal's foreground program ends. */
+export function agentGone(terminalId: string) {
+  hooked.delete(terminalId);
+}
+
 /** Record a notification for a terminal, resolving its session/terminal names.
  * Raises the terminal's attention dot and, when the window is unfocused, an OS
  * banner. Per-kind and desktop toggles (prefs) and the terminal's own mute gate
@@ -75,9 +105,11 @@ export function notify(
   kind: NotificationKind,
   detail?: string,
 ) {
+  if (kind === "waiting" && hooked.has(terminalId)) return;
   const p = usePrefs.getState();
   if (kind === "bell" && !p.notifyBell) return;
-  if (kind === "waiting" && !p.notifyAgentWaiting) return;
+  if ((kind === "waiting" || kind === "finished") && !p.notifyAgentWaiting) return;
+  if (kind === "asking" && !p.notifyAgentAsking) return;
   if (kind === "idle" && !p.notifyCommandFinished) return;
 
   const { sessions, setAttention } = useSessions.getState();
@@ -94,7 +126,9 @@ export function notify(
       // banner. Same idea as muting a browser tab.
       if (t.muted) return;
       setAttention(terminalId, true);
-      if (p.notifyChime) playChime(p.chimeVolume);
+      const chimes =
+        kind === "asking" ? p.chimeAsking : kind === "finished" || kind === "waiting" ? p.chimeFinished : true;
+      if (p.notifyChime && chimes) playChime(p.chimeVolume);
       if (p.raiseOnAttention) {
         useSessions.setState((st) => ({
           sessions: raisedToTop(st.sessions, s.id, p.groupSessionsByRepo, st.activeSessionId),

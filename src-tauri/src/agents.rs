@@ -1,7 +1,9 @@
 //! thel's plugins for coding agents, and the shims that load them.
 //!
 //! Each app start writes a plugin per agent into thel's data folder. It holds
-//! a skill that teaches the agent thel's CLI.
+//! a skill that teaches the agent thel's CLI. Claude Code's also holds hooks
+//! that run `thel hook claude`, which tells thel when a turn finished and
+//! when Claude asks.
 //!
 //! - Claude Code and Copilot CLI load theirs for one run with
 //!   `--plugin-dir`. A launcher can pass it with `__THEL_CLAUDE_PLUGIN__` or
@@ -12,6 +14,7 @@
 //!   [`set_agy_plugin`].
 
 use serde_json::{json, Value};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const SKILL: &str = include_str!("agent_skill.md");
@@ -27,13 +30,17 @@ pub enum Agent {
 impl Agent {
     const ALL: [Agent; 3] = [Agent::Claude, Agent::Copilot, Agent::Agy];
 
-    /// Its command.
+    /// Its command, and its name in `thel hook <name>` and in reports.
     pub fn name(self) -> &'static str {
         match self {
             Agent::Claude => "claude",
             Agent::Copilot => "copilot",
             Agent::Agy => "agy",
         }
+    }
+
+    pub fn from_name(name: &str) -> Option<Agent> {
+        Agent::ALL.into_iter().find(|a| a.name() == name)
     }
 
     // Loaded with --plugin-dir, so it gets a shim and a launcher placeholder.
@@ -45,11 +52,52 @@ impl Agent {
         format!("__THEL_{}_PLUGIN__", self.name().to_uppercase())
     }
 
-    // Where each agent looks for the manifest in a plugin.
-    fn manifest(self) -> &'static str {
+    /// What a hook input says about the user: "finished" when the agent ended
+    /// its turn, "asking" when it waits on a permission dialog or a question,
+    /// with the text a notification shows. None for anything else, and for a
+    /// subagent.
+    fn attention(self, input: &str) -> Option<(&'static str, String)> {
+        if self != Agent::Claude {
+            return None;
+        }
+        let v: Value = serde_json::from_str(input).ok()?;
+        let field = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("");
+        if !field("agent_id").is_empty() {
+            return None;
+        }
+        match (field("hook_event_name"), field("tool_name")) {
+            ("Stop", _) => Some(("finished", "Finished".into())),
+            ("PermissionRequest", "AskUserQuestion") => Some(("asking", "Asks a question".into())),
+            ("PermissionRequest", tool) => {
+                let tool: String = tool.chars().filter(|c| c.is_ascii_alphanumeric() || "_-".contains(*c)).take(40).collect();
+                Some(("asking", if tool.is_empty() { "Needs permission".into() } else { format!("Needs permission for {tool}") }))
+            }
+            _ => None,
+        }
+    }
+
+    // The hook command, which outside thel costs one `test`. Claude adds a
+    // hook's stdout to the conversation, so it prints nothing.
+    fn hook_command(self, exe: &str) -> String {
+        format!("test -z \"$THEL_TERMINAL_ID\" || {} hook {} >/dev/null 2>&1 || true", sh_quote(exe), self.name())
+    }
+
+    /// The plugin's hooks, which tell thel when Claude finished a turn or
+    /// asks. None for the other agents, whose plugins hold only the skill.
+    fn hooks_json(self, exe: &str) -> Option<String> {
+        if self != Agent::Claude {
+            return None;
+        }
+        let group = json!([{ "hooks": [{ "type": "command", "command": self.hook_command(exe), "timeout": 5 }] }]);
+        let v = json!({ "hooks": { "Stop": group, "PermissionRequest": group } });
+        Some(serde_json::to_string_pretty(&v).unwrap_or_default())
+    }
+
+    // Where each agent looks for the manifest and the hooks in a plugin.
+    fn layout(self) -> (&'static str, &'static str) {
         match self {
-            Agent::Claude | Agent::Copilot => ".claude-plugin/plugin.json",
-            Agent::Agy => "plugin.json",
+            Agent::Claude | Agent::Copilot => (".claude-plugin/plugin.json", "hooks/hooks.json"),
+            Agent::Agy => ("plugin.json", "hooks.json"),
         }
     }
 }
@@ -170,7 +218,11 @@ fn write_files(data: &Path, exe: &str) -> std::io::Result<()> {
     let skill = SKILL.replace("__THEL__", &cli_name(exe));
     for agent in Agent::ALL {
         let plugin = plugin_dir(data, agent);
-        write_atomic(&plugin.join(agent.manifest()), &plugin_json())?;
+        let (manifest, hooks) = agent.layout();
+        write_atomic(&plugin.join(manifest), &plugin_json())?;
+        if let Some(json) = agent.hooks_json(exe) {
+            write_atomic(&plugin.join(hooks), &json)?;
+        }
         write_atomic(&plugin.join("skills/thel/SKILL.md"), &skill)?;
         if agent.per_run() {
             let shim = bin.join(agent.name());
@@ -192,7 +244,7 @@ pub fn write_plugins() {
     }
 }
 
-// The program the skill runs: an AppImage's own path rather than
+// The program the hooks and skill run: an AppImage's own path rather than
 // its mount, which is gone once it quits.
 fn own_exe() -> Result<String, String> {
     if let Some(p) = std::env::var_os("APPIMAGE") {
@@ -309,9 +361,73 @@ pub fn set_agy_plugin(on: bool) -> Result<(), String> {
     }
 }
 
+/// Runs `thel hook <agent>`, as the plugins' hooks do. Always succeeds:
+/// the agent must carry on whatever happens here.
+pub fn hook(agent: &str) -> i32 {
+    if let Some(agent) = Agent::from_name(agent) {
+        report(agent);
+    }
+    0
+}
+
+// Quiet and best effort.
+fn report(agent: Agent) {
+    let Some(id) = std::env::var_os("THEL_TERMINAL_ID").and_then(|s| s.into_string().ok()) else {
+        return;
+    };
+    let mut input = String::new();
+    if std::io::stdin().take(1 << 20).read_to_string(&mut input).is_err() {
+        return;
+    }
+    #[cfg(unix)]
+    if let Some((event, message)) = agent.attention(&input) {
+        crate::daemon::send_agent_notify(&id, &message, event);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ID: &str = "0b5a3a52-6a8e-4c43-9a43-35b1f6f4a0de";
+
+    fn input(event: &str, extra: &str) -> String {
+        format!(r#"{{"hook_event_name":"{event}","session_id":"{ID}"{extra}}}"#)
+    }
+
+    // Inputs as Claude Code 2.1.347 sent them, trimmed.
+    #[test]
+    fn claude_says_when_it_finished_and_when_it_asks() {
+        let c = Agent::Claude;
+        let perm = |tool: &str| input("PermissionRequest", &format!(r#","tool_name":"{tool}","tool_input":{{}}"#));
+        assert_eq!(c.attention(&input("Stop", r#","stop_hook_active":false"#)), Some(("finished", "Finished".into())));
+        assert_eq!(c.attention(&perm("AskUserQuestion")), Some(("asking", "Asks a question".into())));
+        assert_eq!(c.attention(&perm("Bash")), Some(("asking", "Needs permission for Bash".into())));
+        assert_eq!(c.attention(&perm("mcp__x__y\\u001b[2J")), Some(("asking", "Needs permission for mcp__x__y2J".into())));
+        assert_eq!(c.attention(&input("Stop", r#","agent_id":"a1""#)), None);
+        assert_eq!(c.attention(&input("PreToolUse", r#","tool_name":"Bash""#)), None);
+        assert_eq!(c.attention(&input("SessionStart", r#","source":"startup""#)), None);
+        assert_eq!(Agent::Copilot.attention(&input("Stop", "")), None);
+    }
+
+    #[test]
+    fn only_claudes_plugin_has_hooks_and_they_run_thel() {
+        let v: Value = serde_json::from_str(&Agent::Claude.hooks_json("/opt/thel").unwrap()).unwrap();
+        for event in ["Stop", "PermissionRequest"] {
+            let cmd = v["hooks"][event][0]["hooks"][0]["command"].as_str().unwrap();
+            assert!(cmd.contains("'/opt/thel' hook claude"), "{cmd}");
+        }
+        assert!(Agent::Copilot.hooks_json("/opt/thel").is_none());
+        assert!(Agent::Agy.hooks_json("/opt/thel").is_none());
+    }
+
+    #[test]
+    fn hook_quotes_the_path() {
+        assert_eq!(
+            Agent::Claude.hook_command("/a b/it's"),
+            r#"test -z "$THEL_TERMINAL_ID" || '/a b/it'\''s' hook claude >/dev/null 2>&1 || true"#
+        );
+    }
 
     #[test]
     fn the_skill_names_thel_everywhere() {
@@ -362,7 +478,7 @@ mod tests {
         }
         assert_eq!(run("claude", format!("{}:/usr/bin:/bin", bin.display()), &[]).0, Some(127));
         let agy = root.join("data/agy-plugin");
-        assert!(agy.join("plugin.json").is_file());
+        assert!(agy.join("plugin.json").is_file() && !agy.join("hooks.json").exists());
         assert!(agy.join("skills/thel/SKILL.md").is_file() && is_thel_plugin(&agy));
         std::fs::remove_dir_all(root).unwrap();
     }

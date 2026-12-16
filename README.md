@@ -199,25 +199,12 @@ make && thel notify "build finished"
 
 It's delivered over the session daemon (falling back to a terminal escape), so
 it works from shells, Makefiles, `&&` chains, and hooks that run without a
-controlling terminal. Point a coding agent's completion hook at it, e.g. Claude
-Code in `settings.json`:
+controlling terminal.
 
-```json
-{
-  "hooks": {
-    "Stop": [
-      {
-        "hooks": [
-          { "type": "command", "command": "thel notify 'Claude is done'" }
-        ]
-      }
-    ]
-  }
-}
-```
-
-Now every finished task pings you in Claude's tab, even in the background. thel
-also picks up bells and OSC 9 / 777 / 99 notification escapes from any program.
+Claude Code in a thel terminal needs no hook of its own: thel's plugin tells
+a finished turn apart from a permission dialog or a question, and notifies
+for each. A `Stop` hook of yours that runs `thel notify` would notify twice.
+thel also picks up bells and OSC 9 / 777 / 99 notification escapes from any program.
 
 See [docs/notifications.md](docs/notifications.md) for the full details.
 
@@ -228,7 +215,8 @@ its data folder (`$XDG_DATA_HOME/thel`, `~/.local/share/thel`, or on macOS
 `~/Library/Application Support/thel`) and rewrites them each time it starts.
 Each teaches the agent thel's CLI, with a `thel` skill: opening sessions
 and terminals, typing into and reading them, waiting on them, session notes
-and `thel notify`.
+and `thel notify`. Claude Code's also has hooks that tell thel when a turn
+finished and when Claude asks you something.
 
 | Agent | How it loads the plugin |
 |---|---|

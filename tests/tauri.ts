@@ -721,6 +721,13 @@ function install(config: MockConfig) {
       send?.({ kind: "busy", busy });
       return !!send;
     },
+    // A notification an agent's hook sent through the daemon, for a turn
+    // event ("finished", "asking").
+    __agentNotifyById: (id: string, event: string, message: string) => {
+      const send = termChannels.get(id);
+      send?.({ kind: "notify", message, event });
+      return !!send;
+    },
     // The daemon's pushed idle state for one terminal.
     __idleTerminalById: (id: string, idle: boolean) => {
       const send = termChannels.get(id);

@@ -29,6 +29,7 @@ const NOTIFY_DESKTOP_KEY = "thel.notifyDesktop";
 const NOTIFY_BELL_KEY = "thel.notifyBell";
 const RAISE_KEY = "thel.raiseOnAttention";
 const NOTIFY_WAITING_KEY = "thel.notifyAgentWaiting";
+const NOTIFY_ASKING_KEY = "thel.notifyAgentAsking";
 const NOTIFY_FINISHED_KEY = "thel.notifyCommandFinished";
 const GROUP_BY_REPO_KEY = "thel.groupSessionsByRepo";
 const UPDATE_BASE_KEY = "thel.updateBaseFirst";
@@ -60,6 +61,8 @@ function toScheme(v: unknown): TerminalSchemeId {
 }
 const CHIME_KEY = "thel.notifyChime";
 const CHIME_VOLUME_KEY = "thel.notifyChimeVolume";
+const CHIME_FINISHED_KEY = "thel.chimeAgentFinished";
+const CHIME_ASKING_KEY = "thel.chimeAgentAsking";
 
 // Prefs live in localStorage shared by every app window, but each window caches
 // them in its own store. We broadcast each change so the others update live
@@ -258,6 +261,10 @@ interface PrefsState {
   // ended. Best-effort screen-activity heuristic.
   notifyAgentWaiting: boolean;
   setNotifyAgentWaiting: (value: boolean) => void;
+  // Notify when an agent shows a permission dialog or asks a question, as
+  // its hook reports it.
+  notifyAgentAsking: boolean;
+  setNotifyAgentAsking: (value: boolean) => void;
   // Notify when a foreground command finishes in a background terminal.
   notifyCommandFinished: boolean;
   setNotifyCommandFinished: (value: boolean) => void;
@@ -285,6 +292,12 @@ interface PrefsState {
   setNotifyChime: (on: boolean) => void;
   chimeVolume: number;
   setChimeVolume: (value: number) => void;
+  // Whether an agent that finished, or one that asks, chimes. Other kinds
+  // chime whenever notifyChime is on.
+  chimeFinished: boolean;
+  setChimeFinished: (on: boolean) => void;
+  chimeAsking: boolean;
+  setChimeAsking: (on: boolean) => void;
 }
 
 export const usePrefs = create<PrefsState>((set) => ({
@@ -489,6 +502,21 @@ export const usePrefs = create<PrefsState>((set) => ({
     persistBool(PHONE_ACCESS_KEY, phoneAccess);
     set({ phoneAccess });
   },
+  notifyAgentAsking: readBool(NOTIFY_ASKING_KEY, true),
+  setNotifyAgentAsking: (notifyAgentAsking) => {
+    persistBool(NOTIFY_ASKING_KEY, notifyAgentAsking);
+    set({ notifyAgentAsking });
+  },
+  chimeFinished: readBool(CHIME_FINISHED_KEY, true),
+  setChimeFinished: (chimeFinished) => {
+    persistBool(CHIME_FINISHED_KEY, chimeFinished);
+    set({ chimeFinished });
+  },
+  chimeAsking: readBool(CHIME_ASKING_KEY, true),
+  setChimeAsking: (chimeAsking) => {
+    persistBool(CHIME_ASKING_KEY, chimeAsking);
+    set({ chimeAsking });
+  },
   notifyChime: readBool(CHIME_KEY, true),
   setNotifyChime: (notifyChime) => {
     persistBool(CHIME_KEY, notifyChime);
@@ -552,6 +580,9 @@ const REMOTE_APPLIERS: Record<string, (value: unknown) => void> = {
     usePrefs.getState().setSessionLayouts(parseLayouts(String(v ?? ""))),
   [MACHINES_KEY]: (v) => usePrefs.getState().setMachines(toMachines(String(v ?? ""))),
   [CHIME_KEY]: (v) => usePrefs.getState().setNotifyChime(Boolean(v)),
+  [NOTIFY_ASKING_KEY]: (v) => usePrefs.getState().setNotifyAgentAsking(Boolean(v)),
+  [CHIME_FINISHED_KEY]: (v) => usePrefs.getState().setChimeFinished(Boolean(v)),
+  [CHIME_ASKING_KEY]: (v) => usePrefs.getState().setChimeAsking(Boolean(v)),
   [CHIME_VOLUME_KEY]: (v) => usePrefs.getState().setChimeVolume(Number(v)),
 };
 
