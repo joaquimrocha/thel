@@ -29,7 +29,8 @@ pub enum TermMsg {
     Busy { busy: bool },
     // An out-of-band notification for this tab (from `thel notify`), forwarded by
     // the daemon so it reaches the GUI even when the caller has no tty.
-    Notify { message: String },
+    // `event` is set when an agent's hook sent it; see daemon::Command::Notify.
+    Notify { message: String, event: String },
     // The tab's TCP listeners, pushed by the daemon whenever they change.
     Ports { ports: Vec<ListenPort> },
     // The tab has run nothing but its shell for a while, or stopped doing so.

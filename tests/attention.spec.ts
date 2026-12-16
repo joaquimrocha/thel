@@ -289,3 +289,25 @@ test("a notification plays the chime, at the volume set, unless turned off", asy
   await page.waitForTimeout(300);
   expect(await chimes()).toEqual([0.6]);
 });
+
+test("an agent's hooks tell a finished turn from a question", async ({ page }) => {
+  const hook = (id: string, event: string, message: string) =>
+    page.evaluate(
+      ([i, e, m]) =>
+        (
+          window as unknown as {
+            __TAURI_INTERNALS__: { __agentNotifyById: (id: string, event: string, message: string) => boolean };
+          }
+        ).__TAURI_INTERNALS__.__agentNotifyById(i, e, m),
+      [id, event, message] as const,
+    );
+  await gotoApp(page);
+  const id = await createBackgroundSession(page);
+  await hook(id, "asking", "Asks a question");
+  await hook(id, "finished", "Finished");
+  await expect(firstSessionDot(page)).toBeVisible();
+  await page.getByRole("button", { name: "Notifications" }).click();
+  const list = page.getByRole("dialog");
+  await expect(list.getByText("Asks a question")).toBeVisible();
+  await expect(list.getByText("Finished")).toBeVisible();
+});

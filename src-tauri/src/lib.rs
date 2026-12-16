@@ -1034,6 +1034,8 @@ pub fn run() {
             notify_cmd::run(&argv[2..]);
             return;
         }
+        // `thel hook <agent>`: what thel's agent plugins run, not for people.
+        Some("hook") => std::process::exit(argv.get(2).map_or(2, |a| agents::hook(a))),
         // `thel session ...`: drive sessions and their notes from a terminal.
         Some("session") => std::process::exit(session::run(&argv[2..])),
         // `thel attach [TERMINAL]`: show a running terminal here, e.g. over SSH.

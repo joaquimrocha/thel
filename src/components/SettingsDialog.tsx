@@ -135,6 +135,10 @@ function ChimeSetting() {
   const setOn = usePrefs((s) => s.setNotifyChime);
   const volume = usePrefs((s) => s.chimeVolume);
   const setVolume = usePrefs((s) => s.setChimeVolume);
+  const finished = usePrefs((s) => s.chimeFinished);
+  const setFinished = usePrefs((s) => s.setChimeFinished);
+  const asking = usePrefs((s) => s.chimeAsking);
+  const setAsking = usePrefs((s) => s.setChimeAsking);
   return (
     <Setting find="chime sound audio volume bell play">
       <label className="flex items-center gap-2 text-sm">
@@ -160,6 +164,18 @@ function ChimeSetting() {
           <Button variant="outline" size="sm" onClick={() => playChime(volume)}>
             Play
           </Button>
+        </div>
+      )}
+      {on && (
+        <div className="space-y-2 pl-9">
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Switch checked={finished} onCheckedChange={setFinished} />
+            When an agent finishes
+          </label>
+          <label className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Switch checked={asking} onCheckedChange={setAsking} />
+            When an agent asks for permission or asks a question
+          </label>
         </div>
       )}
     </Setting>
@@ -353,6 +369,8 @@ export function SettingsDialog() {
   const notifyBell = usePrefs((s) => s.notifyBell);
   const setNotifyBell = usePrefs((s) => s.setNotifyBell);
   const notifyAgentWaiting = usePrefs((s) => s.notifyAgentWaiting);
+  const notifyAgentAsking = usePrefs((s) => s.notifyAgentAsking);
+  const setNotifyAgentAsking = usePrefs((s) => s.setNotifyAgentAsking);
   const setNotifyAgentWaiting = usePrefs((s) => s.setNotifyAgentWaiting);
   const notifyCommandFinished = usePrefs((s) => s.notifyCommandFinished);
   const setNotifyCommandFinished = usePrefs((s) => s.setNotifyCommandFinished);
@@ -757,9 +775,16 @@ export function SettingsDialog() {
           <Toggle
             label="An agent finishes and waits for input"
             find="notify"
-            help="Best-effort: detected from the terminal going quiet after activity. Turn off if it fires at the wrong time."
+            help="Claude Code reports this itself. For other agents it is a guess from the terminal going quiet after activity."
             checked={notifyAgentWaiting}
             onChange={setNotifyAgentWaiting}
+          />
+          <Toggle
+            label="An agent asks for permission or asks a question"
+            find="notify claude permission question"
+            help="Claude Code reports this. Other agents show it as waiting for input."
+            checked={notifyAgentAsking}
+            onChange={setNotifyAgentAsking}
           />
           <Toggle
             label="A command finishes in a background terminal"

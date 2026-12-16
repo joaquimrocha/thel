@@ -1,7 +1,7 @@
 import { test, expect, describe, beforeEach } from "vitest";
 import { useSessions, type Session } from "./sessions";
 import { usePrefs } from "./prefs";
-import { useNotifications, notify } from "./notifications";
+import { useNotifications, notify, agentEvent, agentGone } from "./notifications";
 
 // One session with one terminal is enough to resolve names in notify().
 function seed(id: string): Session[] {
@@ -91,5 +91,43 @@ describe("muted terminal", () => {
     expect(attention(id)).toBe(true);
     useSessions.getState().setMuted(id, true);
     expect(attention(id)).toBeFalsy();
+  });
+});
+
+describe("agent hooks", () => {
+  test("a hook's turn events notify with their own labels", () => {
+    const id = freshTerminal();
+    agentEvent(id, "asking", "Needs permission for Bash", false);
+    agentEvent(id, "finished", "Finished", false);
+    expect(items().map((i) => [i.kind, i.detail])).toEqual([
+      ["finished", undefined],
+      ["asking", "Needs permission for Bash"],
+    ]);
+    expect(attention(id)).toBe(true);
+  });
+
+  test("a terminal you watch records nothing, and an unknown event is dropped", () => {
+    const id = freshTerminal();
+    agentEvent(id, "finished", "Finished", true);
+    agentEvent(id, "other", "x", false);
+    expect(items()).toHaveLength(0);
+  });
+
+  test("the waiting guess stays quiet while hooks report, until the agent ends", () => {
+    const id = freshTerminal();
+    agentEvent(id, "finished", "Finished", true);
+    notify(id, "waiting");
+    expect(items()).toHaveLength(0);
+    agentGone(id);
+    notify(id, "waiting");
+    expect(items().map((i) => i.kind)).toEqual(["waiting"]);
+  });
+
+  test("asking follows its own setting", () => {
+    const id = freshTerminal();
+    usePrefs.setState({ notifyAgentAsking: false });
+    agentEvent(id, "asking", "Asks a question", false);
+    expect(items()).toHaveLength(0);
+    usePrefs.setState({ notifyAgentAsking: true });
   });
 });

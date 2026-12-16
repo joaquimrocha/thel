@@ -32,7 +32,7 @@ import { ActionTooltip } from "./ActionTooltip";
 import { machineLost, retryMachine, useMachineLinks } from "@/store/machineLinks";
 import { useUI } from "@/store/ui";
 import { onSplitDragEnd, splitDragging } from "@/lib/splitDrag";
-import { notify, useNotifications } from "@/store/notifications";
+import { agentEvent, agentGone, notify, useNotifications } from "@/store/notifications";
 import { markInput, clearActivity } from "@/lib/activity";
 import {
   createTerminalActivity,
@@ -1034,12 +1034,16 @@ export const TerminalPane = memo(function TerminalPane({
           // A progress bar belongs to a running command. One that ends without
           // clearing its own (Ctrl+C, a crash, a program that just forgets)
           // would otherwise leave the bar on the tab for good.
-          if (!msg.busy) useSessions.getState().setProgress(tab.id, undefined);
+          if (!msg.busy) {
+            useSessions.getState().setProgress(tab.id, undefined);
+            agentGone(tab.id);
+          }
         } else if (msg.kind === "notify") {
           // `thel notify` routed through the daemon (out-of-band, tty-independent).
           // It's a live, explicit request, so it skips the replay gate; suppress
           // only while watched, matching the OSC message path.
-          if (!watched()) notify(tab.id, "message", msg.message);
+          if (msg.event) agentEvent(tab.id, msg.event, msg.message, watched());
+          else if (!watched()) notify(tab.id, "message", msg.message);
         } else if (msg.kind === "ports") {
           useSessions.getState().setPorts(tab.id, msg.ports);
         } else if (msg.kind === "idle") {
