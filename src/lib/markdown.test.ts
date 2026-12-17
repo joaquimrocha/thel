@@ -11,6 +11,7 @@ import {
   outline,
   noteLinks,
   matchingLine,
+  renameWikilinks,
 } from "./markdown";
 
 describe("parseBlocks", () => {
@@ -346,5 +347,14 @@ describe("matchingLine", () => {
     expect(matchingLine(note, "#tag")).toBe("- real #Tag here");
     expect(matchingLine("#tagging", "#tag")).toBeNull();
     expect(matchingLine("- #area/ui", "#area")).toBe("- #area/ui");
+  });
+});
+
+describe("renameWikilinks", () => {
+  test("repoints links, labels and embeds, not other names or code", () => {
+    const src = "[[API]] [[ api |the api]] [[apis]]\n![[api]]\n```\n[[api]]\n```";
+    expect(renameWikilinks(src, "api", "backend")).toBe(
+      "[[backend]] [[backend|the api]] [[apis]]\n![[backend]]\n```\n[[api]]\n```",
+    );
   });
 });

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import { debouncedWriter } from "@/lib/persistDebounce";
+import { renameWikilinks } from "@/lib/markdown";
 
 // Markdown notes, one file per session under thel's config dir. Plain .md
 // rather than a store file: they are the user's own text, so they stay
@@ -22,6 +23,9 @@ interface NotesState {
   releaseNote: (sessionId: string) => Promise<void>;
   /** Read a session's note into the store, once. */
   loadNote: (sessionId: string) => Promise<void>;
+  /** Point the [[from]] links of every loaded note at `to` (a session was
+   * renamed). Notes not loaded in this window keep the old name. */
+  renameLinks: (from: string, to: string) => void;
 }
 
 /** How `thel session note` changed a note (session::NoteEdit). */
@@ -124,6 +128,12 @@ export const useNotes = create<NotesState>((set, get) => ({
     forget(sessionId);
     await writer?.flush();
     await inFlight?.catch(() => {});
+  },
+  renameLinks: (from, to) => {
+    for (const [id, text] of Object.entries(get().notes)) {
+      const next = renameWikilinks(text, from, to);
+      if (next !== text) get().setNote(id, next);
+    }
   },
   loadNote: async (sessionId) => {
     if (get().notes[sessionId] !== undefined) return;

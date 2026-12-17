@@ -495,3 +495,29 @@ export function matchingLine(text: string, term: string): string | null {
   }
   return null;
 }
+
+/**
+ * `src` with every [[from]], [[from|label]] and ![[from]] pointed at `to`,
+ * matching names without case, as Obsidian does when a note is renamed.
+ * Fenced code is left alone.
+ *
+ * ponytail: inline `code` spans still get rewritten; tokenize each line with
+ * parseInline if a note ever needs a literal [[name]] in backticks kept.
+ */
+export function renameWikilinks(src: string, from: string, to: string): string {
+  const name = from.trim().toLowerCase();
+  let fenced = false;
+  return src
+    .split("\n")
+    .map((line) => {
+      if (FENCE.test(line)) {
+        fenced = !fenced;
+        return line;
+      }
+      if (fenced) return line;
+      return line.replace(/\[\[([^\]|\n]+)(\|[^\]\n]+)?\]\]/g, (whole, target, label) =>
+        target.trim().toLowerCase() === name ? `[[${to}${label ?? ""}]]` : whole,
+      );
+    })
+    .join("\n");
+}
