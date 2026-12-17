@@ -16,7 +16,10 @@ export type Span =
   | { t: "strong"; v: string }
   | { t: "em"; v: string }
   | { t: "del"; v: string }
-  | { t: "link"; v: string; href: string };
+  | { t: "link"; v: string; href: string }
+  // Obsidian's [[target]] or [[target|label]]: a link to another session's
+  // notes, by session name.
+  | { t: "wikilink"; v: string; target: string };
 
 export interface ListItem {
   text: string;
@@ -52,6 +55,7 @@ const INLINE = new RegExp(
     `\\*${between("[^*\\n]")}\\*`, // *em*
     `_${between("[^_\\n]")}_`, // _em_
     `~~${between("[^\\n]")}~~`, // ~~del~~
+    "\\[\\[([^\\]|\\n]+)(?:\\|([^\\]\\n]+))?\\]\\]", // [[target|label]]
     "\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\)", // [text](href)
     "(https?://[^\\s<]+|www\\.[^\\s<]+)", // bare URL
   ].join("|"),
@@ -69,7 +73,9 @@ const isWordChar = (c: string | undefined) => !!c && /\w/.test(c);
 // Trailing sentence punctuation belongs to the sentence, not to the URL.
 const TRAILING = /[.,;:!?)\]]+$/;
 
-export function parseInline(src: string): Span[] {
+/** `src`'s inline spans. Wikilinks are notes syntax: with `notes` unset
+ * they stay plain text, so an ordinary file renders as it would on GitHub. */
+export function parseInline(src: string, notes = false): Span[] {
   const out: Span[] = [];
   let last = 0;
   // Merges into the previous run, so a stretch that only looked like markup
@@ -83,8 +89,20 @@ export function parseInline(src: string): Span[] {
 
   for (const m of src.matchAll(INLINE)) {
     const at = m.index ?? 0;
-    const [whole, code, strongStar, strongUnder, emStar, emUnder, del, label, href, url] =
-      m;
+    const [
+      whole,
+      code,
+      strongStar,
+      strongUnder,
+      emStar,
+      emUnder,
+      del,
+      wikiTarget,
+      wikiLabel,
+      label,
+      href,
+      url,
+    ] = m;
     text(src.slice(last, at));
     last = at + whole.length;
 
@@ -92,7 +110,11 @@ export function parseInline(src: string): Span[] {
     else if (strongStar !== undefined) out.push({ t: "strong", v: strongStar });
     else if (emStar !== undefined) out.push({ t: "em", v: emStar });
     else if (del !== undefined) out.push({ t: "del", v: del });
-    else if (strongUnder !== undefined || emUnder !== undefined) {
+    else if (wikiTarget !== undefined) {
+      const target = wikiTarget.trim();
+      if (notes) out.push({ t: "wikilink", v: wikiLabel?.trim() || target, target });
+      else text(whole);
+    } else if (strongUnder !== undefined || emUnder !== undefined) {
       if (isWordChar(src[at - 1]) || isWordChar(src[last])) text(whole);
       else if (strongUnder !== undefined) out.push({ t: "strong", v: strongUnder });
       else out.push({ t: "em", v: emUnder });
@@ -296,4 +318,20 @@ export function toggleTask(src: string, line: number): string {
   if (next === l) return src;
   lines[line] = next;
   return lines.join("\n");
+}
+
+/**
+ * The session a wikilink points at: its id, or its name compared without
+ * case, the way Obsidian matches note names. The first match wins when two
+ * sessions share a name.
+ */
+export function resolveWikilink<S extends { id: string; name: string }>(
+  sessions: S[],
+  target: string,
+): S | undefined {
+  const name = target.toLowerCase();
+  return (
+    sessions.find((s) => s.id === target) ??
+    sessions.find((s) => s.name.trim().toLowerCase() === name)
+  );
 }

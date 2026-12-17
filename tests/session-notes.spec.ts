@@ -216,3 +216,26 @@ test("the notes panel resizes from its left edge and keeps its width", async ({ 
   await openNotes(page, rows(page).first());
   await expect.poll(width).toBe(start);
 });
+
+test("a [[session]] link opens that session's notes", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+
+  await rows(page).nth(0).dblclick();
+  await panel.locator("input").first().fill("api");
+  await panel.getByRole("button", { name: "Done" }).click();
+  await expect(panel).toBeHidden();
+
+  await openNotes(page, rows(page).nth(1));
+  await panel.getByRole("textbox").fill("see [[API|the api]] and [[nope]]");
+  await panel.getByRole("button", { name: "Save" }).click();
+
+  // A name no session has stays plain text.
+  await expect(panel.getByText("nope")).toHaveAttribute("title", "No session named nope");
+  await panel.getByRole("link", { name: "the api" }).click();
+  await expect(panel.getByText("api ·")).toBeVisible();
+  // The linked session has no notes yet, so it opens into the editor.
+  await expect(panel.getByRole("textbox")).toHaveValue("");
+});

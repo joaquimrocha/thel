@@ -1,22 +1,35 @@
+import { Fragment, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { openUrl } from "@/lib/pty";
 import { parseBlocks, parseInline, type Span } from "@/lib/markdown";
 
+/** How session notes draw their own syntax. Without it the source reads as
+ * plain GitHub markdown. */
+export interface NoteParts {
+  wikilink: (s: Extract<Span, { t: "wikilink" }>) => ReactNode;
+}
+
 /** GitHub-flavored markdown `source` as React nodes (see lib/markdown for
  * what is supported); never as HTML. Task checkboxes call `onToggle` with
  * their source line, and are read-only without it. Links go to `onLink`,
- * else to the system browser. `empty` shows when there is nothing. */
+ * else to the system browser. `empty` shows when there is nothing. `notes`
+ * turns on the notes syntax. */
 export function Markdown({
   source,
   onToggle,
   onLink = (href) => void (/^(https?:|mailto:)/i.test(href) && openUrl(href)),
   empty,
+  notes,
 }: {
   source: string;
   onToggle?: (line: number) => void;
   onLink?: (href: string) => void;
   empty?: string;
+  notes?: NoteParts;
 }) {
+  const inline = (text: string) => (
+    <Inline onLink={onLink} notes={notes} spans={parseInline(text, !!notes)} />
+  );
   const blocks = parseBlocks(source);
   if (blocks.length === 0) {
     return empty ? <p className="text-muted-foreground">{empty}</p> : null;
@@ -35,7 +48,7 @@ export function Markdown({
                   b.level >= 3 && "text-xs uppercase tracking-wide",
                 )}
               >
-                <Inline onLink={onLink} spans={parseInline(b.text)} />
+                {inline(b.text)}
               </p>
             );
           case "hr":
@@ -55,7 +68,7 @@ export function Markdown({
                 key={i}
                 className="whitespace-pre-wrap border-l-2 border-border pl-3 text-muted-foreground"
               >
-                <Inline onLink={onLink} spans={parseInline(b.text)} />
+                {inline(b.text)}
               </p>
             );
           case "table":
@@ -70,7 +83,7 @@ export function Markdown({
                           style={{ textAlign: b.align[c] ?? undefined }}
                           className="border-b border-border px-2 py-1 font-semibold"
                         >
-                          <Inline onLink={onLink} spans={parseInline(h)} />
+                          {inline(h)}
                         </th>
                       ))}
                     </tr>
@@ -84,7 +97,7 @@ export function Markdown({
                             style={{ textAlign: b.align[c] ?? undefined }}
                             className="border-b border-border/50 px-2 py-1"
                           >
-                            <Inline onLink={onLink} spans={parseInline(cell)} />
+                            {inline(cell)}
                           </td>
                         ))}
                       </tr>
@@ -122,7 +135,7 @@ export function Markdown({
                         item.done && "text-muted-foreground line-through",
                       )}
                     >
-                      <Inline onLink={onLink} spans={parseInline(item.text)} />
+                      {inline(item.text)}
                     </span>
                   </li>
                 ))}
@@ -131,7 +144,7 @@ export function Markdown({
           default:
             return (
               <p key={i} className="whitespace-pre-wrap">
-                <Inline onLink={onLink} spans={parseInline(b.text)} />
+                {inline(b.text)}
               </p>
             );
         }
@@ -140,7 +153,15 @@ export function Markdown({
   );
 }
 
-function Inline({ spans, onLink }: { spans: Span[]; onLink: (href: string) => void }) {
+function Inline({
+  spans,
+  onLink,
+  notes,
+}: {
+  spans: Span[];
+  onLink: (href: string) => void;
+  notes?: NoteParts;
+}) {
   return (
     <>
       {spans.map((s, i) => {
@@ -183,6 +204,8 @@ function Inline({ spans, onLink }: { spans: Span[]; onLink: (href: string) => vo
                 {s.v}
               </a>
             );
+          case "wikilink":
+            return <Fragment key={i}>{notes ? notes.wikilink(s) : s.v}</Fragment>;
           default:
             return <span key={i}>{s.v}</span>;
         }

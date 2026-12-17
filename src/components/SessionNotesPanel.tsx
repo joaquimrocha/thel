@@ -14,8 +14,8 @@ import { showNotes } from "@/lib/views";
 import { OpenAsTab } from "./OpenAsTab";
 import { useSessions } from "@/store/sessions";
 import { useNotes } from "@/store/notes";
-import { toggleTask, continueList } from "@/lib/markdown";
-import { Markdown } from "./Markdown";
+import { toggleTask, continueList, resolveWikilink } from "@/lib/markdown";
+import { Markdown, type NoteParts } from "./Markdown";
 
 // The panel's own keys, so they aren't part of the rebindable global keymap.
 const EDIT_KEYS = isMac ? "⌘⏎" : "Ctrl+Enter";
@@ -57,7 +57,8 @@ export function SessionNotesPanel() {
         <div className="border-b border-border px-4 py-3 pr-16">
           <DialogTitle>Notes</DialogTitle>
           <DialogDescription>
-            {session?.name ?? "Session"} · GitHub-flavored markdown
+            {session?.name ?? "Session"} · Markdown, [[session]] links to another
+            session's notes
           </DialogDescription>
         </div>
         {sessionId && (
@@ -88,6 +89,7 @@ export function NotesBody({
   autoFocus: boolean;
 }) {
   const text = useNotes((s) => s.notes[sessionId] ?? "");
+  const parts = useNoteParts();
   const setNote = useNotes((s) => s.setNote);
   const [editing, setEditing] = useState(false);
   // The note has been read from disk, so there is something to show.
@@ -239,6 +241,7 @@ export function NotesBody({
           <Markdown
             source={text}
             empty="No notes yet."
+            notes={parts}
             onToggle={(line) => edit(toggleTask(text, line))}
           />
         </div>
@@ -265,4 +268,37 @@ export function NotesBody({
       </div>
     </div>
   );
+}
+
+function useNoteParts(): NoteParts {
+  const sessions = useSessions((s) => s.sessions);
+  const openSessionNotes = useUI((s) => s.openSessionNotes);
+  return {
+    wikilink: (s) => {
+      const target = resolveWikilink(sessions, s.target);
+      if (!target) {
+        return (
+          <span
+            title={`No session named ${s.target}`}
+            className="text-muted-foreground underline decoration-dashed underline-offset-2"
+          >
+            {s.v}
+          </span>
+        );
+      }
+      return (
+        <a
+          href="#"
+          title={`Notes of ${target.name}`}
+          onClick={(e) => {
+            e.preventDefault();
+            openSessionNotes(target.id);
+          }}
+          className="text-violet-400 underline underline-offset-2"
+        >
+          {s.v}
+        </a>
+      );
+    },
+  };
 }
