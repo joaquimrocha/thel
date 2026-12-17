@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Pencil, Check, Network, FileText, Copy } from "lucide-react";
+import { Pencil, Check, Network, FileText, Copy, Waypoints } from "lucide-react";
 import { copyText } from "@/lib/clipboard";
 import { NoteMindMap } from "./NoteMindMap";
+import { NotesGraph } from "./NotesGraph";
 import {
   Dialog,
   DialogPanel,
@@ -20,7 +21,7 @@ import {
   toggleTask,
   continueList,
   resolveWikilink,
-  wikilinkTargets,
+  noteLinks,
   wikilinkQuery,
   completeWikilink,
   outline,
@@ -31,6 +32,12 @@ import { Markdown, type NoteParts } from "./Markdown";
 // The panel's own keys, so they aren't part of the rebindable global keymap.
 const EDIT_KEYS = isMac ? "⌘⏎" : "Ctrl+Enter";
 const SAVE_KEYS = isMac ? "⌘S" : "Ctrl+S";
+
+const MODES = [
+  { id: "text", label: "Text", Icon: FileText },
+  { id: "map", label: "Mind map", Icon: Network },
+  { id: "graph", label: "Graph", Icon: Waypoints },
+] as const;
 
 export function SessionNotesPanel() {
   const sessionId = useUI((s) => s.sessionNotes);
@@ -103,8 +110,9 @@ export function NotesBody({
   const parts = useNoteParts();
   const setNote = useNotes((s) => s.setNote);
   const [editing, setEditing] = useState(false);
-  // The rendered view shows the note's outline as a mind map instead.
-  const [map, setMap] = useState(false);
+  // What the rendered view shows: the note, its outline as a mind map, or
+  // the graph of links between sessions' notes.
+  const [mode, setMode] = useState<"text" | "map" | "graph">("text");
   // The note has been read from disk, so there is something to show.
   const [ready, setReady] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -304,11 +312,13 @@ export function NotesBody({
           title={`${EDIT_KEYS} to edit`}
           className={cn(
             "thin-scrollbar flex-1 px-4 py-3 text-sm outline-none",
-            map ? "overflow-auto" : "overflow-y-auto",
+            mode === "map" ? "overflow-auto" : "overflow-y-auto",
           )}
         >
-          {map ? (
+          {mode === "map" ? (
             <NoteMindMap root={outline(text, name)} />
+          ) : mode === "graph" ? (
+            <NotesGraph sessionId={sessionId} />
           ) : (
             <Markdown
               source={text}
@@ -350,22 +360,22 @@ export function NotesBody({
       <div className="flex items-center gap-2 border-t border-border px-4 py-2">
         <Backlinks sessionId={sessionId} />
         {!editing && (
-          <Button
-            className="ml-auto"
-            variant="ghost"
-            size="sm"
-            onClick={() => setMap((v) => !v)}
-          >
-            {map ? (
-              <>
-                <FileText className="size-4" /> Text
-              </>
-            ) : (
-              <>
-                <Network className="size-4" /> Mind map
-              </>
-            )}
-          </Button>
+          <div className="ml-auto flex">
+            {MODES.map(({ id, label, Icon }) => (
+              <ActionTooltip key={id} label={label}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={label}
+                  aria-pressed={mode === id}
+                  onClick={() => setMode(id)}
+                  className={cn("size-8", mode === id && "bg-accent text-accent-foreground")}
+                >
+                  <Icon className="size-4" />
+                </Button>
+              </ActionTooltip>
+            ))}
+          </div>
         )}
         <ActionTooltip label={editing ? `Save (${SAVE_KEYS})` : `Edit (${EDIT_KEYS})`}>
           <Button
@@ -401,18 +411,14 @@ function Backlinks({ sessionId }: { sessionId: string }) {
     for (const s of sessions) void useNotes.getState().loadNote(s.id);
   }, [sessions]);
 
-  const linking = useMemo(
-    () =>
-      sessions.filter(
-        (s) =>
-          s.id !== sessionId &&
-          notes[s.id] &&
-          wikilinkTargets(notes[s.id]).some(
-            (t) => resolveWikilink(sessions, t)?.id === sessionId,
-          ),
-      ),
-    [sessions, notes, sessionId],
-  );
+  const linking = useMemo(() => {
+    const from = new Set(
+      noteLinks(sessions, notes)
+        .filter((l) => l.to === sessionId)
+        .map((l) => l.from),
+    );
+    return sessions.filter((s) => from.has(s.id));
+  }, [sessions, notes, sessionId]);
 
   if (linking.length === 0) return null;
   return (

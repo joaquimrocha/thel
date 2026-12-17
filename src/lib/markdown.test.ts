@@ -9,6 +9,7 @@ import {
   wikilinkQuery,
   completeWikilink,
   outline,
+  noteLinks,
 } from "./markdown";
 
 describe("parseBlocks", () => {
@@ -291,5 +292,19 @@ describe("outline", () => {
 
   test("a list before any heading hangs off the root", () => {
     expect(outline("- a", "s").children).toEqual([{ label: "a", children: [] }]);
+  });
+});
+
+describe("noteLinks", () => {
+  test("one link per pair, resolved, without self links", () => {
+    const sessions = [
+      { id: "a", name: "api" },
+      { id: "w", name: "web" },
+    ];
+    const notes = { a: "[[web]] [[WEB]] [[api]] [[gone]]", w: "[[api]]" };
+    expect(noteLinks(sessions, notes)).toEqual([
+      { from: "a", to: "w" },
+      { from: "w", to: "a" },
+    ]);
   });
 });
