@@ -7,6 +7,7 @@ import { parseBlocks, parseInline, type Span } from "@/lib/markdown";
  * plain GitHub markdown. */
 export interface NoteParts {
   wikilink: (s: Extract<Span, { t: "wikilink" }>) => ReactNode;
+  code: (text: string) => ReactNode;
 }
 
 /** GitHub-flavored markdown `source` as React nodes (see lib/markdown for
@@ -54,6 +55,7 @@ export function Markdown({
           case "hr":
             return <hr key={i} className="border-border" />;
           case "code":
+            if (notes) return <Fragment key={i}>{notes.code(b.text)}</Fragment>;
             return (
               <pre
                 key={i}

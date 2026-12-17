@@ -292,3 +292,23 @@ test("the mind map draws the note's headings and lists", async ({ page }) => {
   await panel.getByRole("button", { name: "Text" }).click();
   await expect(panel.getByText("prose")).toBeVisible();
 });
+
+test("a code block in the notes copies with one click", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+
+  await openNotes(page, rows(page).first());
+  await panel.getByRole("textbox").fill("```\nmake test\n```");
+  await panel.getByRole("button", { name: "Save" }).click();
+
+  await panel.getByText("make test").hover();
+  await panel.getByRole("button", { name: "Copy code" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as { __MOCK__: { clipboard?: string } }).__MOCK__.clipboard,
+      ),
+    )
+    .toBe("make test");
+});
