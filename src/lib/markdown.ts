@@ -335,3 +335,24 @@ export function resolveWikilink<S extends { id: string; name: string }>(
     sessions.find((s) => s.name.trim().toLowerCase() === name)
   );
 }
+
+/** Every [[target]] a note links to, outside code. */
+export function wikilinkTargets(src: string): string[] {
+  const texts = parseBlocks(src).flatMap((b) => {
+    switch (b.t) {
+      case "h":
+      case "p":
+      case "quote":
+        return [b.text];
+      case "list":
+        return b.items.map((item) => item.text);
+      case "table":
+        return [...b.header, ...b.rows.flat()];
+      default:
+        return [];
+    }
+  });
+  return texts.flatMap((t) =>
+    parseInline(t, true).flatMap((s) => (s.t === "wikilink" ? [s.target] : [])),
+  );
+}

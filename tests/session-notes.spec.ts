@@ -238,4 +238,10 @@ test("a [[session]] link opens that session's notes", async ({ page }) => {
   await expect(panel.getByText("api ·")).toBeVisible();
   // The linked session has no notes yet, so it opens into the editor.
   await expect(panel.getByRole("textbox")).toHaveValue("");
+
+  // Its footer names the session that links here, and leads back to it.
+  await expect(panel.getByText("Linked from")).toBeVisible();
+  await panel.getByText("Linked from").getByRole("button").click();
+  await expect(panel.getByRole("link", { name: "the api" })).toBeVisible();
+  await expect(panel.getByText("Linked from")).toBeHidden();
 });

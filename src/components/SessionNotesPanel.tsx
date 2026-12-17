@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Check } from "lucide-react";
 import {
   Dialog,
@@ -14,7 +14,7 @@ import { showNotes } from "@/lib/views";
 import { OpenAsTab } from "./OpenAsTab";
 import { useSessions } from "@/store/sessions";
 import { useNotes } from "@/store/notes";
-import { toggleTask, continueList, resolveWikilink } from "@/lib/markdown";
+import { toggleTask, continueList, resolveWikilink, wikilinkTargets } from "@/lib/markdown";
 import { Markdown, type NoteParts } from "./Markdown";
 
 // The panel's own keys, so they aren't part of the rebindable global keymap.
@@ -247,9 +247,11 @@ export function NotesBody({
         </div>
       )}
 
-      <div className="flex items-center justify-end border-t border-border px-4 py-2">
+      <div className="flex items-center gap-2 border-t border-border px-4 py-2">
+        <Backlinks sessionId={sessionId} />
         <ActionTooltip label={editing ? `Save (${SAVE_KEYS})` : `Edit (${EDIT_KEYS})`}>
           <Button
+            className="ml-auto"
             variant={editing ? "default" : "ghost"}
             size="sm"
             onClick={() => setEditing((v) => !v)}
@@ -266,6 +268,48 @@ export function NotesBody({
           </Button>
         </ActionTooltip>
       </div>
+    </div>
+  );
+}
+
+// The sessions whose notes link to this one, like Obsidian's backlinks pane.
+function Backlinks({ sessionId }: { sessionId: string }) {
+  const sessions = useSessions((s) => s.sessions);
+  const notes = useNotes((s) => s.notes);
+  const openSessionNotes = useUI((s) => s.openSessionNotes);
+
+  // Sidebar rows load their own notes, but a folded group has no rows.
+  useEffect(() => {
+    for (const s of sessions) void useNotes.getState().loadNote(s.id);
+  }, [sessions]);
+
+  const linking = useMemo(
+    () =>
+      sessions.filter(
+        (s) =>
+          s.id !== sessionId &&
+          notes[s.id] &&
+          wikilinkTargets(notes[s.id]).some(
+            (t) => resolveWikilink(sessions, t)?.id === sessionId,
+          ),
+      ),
+    [sessions, notes, sessionId],
+  );
+
+  if (linking.length === 0) return null;
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+      Linked from
+      {linking.map((s) => (
+        <button
+          key={s.id}
+          type="button"
+          onClick={() => openSessionNotes(s.id)}
+          className="text-violet-400 underline underline-offset-2"
+        >
+          {s.name}
+        </button>
+      ))}
     </div>
   );
 }
