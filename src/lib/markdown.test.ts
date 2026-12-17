@@ -1,5 +1,11 @@
 import { test, expect, describe } from "vitest";
-import { parseBlocks, parseInline, toggleTask, continueList } from "./markdown";
+import {
+  parseBlocks,
+  parseInline,
+  toggleTask,
+  continueList,
+  resolveWikilink,
+} from "./markdown";
 
 describe("parseBlocks", () => {
   test("headings, rules and paragraphs", () => {
@@ -69,6 +75,26 @@ describe("parseBlocks", () => {
 });
 
 describe("parseInline", () => {
+  test("wikilinks name a session, with an optional label", () => {
+    expect(parseInline("see [[ api ]] and [[web|the site]], not [[]]", true)).toEqual([
+      { t: "text", v: "see " },
+      { t: "wikilink", v: "api", target: "api" },
+      { t: "text", v: " and " },
+      { t: "wikilink", v: "the site", target: "web" },
+      { t: "text", v: ", not [[]]" },
+    ]);
+  });
+
+  test("a wikilink keeps snake_case and markup inside its name", () => {
+    expect(parseInline("[[fix_login_bug]]", true)).toEqual([
+      { t: "wikilink", v: "fix_login_bug", target: "fix_login_bug" },
+    ]);
+  });
+
+  test("wikilinks are plain text outside notes", () => {
+    expect(parseInline("[[api]]")).toEqual([{ t: "text", v: "[[api]]" }]);
+  });
+
   test("code, emphasis and links", () => {
     expect(parseInline("run `ls` **now** [docs](https://a.b)")).toEqual([
       { t: "text", v: "run " },
@@ -165,4 +191,21 @@ test("relative and file links are kept for the viewer to follow", () => {
     { t: "text", v: " " },
     { t: "link", v: "d", href: "file:///e.md" },
   ]);
+});
+
+describe("resolveWikilink", () => {
+  const sessions = [
+    { id: "s1", name: "API" },
+    { id: "s2", name: "web" },
+    { id: "s3", name: "api" },
+  ];
+
+  test("matches a name without case, the first one first", () => {
+    expect(resolveWikilink(sessions, "api")?.id).toBe("s1");
+  });
+
+  test("matches an id, and nothing for an unknown name", () => {
+    expect(resolveWikilink(sessions, "s2")?.name).toBe("web");
+    expect(resolveWikilink(sessions, "docs")).toBeUndefined();
+  });
 });
