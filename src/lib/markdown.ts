@@ -430,3 +430,24 @@ export function outline(src: string, title: string): OutlineNode {
   }
   return root;
 }
+
+/**
+ * Every link between sessions' notes, once per pair and direction, from the
+ * session whose note holds it to the session it resolves to. Links a session
+ * makes to itself are left out.
+ */
+export function noteLinks<S extends { id: string; name: string }>(
+  sessions: S[],
+  notes: Record<string, string>,
+): { from: string; to: string }[] {
+  const out: { from: string; to: string }[] = [];
+  for (const s of sessions) {
+    const to = new Set<string>();
+    for (const target of wikilinkTargets(notes[s.id] ?? "")) {
+      const t = resolveWikilink(sessions, target);
+      if (t && t.id !== s.id) to.add(t.id);
+    }
+    for (const id of to) out.push({ from: s.id, to: id });
+  }
+  return out;
+}

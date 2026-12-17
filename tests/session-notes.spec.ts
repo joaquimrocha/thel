@@ -312,3 +312,27 @@ test("a code block in the notes copies with one click", async ({ page }) => {
     )
     .toBe("make test");
 });
+
+test("the graph shows linked sessions and opens their notes", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+
+  await rows(page).nth(0).dblclick();
+  await panel.locator("input").first().fill("api");
+  await panel.getByRole("button", { name: "Done" }).click();
+  await expect(panel).toBeHidden();
+
+  await openNotes(page, rows(page).nth(1));
+  await panel.getByRole("textbox").fill("see [[api]]");
+  await panel.getByRole("button", { name: "Save" }).click();
+
+  await panel.getByRole("button", { name: "Graph" }).click();
+  const graph = panel.getByRole("img", { name: "Graph of linked notes" });
+  await expect(graph.getByRole("button")).toHaveCount(2);
+  await expect(graph.locator("line")).toHaveCount(1);
+
+  await graph.getByRole("button", { name: "api" }).click();
+  await expect(panel.getByText("api ·")).toBeVisible();
+});
