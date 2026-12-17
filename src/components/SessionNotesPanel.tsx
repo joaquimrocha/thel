@@ -1,5 +1,14 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Pencil, Check, Network, FileText, Copy, Waypoints } from "lucide-react";
+import {
+  Pencil,
+  Check,
+  Network,
+  FileText,
+  Copy,
+  Waypoints,
+  SquareTerminal,
+} from "lucide-react";
+import { pasteCheckedIntoTerminal } from "./TerminalPane";
 import { copyText } from "@/lib/clipboard";
 import { NoteMindMap } from "./NoteMindMap";
 import { NotesGraph } from "./NotesGraph";
@@ -15,7 +24,7 @@ import { isMac } from "@/lib/platform";
 import { useUI } from "@/store/ui";
 import { showNotes } from "@/lib/views";
 import { OpenAsTab } from "./OpenAsTab";
-import { useSessions } from "@/store/sessions";
+import { useSessions, activeGroupOf } from "@/store/sessions";
 import { useNotes } from "@/store/notes";
 import {
   toggleTask,
@@ -107,7 +116,7 @@ export function NotesBody({
   autoFocus: boolean;
 }) {
   const text = useNotes((s) => s.notes[sessionId] ?? "");
-  const parts = useNoteParts();
+  const parts = useNoteParts(sessionId);
   const setNote = useNotes((s) => s.setNote);
   const [editing, setEditing] = useState(false);
   // What the rendered view shows: the note, its outline as a mind map, or
@@ -438,8 +447,18 @@ function Backlinks({ sessionId }: { sessionId: string }) {
   );
 }
 
-function CodeBlock({ text }: { text: string }) {
+function CodeBlock({ text, owner }: { text: string; owner: string }) {
   const [copied, setCopied] = useState(false);
+  // The terminal in focus in the session the notes belong to, skipping a tab
+  // that shows a view. Only the active session's terminals are mounted, so
+  // there is none to paste into while another session is shown.
+  const target = useSessions((s) => {
+    const session = s.sessions.find((x) => x.id === owner && x.id === s.activeSessionId);
+    if (!session) return undefined;
+    return [activeGroupOf(session), ...session.groups]
+      .map((g) => g?.terminals.find((t) => t.id === g.activeTerminalId))
+      .find((t) => t && !t.view)?.id;
+  });
   useEffect(() => {
     if (!copied) return;
     const t = setTimeout(() => setCopied(false), 1500);
@@ -447,9 +466,22 @@ function CodeBlock({ text }: { text: string }) {
   }, [copied]);
   return (
     <div className="group relative">
-      <pre className="overflow-x-auto rounded-md bg-muted p-2 pr-9 font-mono text-xs">
+      <pre className="overflow-x-auto rounded-md bg-muted p-2 pr-16 font-mono text-xs">
         {text}
       </pre>
+      {target && (
+        <ActionTooltip label="Paste into terminal">
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Paste into terminal"
+            onClick={() => pasteCheckedIntoTerminal(target, text)}
+            className="absolute right-8 top-1 size-6 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
+          >
+            <SquareTerminal className="size-3.5" />
+          </Button>
+        </ActionTooltip>
+      )}
       <ActionTooltip label={copied ? "Copied" : "Copy code"}>
         <Button
           variant="ghost"
@@ -470,13 +502,13 @@ function CodeBlock({ text }: { text: string }) {
 
 // Another session's notes shown in place, editable through its checkboxes.
 // One level deep: embeds inside it show as plain links.
-function Embed({ target }: { target: string }) {
+function Embed({ target, owner }: { target: string; owner: string }) {
   const sessions = useSessions((s) => s.sessions);
   const session = resolveWikilink(sessions, target);
   const text = useNotes((s) => (session ? s.notes[session.id] : undefined));
   const setNote = useNotes((s) => s.setNote);
   const openSessionNotes = useUI((s) => s.openSessionNotes);
-  const parts = useNoteParts(true);
+  const parts = useNoteParts(owner, true);
 
   useEffect(() => {
     if (session) void useNotes.getState().loadNote(session.id);
@@ -511,9 +543,10 @@ function Embed({ target }: { target: string }) {
   );
 }
 
-/** How notes draw their own syntax. An `embedded` note, shown inside
- * another, draws its embeds as plain links so they never nest. */
-function useNoteParts(embedded = false): NoteParts {
+/** How the notes of session `owner` draw their own syntax. An `embedded`
+ * note, shown inside another, draws its embeds as plain links so they never
+ * nest. */
+function useNoteParts(owner: string, embedded = false): NoteParts {
   const sessions = useSessions((s) => s.sessions);
   const openSessionNotes = useUI((s) => s.openSessionNotes);
   const openPaletteWith = useUI((s) => s.openPaletteWith);
@@ -522,9 +555,9 @@ function useNoteParts(embedded = false): NoteParts {
       embedded ? (
         <p>{parts.wikilink({ t: "wikilink", v: target, target })}</p>
       ) : (
-        <Embed target={target} />
+        <Embed target={target} owner={owner} />
       ),
-    code: (text) => <CodeBlock text={text} />,
+    code: (text) => <CodeBlock text={text} owner={owner} />,
     tag: (name) => (
       <button
         type="button"
