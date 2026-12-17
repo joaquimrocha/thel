@@ -194,6 +194,16 @@ export function pasteIntoTerminal(id: string, text: string) {
   else writeSession(id, text).catch(() => {});
 }
 
+/** Pastes `text` into the pane showing terminal `id` as the paste shortcut
+ * would, asking first where a program could run it line by line. Never
+ * presses Enter. False when no pane shows that terminal. */
+export function pasteCheckedIntoTerminal(id: string, text: string): boolean {
+  const term = mountedTerms.get(id);
+  if (!term) return false;
+  if (pasteChecked(term, text)) term.focus();
+  return true;
+}
+
 // How many lines above the bottom each unmounted terminal was scrolled, by
 // terminal id. Only the shown tab is mounted, and a remount rebuilds the
 // terminal from the daemon's replay, so this puts the view back after it.
@@ -225,8 +235,9 @@ function pastePreview(t: string): string {
   return more ? `${shown.join("\n")}\n… and ${more} more line${more === 1 ? "" : "s"}` : shown.join("\n");
 }
 
-// Paste `t`, asking first when the program could run it line by line.
-function pasteChecked(term: Terminal, t: string) {
+// Paste `t`, asking first when the program could run it line by line. True
+// when it went in right away, false when it waits for that answer.
+function pasteChecked(term: Terminal, t: string): boolean {
   if (
     usePrefs.getState().confirmMultilinePaste &&
     pasteRunsLines(t, term.modes.bracketedPasteMode)
@@ -245,9 +256,10 @@ function pasteChecked(term: Terminal, t: string) {
       },
       onCancel: focusTerminal,
     });
-    return;
+    return false;
   }
   term.paste(t);
+  return true;
 }
 
 // Construct an xterm with thel's addons (fit, Unicode 11 widths, and a WebGL

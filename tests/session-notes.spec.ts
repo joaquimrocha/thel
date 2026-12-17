@@ -436,3 +436,27 @@ test("renaming a session keeps the links to it working", async ({ page }) => {
     "see [[backend]] and [[backend|the api]]",
   );
 });
+
+test("a code block pastes into the session's terminal without Enter", async ({
+  page,
+}) => {
+  await gotoApp(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+  const written = () =>
+    page.evaluate(() =>
+      ((window as unknown as { __MOCK__: { writes?: string[] } }).__MOCK__.writes ?? []).join(
+        "",
+      ),
+    );
+
+  await openNotes(page, rows(page).first());
+  await panel.getByRole("textbox").fill("```\nmake test\n```");
+  await panel.getByRole("button", { name: "Save" }).click();
+
+  await panel.getByText("make test").hover();
+  await panel.getByRole("button", { name: "Paste into terminal" }).click();
+  await expect.poll(written).toContain("make test");
+  expect(await written()).not.toMatch(/make test[\r\n]/);
+  await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+});

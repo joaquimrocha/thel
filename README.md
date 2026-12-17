@@ -176,8 +176,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   `![[name]]` on its own line to show them in place, and the panel lists the
   sessions that link to the one open. A mind map view draws a note's headings
   and lists as a tree, and a graph view shows which sessions' notes link to
-  which. A `#tag` opens the palette on every note that has it. Notes live with
-  the session and go when it does.
+  which. A `#tag` opens the palette on every note that has it, and a code
+  block pastes into the session's terminal, without pressing Enter. Notes live
+  with the session and go when it does.
   `thel session note` reads and edits them from a terminal.
 - **Launchers.** Save the commands you start often (e.g. an AI agent) and pick a
   default. Launchers support session variables (like `__SESSION_DIR__`) and can
