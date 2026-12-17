@@ -158,3 +158,37 @@ export const useNotes = create<NotesState>((set, get) => ({
 export const flushNotes = async (): Promise<void> => {
   await Promise.all([...writers.values()].map((w) => w.flush()));
 };
+
+/**
+ * The note id of a repo's shared note, from its main checkout's path. A hash,
+ * since the backend only takes [A-Za-z0-9_-] ids, and it never clashes with a
+ * session id, which has no "repo-" prefix.
+ */
+export function repoNoteId(repoMain: string): string {
+  // 64-bit FNV-1a: stable across runs and windows, and collisions between the
+  // handful of repos one user has are negligible.
+  let h = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(repoMain)) {
+    h = ((h ^ BigInt(byte)) * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return `repo-${h.toString(16).padStart(16, "0")}`;
+}
+
+/** A repo's name as the sidebar shows it: its main checkout's folder. */
+export const repoName = (repoMain: string) =>
+  repoMain.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || repoMain;
+
+/** The repos `sessions` belong to, once each, with the first session of each
+ * as the way to open its note (the notes panel shows a repo note through one
+ * of its sessions). */
+export function reposOf<S extends { repoMain?: string }>(
+  sessions: S[],
+): { noteId: string; name: string; via: S }[] {
+  const seen = new Map<string, { noteId: string; name: string; via: S }>();
+  for (const s of sessions) {
+    if (s.repoMain && !seen.has(s.repoMain)) {
+      seen.set(s.repoMain, { noteId: repoNoteId(s.repoMain), name: repoName(s.repoMain), via: s });
+    }
+  }
+  return [...seen.values()];
+}

@@ -259,7 +259,7 @@ test("typing [[ offers session names to link", async ({ page }) => {
 
   await openNotes(page, rows(page).nth(1));
   const editor = panel.getByRole("textbox");
-  const names = panel.getByRole("listbox", { name: "Sessions to link" });
+  const names = panel.getByRole("listbox", { name: "Notes to link" });
   await editor.pressSequentially("see [[A");
   await expect(names.getByRole("option", { name: "api" })).toBeVisible();
 
@@ -459,4 +459,97 @@ test("a code block pastes into the session's terminal without Enter", async ({
   await expect.poll(written).toContain("make test");
   expect(await written()).not.toMatch(/make test[\r\n]/);
   await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+});
+
+test("sessions of one repo share its repo note", async ({ page }) => {
+  const session = (id: string, name: string, cwd: string) => ({
+    id,
+    name,
+    cwd,
+    groups: [
+      {
+        id: `g-${id}`,
+        activeTerminalId: `t-${id}`,
+        terminals: [{ id: `t-${id}`, title: "shell", command: "bash", args: [] }],
+      },
+    ],
+    layout: { t: "leaf", group: `g-${id}` },
+    activeGroupId: `g-${id}`,
+  });
+  const layout = {
+    activeSessionId: "s0",
+    sessions: [
+      session("s0", "thel", "/work/thel"),
+      session("s1", "feature", "/work/thel.feature"),
+      session("s2", "scratch", "/home/u/scratch"),
+    ],
+  };
+  await page.addInitScript((l) => {
+    localStorage.setItem("__store__thel-layout.json", JSON.stringify({ layout: l }));
+  }, layout);
+  await gotoApp(page, { git: { root: "/work/thel" } });
+  const panel = page.getByRole("dialog");
+  const row = (name: string) => rows(page).filter({ hasText: name });
+
+  await openNotes(page, row("thel"));
+  await panel.getByRole("button", { name: "Repo" }).click();
+  await expect(panel.getByText("thel repo · shared by its sessions")).toBeVisible();
+  await panel.getByRole("textbox").fill("release on friday");
+  await panel.getByRole("button", { name: "Save" }).click();
+  // The session's own notes are a different note.
+  await panel.getByRole("button", { name: "Session" }).click();
+  await expect(panel.getByRole("textbox")).toHaveValue("");
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  await openNotes(page, row("feature"));
+  await panel.getByRole("button", { name: "Repo" }).click();
+  await expect(panel.getByText("release on friday")).toBeVisible();
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  // A session outside any repo has no repo note, but can link to one.
+  await openNotes(page, row("scratch"));
+  await expect(panel.getByRole("button", { name: "Repo" })).toHaveCount(0);
+  // Typing [[ offers the repo note next to the sessions.
+  const editor = panel.getByRole("textbox");
+  await editor.pressSequentially("plan in [[the");
+  const names = panel.getByRole("listbox", { name: "Notes to link" });
+  await expect(names.getByRole("option")).toHaveText(["thel", "thel repo"]);
+  await names.getByRole("option", { name: "thel repo" }).click();
+  await expect(editor).toHaveValue("plan in [[repo:thel]]");
+  await panel.getByRole("button", { name: "Save" }).click();
+  await panel.getByRole("link", { name: "repo:thel" }).click();
+  await expect(panel.getByText("release on friday")).toBeVisible();
+
+  // The repo note lists the session that links to it, and so does a session
+  // the repo note links to.
+  await panel.getByText("Linked from").getByRole("button", { name: "scratch" }).click();
+  await expect(panel.getByText("scratch · Markdown")).toBeVisible();
+  await panel.getByRole("link", { name: "repo:thel" }).click();
+  await panel.getByRole("button", { name: "Edit" }).click();
+  await panel.getByRole("textbox").fill("release on friday, ask [[feature]]");
+  await panel.getByRole("button", { name: "Save" }).click();
+  await panel.getByRole("link", { name: "feature" }).click();
+  await panel
+    .getByText("Linked from")
+    .getByRole("button", { name: "thel repo" })
+    .click();
+  await expect(panel.getByText("thel repo · shared by its sessions")).toBeVisible();
+
+  // The graph draws the repo note as a node of its own.
+  await panel.getByRole("button", { name: "Graph" }).click();
+  const graph = panel.getByRole("img", { name: "Graph of linked notes" });
+  await expect(graph.getByRole("button")).toHaveCount(3);
+  await graph.getByRole("button", { name: "scratch" }).click();
+  await expect(panel.getByText("scratch · Markdown")).toBeVisible();
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  // The palette finds repo notes under n: only.
+  const input = page.getByPlaceholder("Type a command or search sessions...");
+  const hit = page.getByRole("option", { name: /thel repo.*release on friday/ });
+  await page.keyboard.press("Control+Shift+P");
+  await input.fill("friday");
+  await expect(page.getByText("No results.")).toBeVisible();
+  await input.fill("n:friday");
+  await hit.click();
+  await expect(panel.getByText("thel repo · shared by its sessions")).toBeVisible();
 });

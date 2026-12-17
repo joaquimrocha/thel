@@ -1,28 +1,73 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { noteLinks } from "@/lib/markdown";
 import { useSessions } from "@/store/sessions";
-import { useNotes } from "@/store/notes";
+import { useNotes, reposOf } from "@/store/notes";
 import { useUI } from "@/store/ui";
 
 const SIZE = 480;
 const DOT = 7;
 const MAX_CHARS = 18;
 
+/** A note a link can point at, as the graph and backlinks show it. */
+export interface NoteNode {
+  /** The note's id: a session id or a repo note id. */
+  id: string;
+  /** What a link names it by: the session name, or repo:<name>. */
+  name: string;
+  label: string;
+  repo: boolean;
+  open: () => void;
+}
+
 /**
- * Obsidian's graph view for this window: the open session and every session
- * a note links to or from, with an arrow per link. A click opens that
- * session's notes.
+ * Obsidian's graph view for this window: the open note and every session or
+ * repo note a note links to or from, with an arrow per link. A click opens
+ * that note.
  */
-export function NotesGraph({ sessionId }: { sessionId: string }) {
+/**
+ * Every note of this window, the sessions' and their repos', loaded and
+ * with the links between them.
+ */
+export function useNoteGraph() {
   const sessions = useSessions((s) => s.sessions);
   const notes = useNotes((s) => s.notes);
   const openSessionNotes = useUI((s) => s.openSessionNotes);
 
-  const links = useMemo(() => noteLinks(sessions, notes), [sessions, notes]);
-  const shown = sessions.filter(
-    (s) =>
-      s.id === sessionId || links.some((l) => l.from === s.id || l.to === s.id),
+  const nodes = useMemo<NoteNode[]>(
+    () => [
+      ...sessions.map((s) => ({
+        id: s.id,
+        name: s.name,
+        label: s.name,
+        repo: false,
+        open: () => openSessionNotes(s.id),
+      })),
+      ...reposOf(sessions).map((r) => ({
+        id: r.noteId,
+        name: `repo:${r.name}`,
+        label: `${r.name} repo`,
+        repo: true,
+        open: () => openSessionNotes(r.via.id, true),
+      })),
+    ],
+    [sessions, openSessionNotes],
+  );
+
+  // Sidebar rows load their sessions' notes, but a folded group has no rows,
+  // and nothing else loads repo notes.
+  useEffect(() => {
+    for (const n of nodes) void useNotes.getState().loadNote(n.id);
+  }, [nodes]);
+
+  const links = useMemo(() => noteLinks(nodes, notes), [nodes, notes]);
+  return { nodes, links };
+}
+
+export function NotesGraph({ noteId }: { noteId: string }) {
+  const { nodes, links } = useNoteGraph();
+  const shown = nodes.filter(
+    (n) => n.id === noteId || links.some((l) => l.from === n.id || l.to === n.id),
   );
 
   // ponytail: nodes on a circle, in sidebar order. Edges cross freely once
@@ -45,7 +90,8 @@ export function NotesGraph({ sessionId }: { sessionId: string }) {
     <div className="space-y-2">
       {links.length === 0 && (
         <p className="text-muted-foreground">
-          No links yet. Write [[name]] in a note to link to another session.
+          No links yet. Write [[name]] in a note to link to another session, or
+          [[repo:name]] to link to a repo's note.
         </p>
       )}
       <svg
@@ -87,42 +133,48 @@ export function NotesGraph({ sessionId }: { sessionId: string }) {
             />
           );
         })}
-        {shown.map((s) => {
-          const p = at.get(s.id)!;
-          const current = s.id === sessionId;
+        {shown.map((n) => {
+          const p = at.get(n.id)!;
+          const current = n.id === noteId;
           const name =
-            s.name.length > MAX_CHARS
-              ? `${s.name.slice(0, MAX_CHARS - 1)}…`
-              : s.name;
+            n.label.length > MAX_CHARS
+              ? `${n.label.slice(0, MAX_CHARS - 1)}…`
+              : n.label;
+          const look = cn(
+            current ? "fill-violet-400 stroke-violet-300" : "fill-muted stroke-border",
+          );
           return (
             <g
-              key={s.id}
+              key={n.id}
               role="button"
               tabIndex={0}
-              aria-label={s.name}
-              onClick={() => openSessionNotes(s.id)}
+              aria-label={n.label}
+              onClick={n.open}
               onKeyDown={(e) => {
                 if (e.key === "Enter" || e.key === " ") {
                   e.preventDefault();
-                  openSessionNotes(s.id);
+                  n.open();
                 }
               }}
               className="cursor-pointer outline-none [&:focus-visible>circle]:stroke-ring"
             >
-              <title>{s.name}</title>
+              <title>{n.label}</title>
               {/* A click target bigger than the dot, reaching its label. */}
               <circle cx={p.x} cy={p.y} r={20} fill="transparent" />
-              <circle
-                cx={p.x}
-                cy={p.y}
-                r={DOT}
-                strokeWidth={2}
-                className={cn(
-                  current
-                    ? "fill-violet-400 stroke-violet-300"
-                    : "fill-muted stroke-border",
-                )}
-              />
+              {/* Repos are squares, sessions dots. */}
+              {n.repo ? (
+                <rect
+                  x={p.x - DOT}
+                  y={p.y - DOT}
+                  width={DOT * 2}
+                  height={DOT * 2}
+                  rx={2}
+                  strokeWidth={2}
+                  className={look}
+                />
+              ) : (
+                <circle cx={p.x} cy={p.y} r={DOT} strokeWidth={2} className={look} />
+              )}
               <text
                 x={p.x}
                 y={p.up ? p.y - DOT - 8 : p.y + DOT + 14}
