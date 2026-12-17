@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowDown, ArrowLeft, Check, ChevronDown } from "lucide-react";
+import { ArrowDown, ArrowLeft, Check, ChevronDown, ImagePlus } from "lucide-react";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -130,6 +130,7 @@ export function MobileTerminal({
   onBack,
   pane = false,
   look,
+  onUpload,
 }: {
   id: string;
   /** The tab's and its session's names, for the header, when known. */
@@ -146,6 +147,9 @@ export function MobileTerminal({
   onBack: () => void;
   pane?: boolean;
   look?: Look | null;
+  /** Sends an image for thel to paste the path of into this terminal. No
+   * onUpload hides the photo button. */
+  onUpload?: (image: File) => Promise<void>;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
@@ -159,6 +163,17 @@ export function MobileTerminal({
   const [scrolledUp, setScrolledUp] = useState(false);
   const selectBox = useRef<HTMLPreElement>(null);
   const [commands, setCommands] = useState(false);
+  const [uploadNote, setUploadNote] = useState<string | null>(null);
+  const photo = useRef<HTMLInputElement>(null);
+  const upload = async (image: File) => {
+    setUploadNote("Sending the image…");
+    try {
+      await onUpload!(image);
+      setUploadNote(null);
+    } catch (e) {
+      setUploadNote(`Couldn't send it: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
   const [switching, setSwitching] = useState(false);
   const [fn, setFn] = useState(false);
   const [down, setDown] = useState<string | null>(null);
@@ -400,9 +415,10 @@ export function MobileTerminal({
   }, [selecting]);
   const appCursor = () => term.current?.modes.applicationCursorKeysMode ?? false;
 
-  const downNote = down && !ended && (
-    <p role="status" className="absolute right-2 top-2 rounded bg-background/90 px-2 py-1 text-xs text-muted-foreground">
-      {down}
+  const note = down ?? uploadNote;
+  const downNote = note && !ended && (
+    <p role="status" className="absolute right-2 top-2 rounded bg-background/90 px-2 py-1 text-xs text-muted-foreground" onClick={() => setUploadNote(null)}>
+      {note}
     </p>
   );
   const endedBox = ended && (
@@ -462,6 +478,30 @@ export function MobileTerminal({
           </span>
           {tabs.length > 1 && <ChevronDown className="size-4 shrink-0 text-muted-foreground" />}
         </button>
+        {onUpload && (
+          <>
+            <button
+              aria-label="Send an image"
+              className="rounded px-2 py-1 active:bg-muted"
+              onPointerDown={(e) => e.preventDefault()}
+              onClick={() => photo.current?.click()}
+            >
+              <ImagePlus className="size-4" />
+            </button>
+            <input
+              ref={photo}
+              type="file"
+              accept="image/png,image/jpeg,image/gif,image/webp"
+              className="hidden"
+              aria-hidden
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                e.target.value = "";
+                if (f) void upload(f);
+              }}
+            />
+          </>
+        )}
         <button
           aria-label="Smaller text"
           disabled={fontSize <= MIN_FONT_SIZE}

@@ -111,6 +111,12 @@ export async function openProfile(id: string, onList?: (l: PageProfile[]) => voi
 }
 
 
+/** Sends an image to thel, which saves it on its computer and pastes the
+ * file's path into terminal `terminal` of session `session`. */
+export async function uploadImage(session: string, terminal: string, image: Blob): Promise<void> {
+  await api(`/api/upload/${encodeURIComponent(session)}/${encodeURIComponent(terminal)}`, { method: "POST", body: image });
+}
+
 // The window reports a change within REPORT_DEBOUNCE_MS (src/lib/phone.ts)
 // of making it; a fresh listing after this shows it.
 const ACTION_SHOWS_MS = 800;
