@@ -5,6 +5,7 @@ import {
   toggleTask,
   continueList,
   resolveWikilink,
+  wikilinkTargets,
 } from "./markdown";
 
 describe("parseBlocks", () => {
@@ -207,5 +208,24 @@ describe("resolveWikilink", () => {
   test("matches an id, and nothing for an unknown name", () => {
     expect(resolveWikilink(sessions, "s2")?.name).toBe("web");
     expect(resolveWikilink(sessions, "docs")).toBeUndefined();
+  });
+});
+
+describe("wikilinkTargets", () => {
+  test("finds links in text, lists and tables, not in code", () => {
+    const src = [
+      "# About [[a]]",
+      "- [ ] ask [[b|bee]]",
+      "",
+      "| x |",
+      "| - |",
+      "| [[c]] |",
+      "",
+      "```",
+      "[[not-a-link]]",
+      "```",
+      "and `[[nor-this]]`",
+    ].join("\n");
+    expect(wikilinkTargets(src)).toEqual(["a", "b", "c"]);
   });
 });

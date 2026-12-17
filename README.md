@@ -172,7 +172,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   **Make all inactive** in a repo group's menu does it for the whole group.
   Showing it again starts them.
 - **Session notes.** A markdown scratchpad docked beside each session, with
-  tickable checklists. Write `[[name]]` to link to another session's notes.
+  tickable checklists. Write `[[name]]` to link to another session's notes;
+  the panel lists the sessions that link to the one open.
   Notes live with the session and go when it does.
   `thel session note` reads and edits them from a terminal.
 - **Launchers.** Save the commands you start often (e.g. an AI agent) and pick a
