@@ -8,6 +8,7 @@ import {
   wikilinkTargets,
   wikilinkQuery,
   completeWikilink,
+  outline,
 } from "./markdown";
 
 describe("parseBlocks", () => {
@@ -256,5 +257,39 @@ describe("completeWikilink", () => {
 
   test("reuses a closing ]] that is already there", () => {
     expect(completeWikilink("[[a]]", 2, 3, "api").value).toBe("[[api]]");
+  });
+});
+
+describe("outline", () => {
+  test("nests headings by level and list items by indent", () => {
+    const src = [
+      "# Plan",
+      "intro prose is left out",
+      "- **one**",
+      "  - one.a",
+      "- [ ] two",
+      "## Later",
+      "- three",
+      "# Done",
+    ].join("\n");
+    const leaf = (label: string) => ({ label, children: [] });
+    expect(outline(src, "api")).toEqual({
+      label: "api",
+      children: [
+        {
+          label: "Plan",
+          children: [
+            { label: "one", children: [leaf("one.a")] },
+            leaf("two"),
+            { label: "Later", children: [leaf("three")] },
+          ],
+        },
+        leaf("Done"),
+      ],
+    });
+  });
+
+  test("a list before any heading hangs off the root", () => {
+    expect(outline("- a", "s").children).toEqual([{ label: "a", children: [] }]);
   });
 });

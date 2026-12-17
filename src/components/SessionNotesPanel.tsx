@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Pencil, Check } from "lucide-react";
+import { Pencil, Check, Network, FileText } from "lucide-react";
+import { NoteMindMap } from "./NoteMindMap";
 import {
   Dialog,
   DialogPanel,
@@ -21,6 +22,7 @@ import {
   wikilinkTargets,
   wikilinkQuery,
   completeWikilink,
+  outline,
 } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 import { Markdown, type NoteParts } from "./Markdown";
@@ -100,6 +102,8 @@ export function NotesBody({
   const parts = useNoteParts();
   const setNote = useNotes((s) => s.setNote);
   const [editing, setEditing] = useState(false);
+  // The rendered view shows the note's outline as a mind map instead.
+  const [map, setMap] = useState(false);
   // The note has been read from disk, so there is something to show.
   const [ready, setReady] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -111,6 +115,7 @@ export function NotesBody({
   const [link, setLink] = useState<{ start: number; query: string } | null>(null);
   const [pick, setPick] = useState(0);
   const sessions = useSessions((s) => s.sessions);
+  const name = sessions.find((s) => s.id === sessionId)?.name ?? "Notes";
   const names = link
     ? sessions
         .filter(
@@ -296,14 +301,21 @@ export function NotesBody({
             }
           }}
           title={`${EDIT_KEYS} to edit`}
-          className="thin-scrollbar flex-1 overflow-y-auto px-4 py-3 text-sm outline-none"
+          className={cn(
+            "thin-scrollbar flex-1 px-4 py-3 text-sm outline-none",
+            map ? "overflow-auto" : "overflow-y-auto",
+          )}
         >
-          <Markdown
-            source={text}
-            empty="No notes yet."
-            notes={parts}
-            onToggle={(line) => edit(toggleTask(text, line))}
-          />
+          {map ? (
+            <NoteMindMap root={outline(text, name)} />
+          ) : (
+            <Markdown
+              source={text}
+              empty="No notes yet."
+              notes={parts}
+              onToggle={(line) => edit(toggleTask(text, line))}
+            />
+          )}
         </div>
       )}
 
@@ -336,9 +348,27 @@ export function NotesBody({
 
       <div className="flex items-center gap-2 border-t border-border px-4 py-2">
         <Backlinks sessionId={sessionId} />
-        <ActionTooltip label={editing ? `Save (${SAVE_KEYS})` : `Edit (${EDIT_KEYS})`}>
+        {!editing && (
           <Button
             className="ml-auto"
+            variant="ghost"
+            size="sm"
+            onClick={() => setMap((v) => !v)}
+          >
+            {map ? (
+              <>
+                <FileText className="size-4" /> Text
+              </>
+            ) : (
+              <>
+                <Network className="size-4" /> Mind map
+              </>
+            )}
+          </Button>
+        )}
+        <ActionTooltip label={editing ? `Save (${SAVE_KEYS})` : `Edit (${EDIT_KEYS})`}>
+          <Button
+            className={cn(editing && "ml-auto")}
             variant={editing ? "default" : "ghost"}
             size="sm"
             onClick={() => setEditing((v) => !v)}
