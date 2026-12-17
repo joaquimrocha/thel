@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Pencil,
   Check,
@@ -11,7 +11,7 @@ import {
 import { pasteCheckedIntoTerminal } from "./TerminalPane";
 import { copyText } from "@/lib/clipboard";
 import { NoteMindMap } from "./NoteMindMap";
-import { NotesGraph } from "./NotesGraph";
+import { NotesGraph, useNoteGraph } from "./NotesGraph";
 import {
   Dialog,
   DialogPanel,
@@ -25,12 +25,11 @@ import { useUI } from "@/store/ui";
 import { showNotes } from "@/lib/views";
 import { OpenAsTab } from "./OpenAsTab";
 import { useSessions, activeGroupOf } from "@/store/sessions";
-import { useNotes } from "@/store/notes";
+import { useNotes, repoNoteId, repoName } from "@/store/notes";
 import {
   toggleTask,
   continueList,
   resolveWikilink,
-  noteLinks,
   wikilinkQuery,
   completeWikilink,
   outline,
@@ -52,6 +51,8 @@ export function SessionNotesPanel() {
   const sessionId = useUI((s) => s.sessionNotes);
   const close = useUI((s) => s.closeSessionNotes);
   const session = useSessions((s) => s.sessions.find((x) => x.id === sessionId));
+  const openSessionNotes = useUI((s) => s.openSessionNotes);
+  const repo = useUI((s) => s.sessionNotesRepo) && !!session?.repoMain;
 
   // The panel belongs to one session, so navigating away would leave it stale:
   // close it. Keyed on the change, so opening it for a session that isn't the
@@ -84,8 +85,9 @@ export function SessionNotesPanel() {
         <div className="border-b border-border px-4 py-3 pr-16">
           <DialogTitle>Notes</DialogTitle>
           <DialogDescription>
-            {session?.name ?? "Session"} · Markdown, [[session]] links to another
-            session's notes
+            {repo
+              ? `${repoName(session!.repoMain!)} repo · shared by its sessions`
+              : `${session?.name ?? "Session"} · Markdown, [[session]] links to another session's notes`}
           </DialogDescription>
         </div>
         {sessionId && (
@@ -96,7 +98,13 @@ export function SessionNotesPanel() {
                 showNotes(sessionId, "tab");
               }}
             />
-            <NotesBody sessionId={sessionId} onClose={close} autoFocus />
+            <NotesBody
+              sessionId={sessionId}
+              repo={repo}
+              onRepo={(r) => openSessionNotes(sessionId, r)}
+              onClose={close}
+              autoFocus
+            />
           </>
         )}
       </DialogPanel>
@@ -105,17 +113,30 @@ export function SessionNotesPanel() {
 }
 
 /** A session's notes, rendered or in the editor, for the panel and for a
- * tab. Esc leaves the editor, or calls `onClose` outside it. */
+ * tab. Esc leaves the editor, or calls `onClose` outside it. A session in a
+ * git repo switches between its own note and the one its repo's sessions
+ * share: `repo` and `onRepo` hold that choice, else the notes keep it. */
 export function NotesBody({
   sessionId,
+  repo: repoProp,
+  onRepo,
   onClose,
   autoFocus,
 }: {
   sessionId: string;
+  repo?: boolean;
+  onRepo?: (repo: boolean) => void;
   onClose?: () => void;
   autoFocus: boolean;
 }) {
-  const text = useNotes((s) => s.notes[sessionId] ?? "");
+  const sessions = useSessions((s) => s.sessions);
+  const repoMain = sessions.find((s) => s.id === sessionId)?.repoMain;
+  const [ownRepo, setOwnRepo] = useState(false);
+  const repo = (repoProp ?? ownRepo) && !!repoMain;
+  const setRepo = onRepo ?? setOwnRepo;
+  // The note on show: the session's own, or the one its repo's sessions share.
+  const noteId = repo ? repoNoteId(repoMain!) : sessionId;
+  const text = useNotes((s) => s.notes[noteId] ?? "");
   const parts = useNoteParts(sessionId);
   const setNote = useNotes((s) => s.setNote);
   const [editing, setEditing] = useState(false);
@@ -132,17 +153,22 @@ export function NotesBody({
   // The [[ link being typed, offered session names to complete it with.
   const [link, setLink] = useState<{ start: number; query: string } | null>(null);
   const [pick, setPick] = useState(0);
-  const sessions = useSessions((s) => s.sessions);
-  const name = sessions.find((s) => s.id === sessionId)?.name ?? "Notes";
-  const names = link
-    ? sessions
-        .filter(
-          (s) =>
-            s.id !== sessionId &&
-            s.name.toLowerCase().includes(link.query.trim().toLowerCase()),
-        )
-        .slice(0, 6)
-    : [];
+  const name = repo
+    ? repoName(repoMain!)
+    : (sessions.find((s) => s.id === sessionId)?.name ?? "Notes");
+  const { nodes } = useNoteGraph();
+  const query = link?.query.trim().toLowerCase();
+  const names =
+    query === undefined
+      ? []
+      : nodes
+          .filter(
+            (n) =>
+              n.id !== noteId &&
+              (n.name.toLowerCase().includes(query) ||
+                n.label.toLowerCase().includes(query)),
+          )
+          .slice(0, 6);
   const completing = useRef(false);
   completing.current = names.length > 0;
 
@@ -154,27 +180,27 @@ export function NotesBody({
     setReady(false);
     void useNotes
       .getState()
-      .loadNote(sessionId)
+      .loadNote(noteId)
       .then(() => {
         if (!live) return;
-        setEditing(!useNotes.getState().notes[sessionId]);
+        setEditing(!useNotes.getState().notes[noteId]);
         setReady(true);
       });
     return () => {
       live = false;
     };
-  }, [sessionId]);
+  }, [noteId]);
 
   // A note holding nothing but the blank lines someone typed and abandoned is
   // not worth keeping; prune it once the notes leave that session.
   useEffect(() => {
     return () => {
       const { notes, removeNote } = useNotes.getState();
-      if (notes[sessionId] !== undefined && !notes[sessionId].trim()) {
-        removeNote(sessionId);
+      if (notes[noteId] !== undefined && !notes[noteId].trim()) {
+        removeNote(noteId);
       }
     };
-  }, [sessionId]);
+  }, [noteId]);
 
   // Take focus when the notes appear (and when they leave the editor) so
   // their own keys work right away and they scroll with the keyboard. The
@@ -193,7 +219,7 @@ export function NotesBody({
       if (e.key !== "Escape") return;
       if (!root.current?.contains(document.activeElement)) return;
       if (completing.current) setLink(null);
-      else if (editor.current && useNotes.getState().notes[sessionId]?.trim()) setEditing(false);
+      else if (editor.current && useNotes.getState().notes[noteId]?.trim()) setEditing(false);
       else if (onClose) onClose();
       else return;
       e.preventDefault();
@@ -201,12 +227,12 @@ export function NotesBody({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [sessionId, onClose]);
+  }, [noteId, onClose]);
 
   // Typing writes straight through to the store (debounced to disk), so
   // "Done" only switches to the rendered view and nothing is ever lost by
   // closing the panel mid-edit.
-  const edit = (value: string) => setNote(sessionId, value);
+  const edit = (value: string) => setNote(noteId, value);
 
   const trackLink = (el: HTMLTextAreaElement) => {
     const next =
@@ -327,7 +353,7 @@ export function NotesBody({
           {mode === "map" ? (
             <NoteMindMap root={outline(text, name)} />
           ) : mode === "graph" ? (
-            <NotesGraph sessionId={sessionId} />
+            <NotesGraph noteId={noteId} />
           ) : (
             <Markdown
               source={text}
@@ -342,7 +368,7 @@ export function NotesBody({
       {editing && names.length > 0 && (
         <div
           role="listbox"
-          aria-label="Sessions to link"
+          aria-label="Notes to link"
           className="flex flex-wrap gap-1 border-t border-border px-4 py-2 text-xs"
         >
           {names.map((s, n) => (
@@ -360,14 +386,35 @@ export function NotesBody({
                 n === pick ? "bg-accent text-accent-foreground" : "text-muted-foreground",
               )}
             >
-              {s.name}
+              {s.label}
             </div>
           ))}
         </div>
       )}
 
       <div className="flex items-center gap-2 border-t border-border px-4 py-2">
-        <Backlinks sessionId={sessionId} />
+        {repoMain && (
+          <div role="group" aria-label="Whose notes" className="flex shrink-0">
+            {(
+              [
+                [false, "Session"],
+                [true, "Repo"],
+              ] as const
+            ).map(([r, label]) => (
+              <Button
+                key={label}
+                variant="ghost"
+                size="sm"
+                aria-pressed={repo === r}
+                onClick={() => setRepo(r)}
+                className={cn("h-7 px-2", repo === r && "bg-accent text-accent-foreground")}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+        )}
+        <Backlinks noteId={noteId} />
         {!editing && (
           <div className="ml-auto flex">
             {MODES.map(({ id, label, Icon }) => (
@@ -410,37 +457,24 @@ export function NotesBody({
 }
 
 // The sessions whose notes link to this one, like Obsidian's backlinks pane.
-function Backlinks({ sessionId }: { sessionId: string }) {
-  const sessions = useSessions((s) => s.sessions);
-  const notes = useNotes((s) => s.notes);
-  const openSessionNotes = useUI((s) => s.openSessionNotes);
-
-  // Sidebar rows load their own notes, but a folded group has no rows.
-  useEffect(() => {
-    for (const s of sessions) void useNotes.getState().loadNote(s.id);
-  }, [sessions]);
-
-  const linking = useMemo(() => {
-    const from = new Set(
-      noteLinks(sessions, notes)
-        .filter((l) => l.to === sessionId)
-        .map((l) => l.from),
-    );
-    return sessions.filter((s) => from.has(s.id));
-  }, [sessions, notes, sessionId]);
+function Backlinks({ noteId }: { noteId: string }) {
+  const { nodes, links } = useNoteGraph();
+  const linking = nodes.filter((n) =>
+    links.some((l) => l.to === noteId && l.from === n.id),
+  );
 
   if (linking.length === 0) return null;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
       Linked from
-      {linking.map((s) => (
+      {linking.map((n) => (
         <button
-          key={s.id}
+          key={n.id}
           type="button"
-          onClick={() => openSessionNotes(s.id)}
+          onClick={n.open}
           className="text-violet-600 underline underline-offset-2 dark:text-violet-400"
         >
-          {s.name}
+          {n.label}
         </button>
       ))}
     </div>
@@ -569,6 +603,30 @@ function useNoteParts(owner: string, embedded = false): NoteParts {
       </button>
     ),
     wikilink: (s) => {
+      // [[repo:name]] opens the repo note through any of its sessions.
+      const repoLink = /^repo:/i.exec(s.target)
+        ? s.target.slice(5).trim().toLowerCase()
+        : null;
+      if (repoLink !== null) {
+        const via = sessions.find(
+          (x) => x.repoMain && repoName(x.repoMain).toLowerCase() === repoLink,
+        );
+        if (via) {
+          return (
+            <a
+              href="#"
+              title={`Notes of the ${repoName(via.repoMain!)} repo`}
+              onClick={(e) => {
+                e.preventDefault();
+                openSessionNotes(via.id, true);
+              }}
+              className="text-violet-600 underline underline-offset-2 dark:text-violet-400"
+            >
+              {s.v}
+            </a>
+          );
+        }
+      }
       const target = resolveWikilink(sessions, s.target);
       if (!target) {
         return (

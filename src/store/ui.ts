@@ -150,9 +150,11 @@ interface UIState {
   openUsage: (sessionId: string | null) => void;
   closeUsage: () => void;
 
-  // The session whose notes panel is open (null = closed).
+  // The session whose notes panel is open (null = closed), and whether it
+  // shows the note its repo's sessions share instead of the session's own.
   sessionNotes: string | null;
-  openSessionNotes: (sessionId: string) => void;
+  sessionNotesRepo: boolean;
+  openSessionNotes: (sessionId: string, repo?: boolean) => void;
   closeSessionNotes: () => void;
   // The Markdown file the viewer shows, as an absolute path.
   markdownFile: string | null;
@@ -364,8 +366,10 @@ export const useUI = create<UIState>((set) => ({
   closeUsage: () => set({ usage: null }),
 
   sessionNotes: null,
-  openSessionNotes: (sessionId) => set({ sessionNotes: sessionId }),
-  closeSessionNotes: () => set({ sessionNotes: null }),
+  sessionNotesRepo: false,
+  openSessionNotes: (sessionId, repo = false) =>
+    set({ sessionNotes: sessionId, sessionNotesRepo: repo }),
+  closeSessionNotes: () => set({ sessionNotes: null, sessionNotesRepo: false }),
   markdownFile: null,
   openMarkdown: (path) => set({ markdownFile: path }),
   closeMarkdown: () => set({ markdownFile: null }),

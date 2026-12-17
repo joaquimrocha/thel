@@ -23,7 +23,7 @@ import { useUI } from "@/store/ui";
 import { showShortcuts } from "@/lib/views";
 import { SHORTCUTS } from "@/lib/keymap";
 import { shortcutLabel } from "@/store/keybindings";
-import { useNotes } from "@/store/notes";
+import { useNotes, reposOf } from "@/store/notes";
 import { matchingLine } from "@/lib/markdown";
 
 interface Props {
@@ -91,9 +91,12 @@ export function CommandPalette({ open, onOpenChange }: Props) {
   const notes = useNotes((s) => (open ? s.notes : NO_NOTES));
   const openSessionNotes = useUI((s) => s.openSessionNotes);
 
-  // Sidebar rows load their own notes, but a folded group has no rows.
+  // Sidebar rows load their own notes, but a folded group has no rows, and
+  // nothing loads a repo note until its panel opens.
   useEffect(() => {
-    for (const s of sessions) void useNotes.getState().loadNote(s.id);
+    const { loadNote } = useNotes.getState();
+    for (const s of sessions) void loadNote(s.id);
+    for (const r of reposOf(sessions)) void loadNote(r.noteId);
   }, [sessions]);
 
   const run = (fn: () => void) => {
@@ -112,9 +115,18 @@ export function CommandPalette({ open, onOpenChange }: Props) {
   const noteHits = term
     ? sessions.flatMap((s) => {
         const line = matchingLine(notes[s.id] ?? "", term);
-        return line ? [{ session: s, line }] : [];
+        return line ? [{ key: s.id, name: s.name, session: s, repo: false, line }] : [];
       })
     : [];
+  // Repo notes only under n:, so a plain search stays about sessions.
+  if (term && active?.key === "notes") {
+    for (const r of reposOf(sessions)) {
+      const line = matchingLine(notes[r.noteId] ?? "", term);
+      if (line) {
+        noteHits.push({ key: r.noteId, name: `${r.name} repo`, session: r.via, repo: true, line });
+      }
+    }
+  }
   const show = (key: SectionKey) => !active || active.key === key;
 
   return (
@@ -275,20 +287,20 @@ export function CommandPalette({ open, onOpenChange }: Props) {
               heading={<GroupHeading title="Notes" prefix="n:" />}
               className="px-1 py-1 text-xs text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5"
             >
-              {noteHits.map(({ session, line }) => (
+              {noteHits.map(({ key, name, session, repo, line }) => (
                 <Item
-                  key={session.id}
-                  value={`note ${session.id}`}
+                  key={key}
+                  value={`note ${key}`}
                   keywords={[NOTE_MATCH]}
                   onSelect={() =>
                     run(() => {
                       setActiveSession(session.id);
-                      openSessionNotes(session.id);
+                      openSessionNotes(session.id, repo);
                     })
                   }
                 >
                   <FileText className="size-4 shrink-0" />
-                  <span className="shrink-0">{session.name}</span>
+                  <span className="shrink-0">{name}</span>
                   <span className="min-w-0 truncate text-xs text-muted-foreground">
                     {line}
                   </span>
