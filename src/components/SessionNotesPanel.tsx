@@ -468,11 +468,62 @@ function CodeBlock({ text }: { text: string }) {
   );
 }
 
-function useNoteParts(): NoteParts {
+// Another session's notes shown in place, editable through its checkboxes.
+// One level deep: embeds inside it show as plain links.
+function Embed({ target }: { target: string }) {
+  const sessions = useSessions((s) => s.sessions);
+  const session = resolveWikilink(sessions, target);
+  const text = useNotes((s) => (session ? s.notes[session.id] : undefined));
+  const setNote = useNotes((s) => s.setNote);
+  const openSessionNotes = useUI((s) => s.openSessionNotes);
+  const parts = useNoteParts(true);
+
+  useEffect(() => {
+    if (session) void useNotes.getState().loadNote(session.id);
+  }, [session]);
+
+  if (!session) {
+    return (
+      <p className="text-muted-foreground">
+        {parts.wikilink({ t: "wikilink", v: target, target })}
+      </p>
+    );
+  }
+  return (
+    <section
+      aria-label={`Notes of ${session.name}`}
+      className="rounded-md border border-border p-3"
+    >
+      <button
+        type="button"
+        onClick={() => openSessionNotes(session.id)}
+        className="mb-2 text-xs font-semibold text-violet-600 dark:text-violet-400"
+      >
+        {session.name}
+      </button>
+      <Markdown
+        source={text ?? ""}
+        empty="No notes yet."
+        notes={parts}
+        onToggle={(line) => text && setNote(session.id, toggleTask(text, line))}
+      />
+    </section>
+  );
+}
+
+/** How notes draw their own syntax. An `embedded` note, shown inside
+ * another, draws its embeds as plain links so they never nest. */
+function useNoteParts(embedded = false): NoteParts {
   const sessions = useSessions((s) => s.sessions);
   const openSessionNotes = useUI((s) => s.openSessionNotes);
   const openPaletteWith = useUI((s) => s.openPaletteWith);
-  return {
+  const parts: NoteParts = {
+    embed: (target) =>
+      embedded ? (
+        <p>{parts.wikilink({ t: "wikilink", v: target, target })}</p>
+      ) : (
+        <Embed target={target} />
+      ),
     code: (text) => <CodeBlock text={text} />,
     tag: (name) => (
       <button
@@ -511,4 +562,5 @@ function useNoteParts(): NoteParts {
       );
     },
   };
+  return parts;
 }

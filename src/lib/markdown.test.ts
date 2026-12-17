@@ -46,6 +46,15 @@ describe("parseBlocks", () => {
     expect(list.t === "list" && list.start).toBe(3);
   });
 
+  test("![[name]] alone on a line embeds that session's notes", () => {
+    expect(parseBlocks("intro\n![[ api ]]\nsee ![[web]] inline", true)).toEqual([
+      { t: "p", text: "intro" },
+      { t: "embed", target: "api" },
+      { t: "p", text: "see ![[web]] inline" },
+    ]);
+    expect(wikilinkTargets("![[api]]\n[[web]]")).toEqual(["api", "web"]);
+  });
+
   test("fenced code keeps its lines verbatim", () => {
     expect(parseBlocks("```\n- not a list\n```")).toEqual([
       { t: "code", text: "- not a list" },

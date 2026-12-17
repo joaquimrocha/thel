@@ -378,3 +378,31 @@ test("a #tag finds every note that has it", async ({ page }) => {
   );
   await expect(page.getByRole("option", { name: /#bug/ })).toHaveCount(2);
 });
+
+test("![[session]] shows that session's notes in place", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+
+  await rows(page).nth(0).dblclick();
+  await panel.locator("input").first().fill("api");
+  await panel.getByRole("button", { name: "Done" }).click();
+  await expect(panel).toBeHidden();
+
+  await openNotes(page, rows(page).nth(0));
+  await panel.getByRole("textbox").fill("- [ ] ship the api");
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  await openNotes(page, rows(page).nth(1));
+  await panel.getByRole("textbox").fill("# Today\n\n![[api]]");
+  await panel.getByRole("button", { name: "Save" }).click();
+
+  const embed = panel.getByRole("region", { name: "Notes of api" });
+  await expect(embed.getByText("ship the api")).toBeVisible();
+  // Ticking a box in the embed edits the embedded session's own notes.
+  await embed.getByRole("checkbox").check();
+  await embed.getByRole("button", { name: "api" }).click();
+  await expect(panel.getByText("api ·")).toBeVisible();
+  await expect(panel.getByRole("checkbox")).toBeChecked();
+});
