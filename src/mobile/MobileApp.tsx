@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ArrowLeft, Check, ChevronDown, ChevronRight, GitBranch, GitMerge, MoreHorizontal, Plus } from "lucide-react";
+import { ago } from "@/lib/ago";
 import { Logo } from "@/components/Logo";
 import {
   DropdownMenu,
@@ -32,6 +33,7 @@ import {
   groupDot,
   isActive,
   LOOSE,
+  needsYou,
   profileItems,
   searchSessions,
   sessionTabs,
@@ -446,8 +448,33 @@ function pickAndList(pick: (id: string) => void, id: string) {
 function TopLevel({ sessions, showInactive }: { sessions: PageSession[]; showInactive: boolean }) {
   const items = profileItems(sessions, showInactive);
   const hidden = sessions.filter((s) => !isActive(s)).length;
+  const asking = needsYou(sessions);
   return (
     <>
+      {asking.length > 0 && (
+        <section aria-label="Needs you" className="mb-3">
+          <h2 className="px-4 pb-1 pt-3 text-xs font-medium uppercase tracking-wide text-muted-foreground">Needs you</h2>
+          <ul className="divide-y divide-border border-y border-border">
+            {asking.map(({ session, tab }) => (
+              <li key={tab.id}>
+                <button onClick={() => go("t", tab.id)} className="flex w-full items-center gap-3 px-4 py-3 text-left active:bg-muted">
+                  <Dot large state="attention" />
+                  <span className="min-w-0 flex-1">
+                    <span className="block truncate text-sm">
+                      {session.name}
+                      <span className="text-muted-foreground"> · {tab.name || "Terminal"}</span>
+                    </span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {tab.asks ? `${tab.asks.text}, ${ago(tab.asks.at)}` : "Needs attention"}
+                    </span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {items.length === 0 && (
         <p className="px-4 py-3 text-sm text-muted-foreground">
           {showInactive ? "No sessions." : "No session has a running terminal."}

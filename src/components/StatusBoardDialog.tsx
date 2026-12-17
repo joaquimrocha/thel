@@ -14,7 +14,7 @@ import { usePrefs } from "@/store/prefs";
 import { sessionsInDisplayOrder } from "@/lib/sessionGroups";
 import { boardCards, BOARD_COLUMNS, type BoardCard, type BoardColumn } from "@/lib/board";
 import { StatusDot, sessionDotState } from "./StatusDot";
-import { ago } from "./NotificationsDialog";
+import { ago } from "@/lib/ago";
 
 const TITLE: Record<BoardColumn, string> = {
   attention: "Needs you",

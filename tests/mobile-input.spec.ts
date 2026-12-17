@@ -232,3 +232,23 @@ test("the image button sends the picked image for the terminal", async ({ page }
   await (await picker).setFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]) });
   await expect.poll(() => uploads).toEqual([{ url: "/api/upload/s1/abc", size: 7 }]);
 });
+
+test("the top of the page lists the tabs that need you, with what they ask", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.key", "k"));
+  const tab = (id: string, name: string, dot: string, asks?: object) => ({ id, name, state: "live", dot, asks });
+  const win = {
+    profile: { id: "p", name: "Default" },
+    profiles: [{ id: "p", name: "Default" }],
+    sessions: [
+      { id: "s1", name: "api", group: null, layout: { type: "leaf", groupId: "g1" }, groups: [{ id: "g1", active: "a", tabs: [tab("a", "claude", "attention", { text: "Asks a question", at: Date.now() - 120000 })] }] },
+      { id: "s2", name: "web", group: null, layout: { type: "leaf", groupId: "g2" }, groups: [{ id: "g2", active: "b", tabs: [tab("b", "vim", "busy")] }] },
+    ],
+  };
+  await page.route("**/api/**", (r) => r.fulfill({ json: { windows: [win], running: [{ id: "a", title: "claude", busy: false }, { id: "b", title: "vim", busy: true }] } }));
+  await page.goto("/mobile.html");
+  const needs = page.getByRole("region", { name: "Needs you" });
+  await expect(needs.getByRole("button")).toHaveCount(1);
+  await expect(needs.getByText("Asks a question, 2m ago")).toBeVisible();
+  await needs.getByRole("button").click();
+  await expect(page).toHaveURL(/#\/t\/a$/);
+});

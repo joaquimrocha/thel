@@ -4,6 +4,7 @@ import {
   groupDot,
   isActive,
   LOOSE,
+  needsYou,
   profileItems,
   searchSessions,
   shares,
@@ -58,8 +59,8 @@ describe("buildProfiles", () => {
   it("marks the tabs the daemon runs, keeping the window's tab names", () => {
     const api = built[0].sessions[0];
     expect(api.groups[0].tabs).toEqual([
-      { id: "a1", name: "vim", busy: true, running: true, ended: false, dot: "busy" },
-      { id: "a2", name: "tests", busy: false, running: false, ended: false, dot: "dormant" },
+      { id: "a1", name: "vim", busy: true, running: true, ended: false, dot: "busy", asks: null },
+      { id: "a2", name: "tests", busy: false, running: false, ended: false, dot: "dormant", asks: null },
     ]);
     expect(built[0].sessions[2].groups[0].tabs[0].ended).toBe(true);
     expect(built[0].sessions.map(isActive)).toEqual([true, false, false, true]);
@@ -112,5 +113,32 @@ describe("groupDot", () => {
     expect(groupDot(backend)).toBe("running");
     expect(groupDot(backend.map((s, i) => (i === 0 ? { ...s, dot: "attention" as const } : s)))).toBe("attention");
     expect(groupDot(backend.filter((s) => !isActive(s)))).toBe("dormant");
+  });
+});
+
+describe("needsYou", () => {
+  it("lists the tabs that want attention, the latest request first", () => {
+    const tab = (id: string, dot: "attention" | "busy", at?: number) => ({
+      id,
+      name: id,
+      busy: false,
+      running: true,
+      ended: false,
+      dot,
+      asks: at === undefined ? null : { text: "Asks", at },
+    });
+    const session = (id: string, tabs: ReturnType<typeof tab>[]) => ({
+      id,
+      name: id,
+      dot: "running" as const,
+      branch: null,
+      dirty: false,
+      merged: false,
+      group: null,
+      layout: { type: "leaf", groupId: "g" } as never,
+      groups: [{ id: "g", active: null, tabs }],
+    });
+    const list = needsYou([session("s1", [tab("old", "attention", 1), tab("busy", "busy")]), session("s2", [tab("new", "attention", 2), tab("unsaid", "attention")])]);
+    expect(list.map((x) => `${x.session.id}/${x.tab.id}`)).toEqual(["s2/new", "s1/old", "s2/unsaid"]);
   });
 });

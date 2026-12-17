@@ -311,3 +311,27 @@ test("an agent's hooks tell a finished turn from a question", async ({ page }) =
   await expect(list.getByText("Asks a question")).toBeVisible();
   await expect(list.getByText("Finished")).toBeVisible();
 });
+
+test("the window tells the page what a tab that wants attention asks", async ({ page }) => {
+  await gotoApp(page);
+  const id = await createBackgroundSession(page);
+  await page.evaluate(
+    (i) =>
+      (window as unknown as { __TAURI_INTERNALS__: { __agentNotifyById: (id: string, event: string, message: string) => boolean } }).__TAURI_INTERNALS__.__agentNotifyById(
+        i,
+        "asking",
+        "Needs permission for Bash",
+      ),
+    id,
+  );
+  type Tab = { id: string; asks?: { text: string; at: number } };
+  const asks = () =>
+    page.evaluate(
+      (i) =>
+        (window as unknown as { __MOCK__: { windowReport?: { sessions: { groups: { tabs: Tab[] }[] }[] } } }).__MOCK__.windowReport?.sessions
+          .flatMap((s) => s.groups.flatMap((g) => g.tabs))
+          .find((t) => t.id === i)?.asks?.text,
+      id,
+    );
+  await expect.poll(asks).toBe("Needs permission for Bash");
+});

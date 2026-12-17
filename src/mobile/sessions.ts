@@ -43,7 +43,11 @@ export interface WindowReport {
     merged?: boolean;
     group: { key: string; name: string } | null;
     layout: LayoutNode;
-    groups: { id: string; active: string | null; tabs: { id: string; name: string; state: TabState; dot?: DotState }[] }[];
+    groups: {
+      id: string;
+      active: string | null;
+      tabs: { id: string; name: string; state: TabState; dot?: DotState; asks?: Asks }[];
+    }[];
   }[];
 }
 
@@ -69,6 +73,23 @@ export interface PageTab {
   /** Its program ended; the window shows it until closed. */
   ended: boolean;
   dot: DotState;
+  /** What it asks for, while it wants attention and thel notified why. */
+  asks: Asks | null;
+}
+
+/** What a tab that wants attention asks for, and when it asked (ms since
+ * the epoch). */
+export interface Asks {
+  text: string;
+  at: number;
+}
+
+/** The tabs that want attention, across `sessions`, the latest request
+ * first. */
+export function needsYou(sessions: PageSession[]): { session: PageSession; tab: PageTab }[] {
+  return sessions
+    .flatMap((session) => sessionTabs(session).filter((t) => t.dot === "attention").map((tab) => ({ session, tab })))
+    .sort((a, b) => (b.tab.asks?.at ?? 0) - (a.tab.asks?.at ?? 0));
 }
 
 /** A pane: its tabs, and the one its window shows. */
@@ -137,7 +158,7 @@ export function buildProfiles(o: Overview): PageProfile[] {
             seen.add(t.id);
             const r = running.get(t.id);
             const dot = t.dot ?? (r ? (r.busy ? "busy" : "running") : t.state === "exited" ? "exited" : "dormant");
-            return { id: t.id, name: t.name || r?.title || "", busy: r?.busy ?? false, running: !!r, ended: t.state === "exited", dot };
+            return { id: t.id, name: t.name || r?.title || "", busy: r?.busy ?? false, running: !!r, ended: t.state === "exited", dot, asks: t.asks ?? null };
           }),
         })),
       })),
@@ -155,7 +176,7 @@ export function buildProfiles(o: Overview): PageProfile[] {
   });
   const loose = o.running.filter((r) => !seen.has(r.id));
   if (loose.length > 0) {
-    const tabs = loose.map((r) => ({ id: r.id, name: r.title, busy: r.busy, running: true, ended: false, dot: (r.busy ? "busy" : "running") as DotState }));
+    const tabs = loose.map((r) => ({ id: r.id, name: r.title, busy: r.busy, running: true, ended: false, dot: (r.busy ? "busy" : "running") as DotState, asks: null }));
     const session: PageSession = {
       id: LOOSE,
       name: "Not in a window",
