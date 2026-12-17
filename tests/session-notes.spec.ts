@@ -358,3 +358,23 @@ test("the palette finds sessions by what their notes say", async ({ page }) => {
   await expect(input).toBeHidden();
   await expect(panel.getByText("fix the flaky login test")).toBeVisible();
 });
+
+test("a #tag finds every note that has it", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+
+  await openNotes(page, rows(page).nth(0));
+  await panel.getByRole("textbox").fill("- check the login #bug");
+  await panel.getByRole("button", { name: "Close" }).click();
+  await openNotes(page, rows(page).nth(1));
+  await panel.getByRole("textbox").fill("- retry is flaky #bug");
+  await panel.getByRole("button", { name: "Save" }).click();
+
+  await panel.getByRole("button", { name: "#bug" }).click();
+  await expect(page.getByPlaceholder("Type a command or search sessions...")).toHaveValue(
+    "n:#bug",
+  );
+  await expect(page.getByRole("option", { name: /#bug/ })).toHaveCount(2);
+});

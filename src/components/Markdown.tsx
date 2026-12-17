@@ -8,6 +8,7 @@ import { parseBlocks, parseInline, type Span } from "@/lib/markdown";
 export interface NoteParts {
   wikilink: (s: Extract<Span, { t: "wikilink" }>) => ReactNode;
   code: (text: string) => ReactNode;
+  tag: (name: string) => ReactNode;
 }
 
 /** GitHub-flavored markdown `source` as React nodes (see lib/markdown for
@@ -206,6 +207,8 @@ function Inline({
                 {s.v}
               </a>
             );
+          case "tag":
+            return <Fragment key={i}>{notes ? notes.tag(s.v) : `#${s.v}`}</Fragment>;
           case "wikilink":
             return <Fragment key={i}>{notes ? notes.wikilink(s) : s.v}</Fragment>;
           default:
