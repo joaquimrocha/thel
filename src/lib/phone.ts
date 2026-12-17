@@ -12,6 +12,8 @@ import { addTerminal, basename, createSessionInDir, isAppLauncher, sessionNameFo
 import { branches, createWorktree, updateBase } from "@/lib/git";
 import type { Session } from "@/store/sessions";
 import { getDefaultLauncher, SHELL_LAUNCHER, useLaunchers, type Launcher } from "@/store/launchers";
+import { shellQuote } from "@/lib/clipboard";
+import { pasteIntoTerminal } from "@/components/TerminalPane";
 import { useProfiles } from "@/store/profiles";
 import { itemSessions, sidebarItems } from "@/lib/sessionGroups";
 import type { PageAction, TabState, WindowReport } from "@/mobile/sessions";
@@ -146,6 +148,20 @@ export function windowReport(): WindowReport {
   return { profile, profiles, sessions, look, launchers, defaultLauncher };
 }
 
+/** An image the page sent for a terminal, saved on this computer. */
+interface PageUpload {
+  session: string;
+  terminal: string;
+  path: string;
+}
+
+/** Pastes an uploaded image's path into its terminal, if this window has
+ * it. Programs such as Claude Code take a pasted image path as the image. */
+function pasteUpload(u: PageUpload) {
+  const session = useSessions.getState().sessions.find((s) => s.id === u.session && !s.machine);
+  if (session && sessionTerminals(session).some((t) => t.id === u.terminal)) pasteIntoTerminal(u.terminal, `${shellQuote(u.path)} `);
+}
+
 /** Does what the page asks, if this window has the session. */
 export function doPageAction(a: PageAction) {
   const store = useSessions.getState();
@@ -266,10 +282,12 @@ export function startWindowReports(): () => void {
     void useProfiles.getState().switchProfile(e.payload);
   });
   const acting = listen<PageAction>("phone-action", (e) => doPageAction(e.payload));
+  const uploading = listen<PageUpload>("phone-upload", (e) => pasteUpload(e.payload));
   return () => {
     clearTimeout(timer);
     for (const u of unsubscribe) u();
     void opening.then((u) => u());
     void acting.then((u) => u());
+    void uploading.then((u) => u());
   };
 }

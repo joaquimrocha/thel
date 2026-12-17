@@ -185,6 +185,15 @@ function copyTermOutput(term: Terminal) {
 // another.
 const mountedTerms = new Map<string, Terminal>();
 
+/** Pastes `text` into terminal `id`: through its xterm while a pane shows
+ * it, so a program that asked for bracketed paste gets one, else straight
+ * to the terminal. */
+export function pasteIntoTerminal(id: string, text: string) {
+  const term = mountedTerms.get(id);
+  if (term) term.paste(text);
+  else writeSession(id, text).catch(() => {});
+}
+
 // How many lines above the bottom each unmounted terminal was scrolled, by
 // terminal id. Only the shown tab is mounted, and a remount rebuilds the
 // terminal from the daemon's replay, so this puts the view back after it.

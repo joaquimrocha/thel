@@ -208,3 +208,27 @@ test("a tap on the terminal brings the keyboard back", async ({ page }) => {
   });
   expect(focused).toBe(true);
 });
+
+test("the image button sends the picked image for the terminal", async ({ page }) => {
+  await openTerminal(page);
+  const uploads: { url: string; size: number }[] = [];
+  const win = {
+    profile: { id: "p", name: "Default" },
+    profiles: [{ id: "p", name: "Default" }],
+    sessions: [{ id: "s1", name: "work", group: null, layout: { type: "leaf", groupId: "g" }, groups: [{ id: "g", active: "abc", tabs: [{ id: "abc", name: "claude", state: "live" }] }] }],
+  };
+  await page.unroute("**/api/**");
+  await page.route("**/api/**", (r) => {
+    if (r.request().url().includes("/api/upload/")) {
+      uploads.push({ url: new URL(r.request().url()).pathname, size: r.request().postDataBuffer()?.length ?? 0 });
+      return r.fulfill({ status: 204 });
+    }
+    return r.fulfill({ json: { windows: [win], running: [{ id: "abc", title: "claude", busy: true }] } });
+  });
+  const button = page.getByRole("button", { name: "Send an image" });
+  await expect(button).toBeVisible({ timeout: 6000 });
+  const picker = page.waitForEvent("filechooser");
+  await button.click();
+  await (await picker).setFiles({ name: "shot.png", mimeType: "image/png", buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]) });
+  await expect.poll(() => uploads).toEqual([{ url: "/api/upload/s1/abc", size: 7 }]);
+});

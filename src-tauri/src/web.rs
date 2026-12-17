@@ -372,10 +372,12 @@ fn random_hex(n: usize) -> Result<String, String> {
     Ok(random_bytes(n)?.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Stops the server and ends every open terminal on the page. The ports
-/// free up once its tasks end: stop_and_wait waits for that.
+/// Stops the server and ends every open terminal on the page, as thel
+/// quits, and deletes the page's uploads. The ports free up once its tasks
+/// end: stop_and_wait waits for that.
 pub fn stop() {
     halt();
+    forget_uploads();
 }
 
 /// Stops the server, then waits a little for its ports to free up, so a
@@ -1040,6 +1042,10 @@ fn router(state: Arc<Shared>) -> Router {
         .route("/open-profile", axum::routing::post(open_profile))
         .route("/action", axum::routing::post(page_action))
         .route("/attach/{id}", get(attach))
+        .route(
+            "/upload/{session}/{terminal}",
+            axum::routing::post(upload).layer(axum::extract::DefaultBodyLimit::max(UPLOAD_MAX)),
+        )
         .fallback(|| async { StatusCode::NOT_FOUND })
         .layer(axum::middleware::from_fn_with_state(state.clone(), needs_key));
     Router::new()
@@ -1288,6 +1294,107 @@ enum PageAction {
     CloseTab { session: String, terminal: String },
     RenameTab { session: String, terminal: String, name: String },
     RenameSession { session: String, name: String },
+}
+
+// A phone photo at full size is 3 to 12 MB.
+const UPLOAD_MAX: usize = 25 * 1024 * 1024;
+
+/// The file name extension for an image the page sends, by its first bytes,
+/// or None for anything else.
+fn image_ext(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [0x89, b'P', b'N', b'G', ..] => Some("png"),
+        [0xff, 0xd8, 0xff, ..] => Some("jpg"),
+        [b'G', b'I', b'F', b'8', ..] => Some("gif"),
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => Some("webp"),
+        _ => None,
+    }
+}
+
+/// This run's upload folder, made on first use, and how much went in it.
+struct Uploads {
+    dir: Option<PathBuf>,
+    bytes: u64,
+}
+static UPLOADS: Mutex<Uploads> = Mutex::new(Uploads { dir: None, bytes: 0 });
+
+// How much the page can upload in one run of thel. The files stay until
+// thel quits: a program in the terminal may read one any time.
+const UPLOADS_MAX: u64 = 256 << 20;
+
+/// Saves an image under a new random name in this run's upload folder, one
+/// only the user can open. Returns the file's path.
+fn save_upload(data: &[u8], ext: &str) -> Result<PathBuf, String> {
+    save_upload_within(data, ext, UPLOADS_MAX)
+}
+
+/// save_upload, refusing once this run's uploads would pass `max` bytes.
+fn save_upload_within(data: &[u8], ext: &str, max: u64) -> Result<PathBuf, String> {
+    use std::io::Write;
+    let mut uploads = UPLOADS.lock();
+    let total = uploads.bytes + data.len() as u64;
+    if total > max {
+        return Err("thel has taken all the uploads it will this run. Quit and start thel to free them.".into());
+    }
+    let dir = &mut uploads.dir;
+    // Made again if the system's temp cleaner took it.
+    if !dir.as_ref().is_some_and(|d| d.is_dir()) {
+        let mut template = std::env::temp_dir().join("thel-uploads.XXXXXX").into_os_string().into_encoded_bytes();
+        template.push(0);
+        // SAFETY: template is a writable, NUL-terminated path ending in XXXXXX,
+        // which mkdtemp replaces in place. It makes the folder 0700.
+        if unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null() {
+            return Err(format!("can't make a folder for uploads: {}", std::io::Error::last_os_error()));
+        }
+        template.pop();
+        use std::os::unix::ffi::OsStringExt;
+        *dir = Some(PathBuf::from(std::ffi::OsString::from_vec(template)));
+    }
+    let path = dir.as_ref().expect("made above").join(format!("{}.{ext}", random_hex(8)?));
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .and_then(|mut f| f.write_all(data))
+        .map_err(|e| format!("can't save the upload: {e}"))?;
+    uploads.bytes = total;
+    Ok(path)
+}
+
+/// Deletes this run's uploads.
+fn forget_uploads() {
+    let mut uploads = UPLOADS.lock();
+    if let Some(dir) = uploads.dir.take() {
+        // Gone already when the system's temp cleaner took it.
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    uploads.bytes = 0;
+}
+
+/// Saves an image the page sends for a terminal and asks the window that has
+/// it to type the file's path there ("phone-upload"). Images only, so the
+/// page can't leave a script or any other file on this machine.
+async fn upload(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Path((session, terminal)): Path<(String, String)>,
+    body: axum::body::Bytes,
+) -> Response {
+    if !from_this_page(&headers, s.tailnet.as_ref(), peer.local) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(ext) = image_ext(&body) else {
+        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "only images can be sent").into_response();
+    };
+    match tokio::task::spawn_blocking(move || save_upload(&body, ext)).await {
+        Ok(Ok(path)) => {
+            (s.notify)(None, "phone-upload", serde_json::json!({ "session": session, "terminal": terminal, "path": path }));
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -1672,6 +1779,7 @@ mod tests {
             ("POST", "/api/open-profile"),
             ("POST", "/api/action"),
             ("GET", "/api/attach/t1?cols=80&rows=24"),
+            ("POST", "/api/upload/s1/t1"),
             ("GET", "/api/not-a-route"),
         ];
         rt().block_on(async {
@@ -1955,6 +2063,40 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
             Err(e) => assert!(now() >= 1803982272 && e.contains("expired"), "{e}"),
             Ok(None) => panic!("the certificate was not found"),
         }
+    }
+
+    #[test]
+    fn an_upload_is_an_image_saved_under_a_new_name() {
+        assert_eq!(image_ext(b"\x89PNG\r\n\x1a\n"), Some("png"));
+        assert_eq!(image_ext(b"\xff\xd8\xff\xe0"), Some("jpg"));
+        assert_eq!(image_ext(b"RIFF\0\0\0\0WEBPVP8 "), Some("webp"));
+        assert_eq!(image_ext(b"#!/bin/sh\nrm -rf ~"), None);
+        assert_eq!(image_ext(b"RIFF\0\0\0\0WAVE"), None);
+        let _one = UPLOAD_TESTS.lock();
+        let a = save_upload(b"one", "png").unwrap();
+        let b = save_upload(b"two", "png").unwrap();
+        assert_ne!(a, b);
+        assert_eq!(a.parent(), b.parent());
+        assert_eq!(std::fs::read(&b).unwrap(), b"two");
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(a.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        forget_uploads();
+        assert!(!a.parent().unwrap().exists(), "gone when thel quits");
+    }
+
+    static UPLOAD_TESTS: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn uploads_stop_at_a_total_per_run() {
+        let _one = UPLOAD_TESTS.lock();
+        let big = [0u8; 6];
+        let first = save_upload_within(&big, "png", 10).unwrap();
+        assert!(save_upload_within(&big, "png", 10).is_err(), "past the total");
+        assert!(save_upload_within(b"ab", "png", 10).is_ok());
+        forget_uploads();
+        assert!(!first.exists());
+        assert!(save_upload_within(&big, "png", 10).is_ok(), "a new run starts over");
+        forget_uploads();
     }
 
     #[test]

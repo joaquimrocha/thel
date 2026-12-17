@@ -420,3 +420,22 @@ test("the page's new session starts beside one, on a new worktree when it names 
   await page.waitForTimeout(500);
   expect((await full())?.sessions.length).toBe(3);
 });
+
+test("an image the page sent pastes its saved path into the terminal", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  type Full = { sessions: { id: string; groups: { tabs: { id: string }[] }[] }[] };
+  await expect.poll(async () => ((await report(page)) as unknown as Full | null)?.sessions.length).toBe(1);
+  const s = ((await report(page)) as unknown as Full).sessions[0];
+  const id = s.groups[0].tabs[0].id;
+  const emit = (payload: unknown) =>
+    page.evaluate(
+      (p) => (window as never as { __TAURI_INTERNALS__: { __emitEvent(e: string, p: unknown): number } }).__TAURI_INTERNALS__.__emitEvent("phone-upload", p),
+      payload,
+    );
+  const written = () => page.evaluate((id) => (window as unknown as { __MOCK__: { writesTo?: Record<string, string> } }).__MOCK__.writesTo?.[id] ?? "", id);
+  await emit({ session: "elsewhere", terminal: id, path: "/tmp/thel-uploads.x/no.png" });
+  await emit({ session: s.id, terminal: id, path: "/tmp/thel-uploads.x/ab12.png" });
+  await expect.poll(written).toContain("/tmp/thel-uploads.x/ab12.png ");
+  expect(await written()).not.toContain("no.png");
+});

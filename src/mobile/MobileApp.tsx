@@ -13,6 +13,7 @@ import {
   initialLinkCode,
   deviceKey,
   act,
+  uploadImage,
   linkDevice,
   newTab,
   openProfile,
@@ -120,6 +121,7 @@ export function MobileApp() {
         session={session?.name}
         tabs={session ? sessionTabs(session).filter((t) => t.running) : []}
         launchers={profile?.launchers}
+        onUpload={session && session.id !== LOOSE ? (image) => uploadImage(session.id, where.id, image) : undefined}
         banner={<AlertBanner alert={alert} onDismiss={dismissAlert} />}
         profileMenu={profileMenu}
         onBack={() => history.back()}
