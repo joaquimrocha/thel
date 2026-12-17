@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, GitBranch, GitMerge, MoreHorizontal, Plus } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, GitBranch, GitMerge, MoreHorizontal, NotebookPen, Plus } from "lucide-react";
+import { NotesScreen } from "./Notes";
 import { ago } from "@/lib/ago";
 import { Logo } from "@/components/Logo";
 import {
@@ -45,12 +46,12 @@ import {
 
 /** Where the phone page is: `#/t/<terminal>`, `#/s/<session>`, `#/g/<group>`,
  * or the profile's top level. */
-type Route = { t: "terminal" | "session" | "group"; id: string } | { t: "top" };
+type Route = { t: "terminal" | "session" | "group" | "notes"; id: string } | { t: "top" };
 
 function route(): Route {
-  const m = location.hash.match(/^#\/([tsg])\/(.+)$/);
+  const m = location.hash.match(/^#\/([tsgn])\/(.+)$/);
   if (!m) return { t: "top" };
-  const t = ({ t: "terminal", s: "session", g: "group" } as const)[m[1] as "t" | "s" | "g"];
+  const t = ({ t: "terminal", s: "session", g: "group", n: "notes" } as const)[m[1] as "t" | "s" | "g" | "n"];
   return { t, id: decodeURIComponent(m[2]) };
 }
 
@@ -103,6 +104,23 @@ export function MobileApp() {
   if (page.need === "here") return <LinkScreen code="" onDone={page.retry} />;
   if (page.need === "link") return <NotLinked onCode={setLinking} />;
   if (wide) return <DesktopApp page={page} />;
+  if (where.t === "notes") {
+    const session = page.profiles?.flatMap((p) => p.sessions).find((s) => s.id === where.id);
+    return (
+      <div className="flex h-dvh flex-col bg-background pt-[env(safe-area-inset-top)] text-foreground">
+        <header className="flex items-center gap-2 border-b border-border px-2 py-1">
+          <button aria-label="Back" className="rounded p-2 active:bg-muted" onClick={() => history.back()}>
+            <ArrowLeft className="h-5 w-5" />
+          </button>
+          <span className="min-w-0 truncate text-sm">
+            Notes
+            <span className="text-muted-foreground"> · {session?.name ?? "Session"}</span>
+          </span>
+        </header>
+        <NotesScreen session={where.id} />
+      </div>
+    );
+  }
   if (where.t === "terminal") {
     const profile = page.profiles?.find((p) => p.sessions.some((s) => sessionTabs(s).some((t) => t.id === where.id)));
     const profileMenu = (
@@ -627,6 +645,17 @@ function SessionTabs({
           </ul>
         </section>
       ))}
+      {canAdd && (
+        <ul className="mt-4 divide-y divide-border border-y border-border">
+          <li>
+            <button onClick={() => go("n", session.id)} className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm active:bg-muted">
+              <NotebookPen className="h-4 w-4 shrink-0" />
+              <span className="flex-1">Notes</span>
+              <ChevronRight className="h-4 w-4 text-muted-foreground" />
+            </button>
+          </li>
+        </ul>
+      )}
       <TabOptions
         tab={editing}
         onClose={() => setEditing(null)}

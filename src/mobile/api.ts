@@ -111,6 +111,29 @@ export async function openProfile(id: string, onList?: (l: PageProfile[]) => voi
 }
 
 
+/** Session `session`'s notes as saved. */
+export async function fetchNote(session: string): Promise<string> {
+  return ((await (await api(`/api/notes/${encodeURIComponent(session)}`)).json()) as { text: string }).text;
+}
+
+/** Asks thel's window to save `text` as session `session`'s notes, if they
+ * still read `base`. Resolves to what they read once saved, or to the newer
+ * notes that kept the edit out, or rejects when neither shows in time. */
+export async function saveNote(session: string, text: string, base: string): Promise<{ saved: boolean; now: string }> {
+  await post("/api/action", { action: "set-note", session, text, base });
+  const end = Date.now() + NOTE_SAVE_WAIT_MS;
+  for (;;) {
+    // The window saves notes 400 ms after their last change.
+    await new Promise((r) => setTimeout(r, 600));
+    const now = await fetchNote(session);
+    if (now === text) return { saved: true, now };
+    if (now !== base) return { saved: false, now };
+    if (Date.now() > end) throw new Error("thel's window did not save the notes.");
+  }
+}
+
+const NOTE_SAVE_WAIT_MS = 5000;
+
 /** Sends an image to thel, which saves it on its computer and pastes the
  * file's path into terminal `terminal` of session `session`. */
 export async function uploadImage(session: string, terminal: string, image: Blob): Promise<void> {

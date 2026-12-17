@@ -439,3 +439,24 @@ test("an image the page sent pastes its saved path into the terminal", async ({ 
   await expect.poll(written).toContain("/tmp/thel-uploads.x/ab12.png ");
   expect(await written()).not.toContain("no.png");
 });
+
+test("the window saves the page's notes only over the text the page read", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  type Full = { sessions: { id: string }[] };
+  await expect.poll(async () => ((await report(page)) as unknown as Full | null)?.sessions.length).toBe(1);
+  const session = ((await report(page)) as unknown as Full).sessions[0].id;
+  const emit = (payload: unknown) =>
+    page.evaluate(
+      (p) => (window as never as { __TAURI_INTERNALS__: { __emitEvent(e: string, p: unknown): number } }).__TAURI_INTERNALS__.__emitEvent("phone-action", p),
+      payload,
+    );
+  const saved = () => page.evaluate((id) => localStorage.getItem(`__note__${id}`), session);
+  await emit({ action: "set-note", session, text: "from the phone", base: "" });
+  await expect.poll(saved).toBe("from the phone");
+  await emit({ action: "set-note", session, text: "stale edit", base: "something else" });
+  await page.waitForTimeout(800);
+  expect(await saved()).toBe("from the phone");
+  await emit({ action: "set-note", session, text: "second edit", base: "from the phone" });
+  await expect.poll(saved).toBe("second edit");
+});
