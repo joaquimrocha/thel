@@ -17,9 +17,11 @@ export type Span =
   | { t: "em"; v: string }
   | { t: "del"; v: string }
   | { t: "link"; v: string; href: string }
-  // Obsidian's [[target]] or [[target|label]]: a link to another session's
-  // notes, by session name.
-  | { t: "wikilink"; v: string; target: string };
+  // Obsidian's [[target]] or [[target|label]]: a link to another note, by
+  // session name, repo:<name> or profile:<name>.
+  | { t: "wikilink"; v: string; target: string }
+  // Obsidian's #tag: a letter first, so issue numbers like #12 stay text.
+  | { t: "tag"; v: string };
 
 export interface ListItem {
   text: string;
@@ -58,6 +60,7 @@ const INLINE = new RegExp(
     "\\[\\[([^\\]|\\n]+)(?:\\|([^\\]\\n]+))?\\]\\]", // [[target|label]]
     "\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\)", // [text](href)
     "(https?://[^\\s<]+|www\\.[^\\s<]+)", // bare URL
+    "#([A-Za-z][\\w/-]*)", // #tag
   ].join("|"),
   "g",
 );
@@ -73,8 +76,8 @@ const isWordChar = (c: string | undefined) => !!c && /\w/.test(c);
 // Trailing sentence punctuation belongs to the sentence, not to the URL.
 const TRAILING = /[.,;:!?)\]]+$/;
 
-/** `src`'s inline spans. Wikilinks are notes syntax: with `notes` unset
- * they stay plain text, so an ordinary file renders as it would on GitHub. */
+/** `src`'s inline spans. Wikilinks and tags are notes syntax: with `notes`
+ * unset they stay plain text, so an ordinary file renders as on GitHub. */
 export function parseInline(src: string, notes = false): Span[] {
   const out: Span[] = [];
   let last = 0;
@@ -102,6 +105,7 @@ export function parseInline(src: string, notes = false): Span[] {
       label,
       href,
       url,
+      tag,
     ] = m;
     text(src.slice(last, at));
     last = at + whole.length;
@@ -126,6 +130,10 @@ export function parseInline(src: string, notes = false): Span[] {
         href: trimmed.startsWith("www.") ? `https://${trimmed}` : trimmed,
       });
       text(url.slice(trimmed.length));
+    } else if (tag !== undefined) {
+      // Only at the start of a word, so C# and a#b stay text.
+      if (!notes || isWordChar(src[at - 1]) || src[at - 1] === "#") text(whole);
+      else out.push({ t: "tag", v: tag });
     } else if (SAFE_HREF.test(href)) {
       out.push({ t: "link", v: label || href, href });
     } else text(whole);
@@ -397,7 +405,7 @@ export interface OutlineNode {
 /** A note's inline markup as the plain text it reads as. */
 export const plainText = (src: string) =>
   parseInline(src, true)
-    .map((s) => s.v)
+    .map((s) => (s.t === "tag" ? `#${s.v}` : s.v))
     .join("");
 
 /**
@@ -452,9 +460,21 @@ export function noteLinks<S extends { id: string; name: string }>(
   return out;
 }
 
-/** The first line of `text` that holds `term`, ignoring case, trimmed. */
+/** The first line of `text` that holds `term`, ignoring case, trimmed. A
+ * `#tag` term matches that whole tag or one nested in it, outside code. */
+const isTag = (v: string, tag: string) => v === tag || v.startsWith(`${tag}/`);
+
 export function matchingLine(text: string, term: string): string | null {
   const t = term.trim().toLowerCase();
   if (!t) return null;
-  return text.split("\n").find((l) => l.toLowerCase().includes(t))?.trim() ?? null;
+  const tag = /^#[a-z][\w/-]*$/.test(t) ? t.slice(1) : null;
+  let fenced = false;
+  for (const l of text.split("\n")) {
+    if (FENCE.test(l)) fenced = !fenced;
+    const hit = tag
+      ? !fenced && parseInline(l, true).some((s) => s.t === "tag" && isTag(s.v.toLowerCase(), tag))
+      : l.toLowerCase().includes(t);
+    if (hit) return l.trim();
+  }
+  return null;
 }

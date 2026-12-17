@@ -471,8 +471,19 @@ function CodeBlock({ text }: { text: string }) {
 function useNoteParts(): NoteParts {
   const sessions = useSessions((s) => s.sessions);
   const openSessionNotes = useUI((s) => s.openSessionNotes);
+  const openPaletteWith = useUI((s) => s.openPaletteWith);
   return {
     code: (text) => <CodeBlock text={text} />,
+    tag: (name) => (
+      <button
+        type="button"
+        title={`Find notes tagged #${name}`}
+        onClick={() => openPaletteWith(`n:#${name}`)}
+        className="rounded bg-violet-500/15 px-1 text-violet-400"
+      >
+        #{name}
+      </button>
+    ),
     wikilink: (s) => {
       const target = resolveWikilink(sessions, s.target);
       if (!target) {

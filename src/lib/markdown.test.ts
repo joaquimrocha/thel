@@ -81,6 +81,21 @@ describe("parseBlocks", () => {
 });
 
 describe("parseInline", () => {
+  test("#tags start a word with a letter", () => {
+    expect(parseInline("#todo for C# and #12, see https://a.b/#x `#no`", true)).toEqual([
+      { t: "tag", v: "todo" },
+      { t: "text", v: " for C# and #12, see " },
+      { t: "link", v: "https://a.b/#x", href: "https://a.b/#x" },
+      { t: "text", v: " " },
+      { t: "code", v: "#no" },
+    ]);
+    expect(parseInline("(#area/ui)", true)).toEqual([
+      { t: "text", v: "(" },
+      { t: "tag", v: "area/ui" },
+      { t: "text", v: ")" },
+    ]);
+  });
+
   test("wikilinks name a session, with an optional label", () => {
     expect(parseInline("see [[ api ]] and [[web|the site]], not [[]]", true)).toEqual([
       { t: "text", v: "see " },
@@ -97,8 +112,8 @@ describe("parseInline", () => {
     ]);
   });
 
-  test("wikilinks are plain text outside notes", () => {
-    expect(parseInline("[[api]]")).toEqual([{ t: "text", v: "[[api]]" }]);
+  test("wikilinks and tags are plain text outside notes", () => {
+    expect(parseInline("[[api]] #todo")).toEqual([{ t: "text", v: "[[api]] #todo" }]);
   });
 
   test("code, emphasis and links", () => {
@@ -315,5 +330,12 @@ describe("matchingLine", () => {
     expect(matchingLine("# Plan\n  - Fix LOGIN\n- login again", "login")).toBe("- Fix LOGIN");
     expect(matchingLine("a\nb", "zzz")).toBeNull();
     expect(matchingLine("a", "  ")).toBeNull();
+  });
+
+  test("a #tag matches that whole tag, outside code", () => {
+    const note = "#tagging\n```\n#tag in code\n```\nsee `#tag`\n- real #Tag here";
+    expect(matchingLine(note, "#tag")).toBe("- real #Tag here");
+    expect(matchingLine("#tagging", "#tag")).toBeNull();
+    expect(matchingLine("- #area/ui", "#area")).toBe("- #area/ui");
   });
 });
