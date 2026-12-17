@@ -1,6 +1,14 @@
 import { useEffect, useState } from "react";
 import { Command, defaultFilter } from "cmdk";
-import { TerminalSquare, ArrowRight, FolderPlus, Settings, Keyboard, Zap } from "lucide-react";
+import {
+  TerminalSquare,
+  ArrowRight,
+  FolderPlus,
+  Settings,
+  Keyboard,
+  Zap,
+  FileText,
+} from "lucide-react";
 import { addTerminal } from "@/lib/launch";
 import { goToNextFinishedOrWorkingTerminal } from "@/lib/actions";
 import { endSessionWalk } from "@/lib/sessionHistory";
@@ -15,6 +23,8 @@ import { useUI } from "@/store/ui";
 import { showShortcuts } from "@/lib/views";
 import { SHORTCUTS } from "@/lib/keymap";
 import { shortcutLabel } from "@/store/keybindings";
+import { useNotes } from "@/store/notes";
+import { matchingLine } from "@/lib/markdown";
 
 interface Props {
   open: boolean;
@@ -29,6 +39,7 @@ const SECTIONS = [
   { prefix: "t:", key: "terminals" },
   { prefix: "l:", key: "launchers" },
   { prefix: "a:", key: "actions" },
+  { prefix: "n:", key: "notes" },
 ] as const;
 
 // Every shortcut the palette can run from here. Terminal-only ones run on the
@@ -63,6 +74,10 @@ function GroupHeading({ title, prefix }: { title: string; prefix: string }) {
 }
 
 const NO_SESSIONS: Session[] = [];
+const NO_NOTES: Record<string, string> = {};
+// Notes items are matched here by their text, not by cmdk's fuzzy score,
+// which finds some scattered match in almost any long note.
+const NOTE_MATCH = "note-match";
 
 export function CommandPalette({ open, onOpenChange }: Props) {
   // Always mounted, so a closed palette must not re-render on every store change.
@@ -73,6 +88,13 @@ export function CommandPalette({ open, onOpenChange }: Props) {
   const openSettings = useUI((s) => s.openSettings);
   const openLaunchers = useUI((s) => s.openLaunchers);
   const launchers = useLaunchers((s) => s.launchers);
+  const notes = useNotes((s) => (open ? s.notes : NO_NOTES));
+  const openSessionNotes = useUI((s) => s.openSessionNotes);
+
+  // Sidebar rows load their own notes, but a folded group has no rows.
+  useEffect(() => {
+    for (const s of sessions) void useNotes.getState().loadNote(s.id);
+  }, [sessions]);
 
   const run = (fn: () => void) => {
     onOpenChange(false);
@@ -86,6 +108,13 @@ export function CommandPalette({ open, onOpenChange }: Props) {
     setQuery(open ? useUI.getState().paletteSeed : "");
   }, [open]);
   const active = sectionFor(query);
+  const term = active ? query.slice(active.prefix.length).trim() : query.trim();
+  const noteHits = term
+    ? sessions.flatMap((s) => {
+        const line = matchingLine(notes[s.id] ?? "", term);
+        return line ? [{ session: s, line }] : [];
+      })
+    : [];
   const show = (key: SectionKey) => !active || active.key === key;
 
   return (
@@ -99,6 +128,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
       // is scored on them alone: its value is an id, whose letters would
       // match queries by chance.
       filter={(value, search, keywords) => {
+        if (keywords?.includes(NOTE_MATCH)) return 1;
         const m = sectionFor(search);
         const term = m ? search.slice(m.prefix.length).trim() : search;
         if (!term) return 1;
@@ -234,6 +264,33 @@ export function CommandPalette({ open, onOpenChange }: Props) {
                   <Zap className="size-4" /> {a.description}
                   <span className="ml-auto text-xs text-muted-foreground">
                     {shortcutLabel(a.id)}
+                  </span>
+                </Item>
+              ))}
+            </Command.Group>
+          )}
+
+          {show("notes") && noteHits.length > 0 && (
+            <Command.Group
+              heading={<GroupHeading title="Notes" prefix="n:" />}
+              className="px-1 py-1 text-xs text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5"
+            >
+              {noteHits.map(({ session, line }) => (
+                <Item
+                  key={session.id}
+                  value={`note ${session.id}`}
+                  keywords={[NOTE_MATCH]}
+                  onSelect={() =>
+                    run(() => {
+                      setActiveSession(session.id);
+                      openSessionNotes(session.id);
+                    })
+                  }
+                >
+                  <FileText className="size-4 shrink-0" />
+                  <span className="shrink-0">{session.name}</span>
+                  <span className="min-w-0 truncate text-xs text-muted-foreground">
+                    {line}
                   </span>
                 </Item>
               ))}
