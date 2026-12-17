@@ -392,7 +392,7 @@ export function NotesBody({
         </div>
       )}
 
-      <div className="flex items-center gap-2 border-t border-border px-4 py-2">
+      <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2">
         {repoMain && (
           <div role="group" aria-label="Whose notes" className="flex shrink-0">
             {(
