@@ -667,12 +667,20 @@ export const useSessions = create<SessionState>((set, get) => ({
 
   setActiveSession: (id) => set({ activeSessionId: id }),
 
-  renameSession: (id, name) =>
+  renameSession: (id, name) => {
+    const old = get().sessions.find((ss) => ss.id === id)?.name;
     set((s) => ({
       sessions: s.sessions.map((ss) =>
         ss.id === id ? { ...ss, name } : ss,
       ),
-    })),
+    }));
+    // Links follow the session, unless another session still answers to the
+    // old name and so still owns them.
+    const was = old?.trim().toLowerCase();
+    if (was && !get().sessions.some((ss) => ss.name.trim().toLowerCase() === was)) {
+      useNotes.getState().renameLinks(old!, name);
+    }
+  },
 
   setSessionIcon: (id, icon) =>
     set((s) => ({

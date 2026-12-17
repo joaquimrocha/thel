@@ -406,3 +406,33 @@ test("![[session]] shows that session's notes in place", async ({ page }) => {
   await expect(panel.getByText("api ·")).toBeVisible();
   await expect(panel.getByRole("checkbox")).toBeChecked();
 });
+
+test("renaming a session keeps the links to it working", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+  const rename = async (n: number, name: string) => {
+    await rows(page).nth(n).dblclick();
+    await panel.locator("input").first().fill(name);
+    await panel.getByRole("button", { name: "Done" }).click();
+    await expect(panel).toBeHidden();
+  };
+
+  await rename(0, "api");
+  await openNotes(page, rows(page).nth(1));
+  await panel.getByRole("textbox").fill("see [[api]] and [[API|the api]]");
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  await rename(0, "backend");
+  await openNotes(page, rows(page).nth(1));
+  await expect(panel.getByRole("link", { name: "backend" })).toBeVisible();
+  await expect(panel.getByRole("link", { name: "the api" })).toHaveAttribute(
+    "title",
+    "Notes of backend",
+  );
+  await panel.getByRole("button", { name: "Edit" }).click();
+  await expect(panel.getByRole("textbox")).toHaveValue(
+    "see [[backend]] and [[backend|the api]]",
+  );
+});
