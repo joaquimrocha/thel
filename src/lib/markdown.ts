@@ -451,3 +451,10 @@ export function noteLinks<S extends { id: string; name: string }>(
   }
   return out;
 }
+
+/** The first line of `text` that holds `term`, ignoring case, trimmed. */
+export function matchingLine(text: string, term: string): string | null {
+  const t = term.trim().toLowerCase();
+  if (!t) return null;
+  return text.split("\n").find((l) => l.toLowerCase().includes(t))?.trim() ?? null;
+}

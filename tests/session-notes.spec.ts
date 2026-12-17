@@ -336,3 +336,25 @@ test("the graph shows linked sessions and opens their notes", async ({ page }) =
   await graph.getByRole("button", { name: "api" }).click();
   await expect(panel.getByText("api ·")).toBeVisible();
 });
+
+test("the palette finds sessions by what their notes say", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+
+  await openNotes(page, rows(page).first());
+  await panel.getByRole("textbox").fill("# Plan\n- fix the flaky login test");
+  await panel.getByRole("button", { name: "Save" }).click();
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  const input = page.getByPlaceholder("Type a command or search sessions...");
+  await page.keyboard.press("Control+Shift+P");
+  await input.fill("n:flaky");
+  await expect(page.getByText("Sessions", { exact: true })).toHaveCount(0);
+  const hit = page.getByRole("option", { name: /fix the flaky login test/ });
+  await expect(hit).toBeVisible();
+
+  await hit.click();
+  await expect(input).toBeHidden();
+  await expect(panel.getByText("fix the flaky login test")).toBeVisible();
+});

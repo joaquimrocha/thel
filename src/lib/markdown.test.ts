@@ -10,6 +10,7 @@ import {
   completeWikilink,
   outline,
   noteLinks,
+  matchingLine,
 } from "./markdown";
 
 describe("parseBlocks", () => {
@@ -306,5 +307,13 @@ describe("noteLinks", () => {
       { from: "a", to: "w" },
       { from: "w", to: "a" },
     ]);
+  });
+});
+
+describe("matchingLine", () => {
+  test("the first line holding the term, any case", () => {
+    expect(matchingLine("# Plan\n  - Fix LOGIN\n- login again", "login")).toBe("- Fix LOGIN");
+    expect(matchingLine("a\nb", "zzz")).toBeNull();
+    expect(matchingLine("a", "  ")).toBeNull();
   });
 });
