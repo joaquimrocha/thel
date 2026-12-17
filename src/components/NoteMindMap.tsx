@@ -101,7 +101,7 @@ export function NoteMindMap({ root }: { root: OutlineNode }) {
             y={n.y}
             dominantBaseline="central"
             className={
-              n.parent ? "fill-foreground" : "fill-violet-300 font-semibold"
+              n.parent ? "fill-foreground" : "fill-violet-700 font-semibold dark:fill-violet-300"
             }
           >
             {cut(n.node.label)}

@@ -429,7 +429,7 @@ function Backlinks({ sessionId }: { sessionId: string }) {
           key={s.id}
           type="button"
           onClick={() => openSessionNotes(s.id)}
-          className="text-violet-400 underline underline-offset-2"
+          className="text-violet-600 underline underline-offset-2 dark:text-violet-400"
         >
           {s.name}
         </button>
@@ -479,7 +479,7 @@ function useNoteParts(): NoteParts {
         type="button"
         title={`Find notes tagged #${name}`}
         onClick={() => openPaletteWith(`n:#${name}`)}
-        className="rounded bg-violet-500/15 px-1 text-violet-400"
+        className="rounded bg-violet-500/15 px-1 text-violet-700 dark:text-violet-300"
       >
         #{name}
       </button>
@@ -504,7 +504,7 @@ function useNoteParts(): NoteParts {
             e.preventDefault();
             openSessionNotes(target.id);
           }}
-          className="text-violet-400 underline underline-offset-2"
+          className="text-violet-600 underline underline-offset-2 dark:text-violet-400"
         >
           {s.v}
         </a>
