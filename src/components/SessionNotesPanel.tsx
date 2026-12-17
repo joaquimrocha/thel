@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { Pencil, Check, Network, FileText } from "lucide-react";
+import { Pencil, Check, Network, FileText, Copy } from "lucide-react";
+import { copyText } from "@/lib/clipboard";
 import { NoteMindMap } from "./NoteMindMap";
 import {
   Dialog,
@@ -431,10 +432,41 @@ function Backlinks({ sessionId }: { sessionId: string }) {
   );
 }
 
+function CodeBlock({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = setTimeout(() => setCopied(false), 1500);
+    return () => clearTimeout(t);
+  }, [copied]);
+  return (
+    <div className="group relative">
+      <pre className="overflow-x-auto rounded-md bg-muted p-2 pr-9 font-mono text-xs">
+        {text}
+      </pre>
+      <ActionTooltip label={copied ? "Copied" : "Copy code"}>
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label="Copy code"
+          onClick={() => {
+            void copyText(text);
+            setCopied(true);
+          }}
+          className="absolute right-1 top-1 size-6 opacity-0 focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+        </Button>
+      </ActionTooltip>
+    </div>
+  );
+}
+
 function useNoteParts(): NoteParts {
   const sessions = useSessions((s) => s.sessions);
   const openSessionNotes = useUI((s) => s.openSessionNotes);
   return {
+    code: (text) => <CodeBlock text={text} />,
     wikilink: (s) => {
       const target = resolveWikilink(sessions, s.target);
       if (!target) {
