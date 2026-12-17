@@ -6,6 +6,8 @@ import {
   continueList,
   resolveWikilink,
   wikilinkTargets,
+  wikilinkQuery,
+  completeWikilink,
 } from "./markdown";
 
 describe("parseBlocks", () => {
@@ -227,5 +229,32 @@ describe("wikilinkTargets", () => {
       "and `[[nor-this]]`",
     ].join("\n");
     expect(wikilinkTargets(src)).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("wikilinkQuery", () => {
+  test("finds the name typed so far after an open [[", () => {
+    expect(wikilinkQuery("see [[ap", 8)).toEqual({ start: 6, query: "ap" });
+    expect(wikilinkQuery("see [[", 6)).toEqual({ start: 6, query: "" });
+  });
+
+  test("nothing once the link is closed, labelled, or on another line", () => {
+    expect(wikilinkQuery("[[api]] x", 9)).toBeNull();
+    expect(wikilinkQuery("[[api|x", 7)).toBeNull();
+    expect(wikilinkQuery("[[api\nx", 7)).toBeNull();
+    expect(wikilinkQuery("[x", 2)).toBeNull();
+  });
+});
+
+describe("completeWikilink", () => {
+  test("closes the link and puts the caret after it", () => {
+    expect(completeWikilink("see [[ap and", 6, 8, "api")).toEqual({
+      value: "see [[api]] and",
+      caret: 11,
+    });
+  });
+
+  test("reuses a closing ]] that is already there", () => {
+    expect(completeWikilink("[[a]]", 2, 3, "api").value).toBe("[[api]]");
   });
 });
