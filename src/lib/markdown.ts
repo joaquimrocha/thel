@@ -40,6 +40,9 @@ export type Block =
   | { t: "code"; text: string }
   | { t: "quote"; text: string }
   | { t: "hr" }
+  // Obsidian's ![[target]] on a line of its own: another session's notes,
+  // shown in place.
+  | { t: "embed"; target: string }
   // `start` is the first item's number, so a list written from 3. renders from 3.
   | { t: "list"; ordered: boolean; start: number; items: ListItem[] }
   | { t: "table"; header: string[]; align: (Align | null)[]; rows: string[][] };
@@ -150,6 +153,7 @@ const BULLET = /^(\s*)[-*+]\s+(.*)$/;
 const NUMBER = /^(\s*)\d+[.)]\s+(.*)$/;
 const TASK = /^\[([ xX])\]\s*(.*)$/;
 const QUOTE = /^\s*>\s?(.*)$/;
+const EMBED = /^\s*!\[\[([^\]|\n]+)\]\]\s*$/;
 
 const DELIMITER = /^\s*\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\s*$/;
 
@@ -170,7 +174,8 @@ const alignOf = (spec: string): Align | null => {
   return null;
 };
 
-export function parseBlocks(src: string): Block[] {
+/** `src`'s blocks. Embeds are notes syntax, read only with `notes` set. */
+export function parseBlocks(src: string, notes = false): Block[] {
   const lines = src.split("\n");
   const blocks: Block[] = [];
   let i = 0;
@@ -201,6 +206,13 @@ export function parseBlocks(src: string): Block[] {
 
     if (RULE.test(line)) {
       blocks.push({ t: "hr" });
+      i++;
+      continue;
+    }
+
+    const embed = notes && EMBED.exec(line);
+    if (embed) {
+      blocks.push({ t: "embed", target: embed[1].trim() });
       i++;
       continue;
     }
@@ -259,6 +271,7 @@ export function parseBlocks(src: string): Block[] {
       !FENCE.test(lines[i]) &&
       !HEADING.test(lines[i]) &&
       !RULE.test(lines[i]) &&
+      !(notes && EMBED.test(lines[i])) &&
       !QUOTE.test(lines[i]) &&
       !itemMatch(lines[i]) &&
       !(lines[i].includes("|") && DELIMITER.test(lines[i + 1] ?? ""))
@@ -344,9 +357,10 @@ export function resolveWikilink<S extends { id: string; name: string }>(
   );
 }
 
-/** Every [[target]] a note links to, outside code. */
+/** Every [[target]] and ![[target]] a note links to, outside code. */
 export function wikilinkTargets(src: string): string[] {
-  const texts = parseBlocks(src).flatMap((b) => {
+  const blocks = parseBlocks(src, true);
+  const texts = blocks.flatMap((b) => {
     switch (b.t) {
       case "h":
       case "p":
@@ -360,9 +374,12 @@ export function wikilinkTargets(src: string): string[] {
         return [];
     }
   });
-  return texts.flatMap((t) =>
-    parseInline(t, true).flatMap((s) => (s.t === "wikilink" ? [s.target] : [])),
-  );
+  return [
+    ...blocks.flatMap((b) => (b.t === "embed" ? [b.target] : [])),
+    ...texts.flatMap((t) =>
+      parseInline(t, true).flatMap((s) => (s.t === "wikilink" ? [s.target] : [])),
+    ),
+  ];
 }
 
 /**
@@ -418,7 +435,7 @@ export function outline(src: string, title: string): OutlineNode {
   const root: OutlineNode = { label: title, children: [] };
   // The open headings, deepest last, with the root at level 0.
   const headings: { level: number; node: OutlineNode }[] = [{ level: 0, node: root }];
-  for (const b of parseBlocks(src)) {
+  for (const b of parseBlocks(src, true)) {
     if (b.t === "h") {
       while (headings[headings.length - 1].level >= b.level) headings.pop();
       const node = { label: plainText(b.text), children: [] };

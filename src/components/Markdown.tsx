@@ -9,6 +9,7 @@ export interface NoteParts {
   wikilink: (s: Extract<Span, { t: "wikilink" }>) => ReactNode;
   code: (text: string) => ReactNode;
   tag: (name: string) => ReactNode;
+  embed: (target: string) => ReactNode;
 }
 
 /** GitHub-flavored markdown `source` as React nodes (see lib/markdown for
@@ -32,7 +33,7 @@ export function Markdown({
   const inline = (text: string) => (
     <Inline onLink={onLink} notes={notes} spans={parseInline(text, !!notes)} />
   );
-  const blocks = parseBlocks(source);
+  const blocks = parseBlocks(source, !!notes);
   if (blocks.length === 0) {
     return empty ? <p className="text-muted-foreground">{empty}</p> : null;
   }
@@ -55,6 +56,8 @@ export function Markdown({
             );
           case "hr":
             return <hr key={i} className="border-border" />;
+          case "embed":
+            return <Fragment key={i}>{notes?.embed(b.target)}</Fragment>;
           case "code":
             if (notes) return <Fragment key={i}>{notes.code(b.text)}</Fragment>;
             return (
