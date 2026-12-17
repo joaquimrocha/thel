@@ -387,3 +387,46 @@ export function completeWikilink(
     caret: start + name.length + 2,
   };
 }
+
+/** A node of a note's outline: a heading or a list item, and what it holds. */
+export interface OutlineNode {
+  label: string;
+  children: OutlineNode[];
+}
+
+/** A note's inline markup as the plain text it reads as. */
+export const plainText = (src: string) =>
+  parseInline(src, true)
+    .map((s) => s.v)
+    .join("");
+
+/**
+ * A note as a tree for its mind map: `title` at the root, each heading under
+ * the last heading of a higher level, each list item under its heading and
+ * the item it is indented under. Paragraphs, quotes, code and tables are left
+ * out, so the map shows the note's structure, not its prose.
+ */
+export function outline(src: string, title: string): OutlineNode {
+  const root: OutlineNode = { label: title, children: [] };
+  // The open headings, deepest last, with the root at level 0.
+  const headings: { level: number; node: OutlineNode }[] = [{ level: 0, node: root }];
+  for (const b of parseBlocks(src)) {
+    if (b.t === "h") {
+      while (headings[headings.length - 1].level >= b.level) headings.pop();
+      const node = { label: plainText(b.text), children: [] };
+      headings[headings.length - 1].node.children.push(node);
+      headings.push({ level: b.level, node });
+    } else if (b.t === "list") {
+      const items: { indent: number; node: OutlineNode }[] = [];
+      for (const item of b.items) {
+        while (items.length && items[items.length - 1].indent >= item.indent) items.pop();
+        const node = { label: plainText(item.text), children: [] };
+        (items[items.length - 1]?.node ?? headings[headings.length - 1].node).children.push(
+          node,
+        );
+        items.push({ indent: item.indent, node });
+      }
+    }
+  }
+  return root;
+}

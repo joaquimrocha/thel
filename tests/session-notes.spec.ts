@@ -273,3 +273,22 @@ test("typing [[ offers session names to link", async ({ page }) => {
   await expect(editor).toHaveValue("see [[api]]");
   await expect(names).toBeHidden();
 });
+
+test("the mind map draws the note's headings and lists", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+
+  await openNotes(page, rows(page).first());
+  await panel.getByRole("textbox").fill("# Plan\n\nprose\n\n- ship it\n  - test it");
+  await panel.getByRole("button", { name: "Save" }).click();
+
+  await panel.getByRole("button", { name: "Mind map" }).click();
+  const map = panel.getByRole("img", { name: "Mind map of the notes" });
+  // A note under one title starts from it, not from the session's name.
+  await expect(map.locator("text")).toHaveText(["Plan", "ship it", "test it"]);
+  await expect(map.locator("path")).toHaveCount(2);
+
+  await panel.getByRole("button", { name: "Text" }).click();
+  await expect(panel.getByText("prose")).toBeVisible();
+});
