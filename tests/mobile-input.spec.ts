@@ -252,3 +252,43 @@ test("the top of the page lists the tabs that need you, with what they ask", asy
   await needs.getByRole("button").click();
   await expect(page).toHaveURL(/#\/t\/a$/);
 });
+
+test("a session's Notes screen edits its notes through thel, and keeps an edit made there", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.key", "k"));
+  let note = "plan:\n";
+  let refuse = false;
+  const win = {
+    profile: { id: "p", name: "Default" },
+    profiles: [{ id: "p", name: "Default" }],
+    sessions: [{ id: "s1", name: "work", group: null, layout: { type: "leaf", groupId: "g" }, groups: [{ id: "g", active: "abc", tabs: [{ id: "abc", name: "claude", state: "live" }] }] }],
+  };
+  await page.route("**/api/**", (r) => {
+    const url = new URL(r.request().url());
+    if (url.pathname === "/api/notes/s1") return r.fulfill({ json: { text: note } });
+    if (url.pathname === "/api/action") {
+      const a = r.request().postDataJSON() as { text: string; base: string };
+      if (refuse) note = "changed in thel";
+      else if (a.base === note) note = a.text;
+      return r.fulfill({ status: 204 });
+    }
+    return r.fulfill({ json: { windows: [win], running: [{ id: "abc", title: "claude", busy: false }] } });
+  });
+  await page.goto("/mobile.html#/s/s1");
+  await page.getByRole("button", { name: "Notes" }).click();
+  const box = page.getByRole("textbox", { name: "Notes" });
+  await expect(box).toHaveValue("plan:\n");
+  await box.fill("plan:\n- ship it\n");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved.")).toBeVisible();
+  expect(note).toBe("plan:\n- ship it\n");
+
+  refuse = true;
+  await box.fill("mine");
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText(/changed in thel meanwhile/)).toBeVisible();
+  await expect(box).toHaveValue("mine");
+  refuse = false;
+  await page.getByRole("button", { name: "Save" }).click();
+  await expect(page.getByText("Saved.")).toBeVisible();
+  expect(note).toBe("mine");
+});

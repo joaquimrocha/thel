@@ -16,6 +16,7 @@ import { shellQuote } from "@/lib/clipboard";
 import { pasteIntoTerminal } from "@/components/TerminalPane";
 import { useProfiles } from "@/store/profiles";
 import { kindLabel, useNotifications } from "@/store/notifications";
+import { useNotes } from "@/store/notes";
 import { itemSessions, sidebarItems } from "@/lib/sessionGroups";
 import type { PageAction, TabState, WindowReport } from "@/mobile/sessions";
 
@@ -169,6 +170,13 @@ function pasteUpload(u: PageUpload) {
   if (session && sessionTerminals(session).some((t) => t.id === u.terminal)) pasteIntoTerminal(u.terminal, `${shellQuote(u.path)} `);
 }
 
+/** Saves the page's edit of a session's notes, unless they changed since
+ * the page read them as `base`: the page reads them again and tells. */
+async function setNoteFromPage(sessionId: string, text: string, base: string) {
+  if (useNotes.getState().notes[sessionId] === undefined) await useNotes.getState().loadNote(sessionId);
+  if (useNotes.getState().notes[sessionId] === base) useNotes.getState().setNote(sessionId, text);
+}
+
 /** Does what the page asks, if this window has the session. */
 export function doPageAction(a: PageAction) {
   const store = useSessions.getState();
@@ -210,6 +218,9 @@ export function doPageAction(a: PageAction) {
       break;
     case "rename-session":
       store.renameSession(session.id, a.name);
+      break;
+    case "set-note":
+      void setNoteFromPage(session.id, a.text, a.base);
       break;
   }
 }

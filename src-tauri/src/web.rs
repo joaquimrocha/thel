@@ -264,12 +264,13 @@ pub fn status() -> WebStatus {
 /// Without a connected Tailscale, it serves this computer only, and the
 /// status says why. `dir` is where it keeps its certificate and the linked
 /// devices. Must run inside the tokio runtime.
-pub async fn start(assets: Assets, notify: Notify, dir: PathBuf) -> Result<WebStatus, String> {
+/// `notes` is the folder of the session notes the page may read.
+pub async fn start(assets: Assets, notify: Notify, dir: PathBuf, notes: PathBuf) -> Result<WebStatus, String> {
     static STARTING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _one_at_a_time = STARTING.lock().await;
     if RUNNING.lock().is_none() {
         *LAST_ERROR.lock() = None;
-        if let Err(e) = launch(assets, notify, dir).await {
+        if let Err(e) = launch(assets, notify, dir, notes).await {
             *LAST_ERROR.lock() = Some(e.clone());
             return Err(e);
         }
@@ -277,7 +278,7 @@ pub async fn start(assets: Assets, notify: Notify, dir: PathBuf) -> Result<WebSt
     Ok(status())
 }
 
-async fn launch(assets: Assets, notify: Notify, dir: PathBuf) -> Result<(), String> {
+async fn launch(assets: Assets, notify: Notify, dir: PathBuf, notes: PathBuf) -> Result<(), String> {
     let port = std::env::var("THEL_PHONE_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(PORT);
     let tailnet = match blocking(|| parse_status(&tailscale(&["status", "--json"])?)).await {
         Ok(t) => Some(t),
@@ -319,7 +320,9 @@ async fn launch(assets: Assets, notify: Notify, dir: PathBuf) -> Result<(), Stri
         tailnet,
         assets,
         notify,
+        notes,
         whois: Mutex::new(std::collections::HashMap::new()),
+        whois_slots: tokio::sync::Semaphore::new(WHOIS_AT_ONCE),
         stop: watch::channel(false).0,
     });
     let mut tasks = Vec::new();
@@ -883,7 +886,13 @@ struct Shared {
     tailnet: Option<Tailnet>,
     assets: Assets,
     notify: Notify,
-    whois: Mutex<std::collections::HashMap<IpAddr, (Option<Who>, Instant)>>,
+    /// The folder of the session notes (session::note_file).
+    notes: PathBuf,
+    /// Each address's whois answer and when it came. Connections that come
+    /// while one runs wait for its answer.
+    whois: Mutex<std::collections::HashMap<IpAddr, Arc<tokio::sync::OnceCell<(Option<Who>, Instant)>>>>,
+    /// Caps the whois processes at once, as for many addresses at once.
+    whois_slots: tokio::sync::Semaphore,
     /// True once the server stops. Also changes, with no new value, when a
     /// device is unlinked: the page's terminals check theirs is still linked.
     stop: watch::Sender<bool>,
@@ -893,16 +902,34 @@ struct Shared {
 // long.
 const WHOIS_WITHIN: Duration = Duration::from_secs(5);
 
+// How many `tailscale whois` run at once.
+const WHOIS_AT_ONCE: usize = 4;
+
 impl Shared {
     async fn who_is(&self, ip: IpAddr) -> Option<Who> {
-        if let Some((who, at)) = self.whois.lock().get(&ip) {
-            if at.elapsed() < WHOIS_FOR {
-                return who.clone();
+        self.whois_cached(ip, whois).await
+    }
+
+    /// `lookup` for `ip`, run once per WHOIS_FOR however many ask.
+    async fn whois_cached<F>(&self, ip: IpAddr, lookup: impl FnOnce(IpAddr) -> F) -> Option<Who>
+    where
+        F: std::future::Future<Output = Option<Who>>,
+    {
+        let cell = {
+            let mut all = self.whois.lock();
+            let cell = all.entry(ip).or_default();
+            if cell.get().is_some_and(|(_, at)| at.elapsed() >= WHOIS_FOR) {
+                *cell = Arc::default();
             }
-        }
-        let who = whois(ip).await;
-        self.whois.lock().insert(ip, (who.clone(), Instant::now()));
-        who
+            cell.clone()
+        };
+        let (who, _) = cell
+            .get_or_init(|| async {
+                let _slot = self.whois_slots.acquire().await;
+                (lookup(ip).await, Instant::now())
+            })
+            .await;
+        who.clone()
     }
 }
 
@@ -1042,6 +1069,7 @@ fn router(state: Arc<Shared>) -> Router {
         .route("/open-profile", axum::routing::post(open_profile))
         .route("/action", axum::routing::post(page_action))
         .route("/attach/{id}", get(attach))
+        .route("/notes/{session}", get(session_note))
         .route(
             "/upload/{session}/{terminal}",
             axum::routing::post(upload).layer(axum::extract::DefaultBodyLimit::max(UPLOAD_MAX)),
@@ -1262,10 +1290,10 @@ async fn start_terminals(
 }
 
 /// A change the page asks of the window that has the session
-/// (src/mobile/sessions.ts PageAction). Only ids, a split direction, a name
-/// and a branch name: a new terminal runs one of the window's launchers, by
-/// id, and a new session starts beside one that exists, so the page can't
-/// name a program or a folder.
+/// (src/mobile/sessions.ts PageAction). Only ids, a split direction, a name,
+/// a branch name and a note's text: a new terminal runs one of the window's
+/// launchers, by id, and a new session starts beside one that exists, so the
+/// page can't name a program or a folder.
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "action", rename_all = "kebab-case", deny_unknown_fields)]
 enum PageAction {
@@ -1294,6 +1322,28 @@ enum PageAction {
     CloseTab { session: String, terminal: String },
     RenameTab { session: String, terminal: String, name: String },
     RenameSession { session: String, name: String },
+    /// New text for the session's notes, made only if they still read
+    /// `base`, what the page last read.
+    SetNote { session: String, text: String, base: String },
+}
+
+/// Whether a window reports session `id`.
+fn reported<'a>(windows: impl IntoIterator<Item = &'a serde_json::Value>, id: &str) -> bool {
+    windows.into_iter().flat_map(|w| w["sessions"].as_array().into_iter().flatten()).any(|s| s["id"] == id)
+}
+
+/// A session's notes, for the page's Notes screen. Only for a session a
+/// window reports. The window makes the page's edits (PageAction::SetNote),
+/// since it keeps the notes it shows and saves them itself.
+async fn session_note(State(s): State<Arc<Shared>>, Path(session): Path<String>) -> Response {
+    if !WINDOWS.lock().as_ref().is_some_and(|w| reported(w.values(), &session)) {
+        return (StatusCode::NOT_FOUND, "This session is gone.").into_response();
+    }
+    let dir = s.notes.clone();
+    match blocking(move || crate::session::read_note(&crate::session::note_file(&dir, &session)?)).await {
+        Ok(text) => Json(serde_json::json!({ "text": text })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
 }
 
 // A phone photo at full size is 3 to 12 MB.
@@ -1716,7 +1766,9 @@ mod tests {
             tailnet: Some(tailnet()),
             assets: Box::new(|_| None),
             notify: Box::new(|_, _, _| {}),
+            notes: PathBuf::from("/nonexistent"),
             whois: Mutex::new(std::collections::HashMap::new()),
+            whois_slots: tokio::sync::Semaphore::new(WHOIS_AT_ONCE),
             stop: watch::channel(false).0,
         })
     }
@@ -1762,6 +1814,31 @@ mod tests {
     }
 
     #[test]
+    fn connections_from_one_address_share_one_whois() {
+        let state = shared();
+        let runs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ip: IpAddr = "100.64.0.9".parse().unwrap();
+        let ask = |state: Arc<Shared>, runs: Arc<std::sync::atomic::AtomicUsize>| async move {
+            state
+                .whois_cached(ip, |_| async move {
+                    runs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    None
+                })
+                .await
+        };
+        rt().block_on(async {
+            let mut all = tokio::task::JoinSet::new();
+            for _ in 0..20 {
+                all.spawn(ask(state.clone(), runs.clone()));
+            }
+            all.join_all().await;
+            ask(state.clone(), runs.clone()).await;
+        });
+        assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1, "one whois, cached after");
+    }
+
+    #[test]
     fn every_api_call_needs_a_key_linked_from_where_it_comes() {
         let _one = LINK_TESTS.lock();
         let app = router(shared());
@@ -1780,6 +1857,7 @@ mod tests {
             ("POST", "/api/action"),
             ("GET", "/api/attach/t1?cols=80&rows=24"),
             ("POST", "/api/upload/s1/t1"),
+            ("GET", "/api/notes/s1"),
             ("GET", "/api/not-a-route"),
         ];
         rt().block_on(async {
@@ -2066,6 +2144,13 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
     }
 
     #[test]
+    fn a_note_is_read_only_for_a_session_a_window_reports() {
+        let windows = [serde_json::json!({ "sessions": [{ "id": "s1" }] })];
+        assert!(reported(&windows, "s1"));
+        assert!(!reported(&windows, "s2"));
+    }
+
+    #[test]
     fn an_upload_is_an_image_saved_under_a_new_name() {
         assert_eq!(image_ext(b"\x89PNG\r\n\x1a\n"), Some("png"));
         assert_eq!(image_ext(b"\xff\xd8\xff\xe0"), Some("jpg"));
@@ -2109,6 +2194,7 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
             r#"{"action":"split","session":"s","group":"g","dir":"row","launcher":"l1"}"#,
             r#"{"action":"new-session","session":"s"}"#,
             r#"{"action":"new-session","session":"s","branch":"fix-login","launcher":"l1"}"#,
+            r#"{"action":"set-note","session":"s","text":"- try again","base":""}"#,
         ] {
             let a: PageAction = serde_json::from_str(named).unwrap();
             assert_eq!(serde_json::to_string(&a).unwrap(), named);

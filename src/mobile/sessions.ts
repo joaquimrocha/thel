@@ -258,17 +258,18 @@ export function shares(node: Extract<LayoutNode, { t: "split" }>): number[] {
 
 /** A change to the window's sessions, asked by the browser page (web.rs
  * PageAction), made by doPageAction in src/lib/phone.ts. Names only ids, a
- * split direction, a name and a branch name, never what to run or where: a
- * new terminal runs one of the window's terminal launchers, thel's default
- * unless the page names another, and a new session starts beside `session`,
- * on a new worktree when it names a `branch`. */
+ * split direction, a name, a branch name and a note's text, never what to
+ * run or where: a new terminal runs one of the window's terminal launchers,
+ * thel's default unless the page names another, and a new session starts
+ * beside `session`, on a new worktree when it names a `branch`. */
 export type PageAction =
   | { action: "new-tab"; session: string; group: string; launcher?: string }
   | { action: "new-session"; session: string; branch?: string; launcher?: string }
   | { action: "split"; session: string; group: string; dir: "row" | "col"; launcher?: string }
   | { action: "close-tab"; session: string; terminal: string }
   | { action: "rename-tab"; session: string; terminal: string; name: string }
-  | { action: "rename-session"; session: string; name: string };
+  | { action: "rename-session"; session: string; name: string }
+  | { action: "set-note"; session: string; text: string; base: string };
 
 /** Somewhere a new session can start: a repo, named by its group, or the
  * folder of a session in no repo. `anchor` is a session there, which the

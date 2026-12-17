@@ -311,13 +311,20 @@ async fn web_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
     {
         let assets = app.asset_resolver();
         let dir = web_dir(&app)?;
+        let notes = notes_dir(&app)?;
         let notify = Box::new(move |window: Option<String>, event: &'static str, payload: serde_json::Value| {
             let _ = match window {
                 Some(label) => tauri::Emitter::emit_to(&app, label.as_str(), event, payload),
                 None => tauri::Emitter::emit(&app, event, payload),
             };
         });
-        let status = web::start(Box::new(move |path: &str| assets.get(path.to_string()).map(|a| (a.bytes, a.mime_type))), notify, dir).await?;
+        let status = web::start(
+            Box::new(move |path: &str| assets.get(path.to_string()).map(|a| (a.bytes, a.mime_type))),
+            notify,
+            dir,
+            notes,
+        )
+        .await?;
         serde_json::to_value(status).map_err(|e| e.to_string())
     }
     #[cfg(not(unix))]
