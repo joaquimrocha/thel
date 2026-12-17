@@ -245,3 +245,31 @@ test("a [[session]] link opens that session's notes", async ({ page }) => {
   await expect(panel.getByRole("link", { name: "the api" })).toBeVisible();
   await expect(panel.getByText("Linked from")).toBeHidden();
 });
+
+test("typing [[ offers session names to link", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+
+  await rows(page).nth(0).dblclick();
+  await panel.locator("input").first().fill("api");
+  await panel.getByRole("button", { name: "Done" }).click();
+  await expect(panel).toBeHidden();
+
+  await openNotes(page, rows(page).nth(1));
+  const editor = panel.getByRole("textbox");
+  const names = panel.getByRole("listbox", { name: "Sessions to link" });
+  await editor.pressSequentially("see [[A");
+  await expect(names.getByRole("option", { name: "api" })).toBeVisible();
+
+  // Escape drops the list before it leaves the editor.
+  await editor.press("Escape");
+  await expect(names).toBeHidden();
+  await expect(editor).toBeVisible();
+
+  await editor.pressSequentially("p");
+  await editor.press("Enter");
+  await expect(editor).toHaveValue("see [[api]]");
+  await expect(names).toBeHidden();
+});

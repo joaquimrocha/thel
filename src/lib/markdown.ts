@@ -356,3 +356,34 @@ export function wikilinkTargets(src: string): string[] {
     parseInline(t, true).flatMap((s) => (s.t === "wikilink" ? [s.target] : [])),
   );
 }
+
+/**
+ * The [[ link being typed at `caret`: where its name starts and what has been
+ * typed of it. Null when the caret is not inside an open [[ on its line.
+ */
+export function wikilinkQuery(
+  value: string,
+  caret: number,
+): { start: number; query: string } | null {
+  const lineStart = value.lastIndexOf("\n", caret - 1) + 1;
+  const open = value.lastIndexOf("[[", caret - 2);
+  if (open < lineStart) return null;
+  const query = value.slice(open + 2, caret);
+  if (/[\]|]/.test(query)) return null;
+  return { start: open + 2, query };
+}
+
+/** Put `name` in the [[ link whose name starts at `start`, and close it. */
+export function completeWikilink(
+  value: string,
+  start: number,
+  caret: number,
+  name: string,
+): { value: string; caret: number } {
+  const after = value.slice(caret);
+  const rest = after.startsWith("]]") ? after.slice(2) : after;
+  return {
+    value: `${value.slice(0, start)}${name}]]${rest}`,
+    caret: start + name.length + 2,
+  };
+}

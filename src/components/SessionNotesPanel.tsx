@@ -14,7 +14,15 @@ import { showNotes } from "@/lib/views";
 import { OpenAsTab } from "./OpenAsTab";
 import { useSessions } from "@/store/sessions";
 import { useNotes } from "@/store/notes";
-import { toggleTask, continueList, resolveWikilink, wikilinkTargets } from "@/lib/markdown";
+import {
+  toggleTask,
+  continueList,
+  resolveWikilink,
+  wikilinkTargets,
+  wikilinkQuery,
+  completeWikilink,
+} from "@/lib/markdown";
+import { cn } from "@/lib/utils";
 import { Markdown, type NoteParts } from "./Markdown";
 
 // The panel's own keys, so they aren't part of the rebindable global keymap.
@@ -99,6 +107,21 @@ export function NotesBody({
   const root = useRef<HTMLDivElement>(null);
   // Where the caret goes once a rewritten note has been committed to the DOM.
   const caret = useRef<number | null>(null);
+  // The [[ link being typed, offered session names to complete it with.
+  const [link, setLink] = useState<{ start: number; query: string } | null>(null);
+  const [pick, setPick] = useState(0);
+  const sessions = useSessions((s) => s.sessions);
+  const names = link
+    ? sessions
+        .filter(
+          (s) =>
+            s.id !== sessionId &&
+            s.name.toLowerCase().includes(link.query.trim().toLowerCase()),
+        )
+        .slice(0, 6)
+    : [];
+  const completing = useRef(false);
+  completing.current = names.length > 0;
 
   // Notes are read from disk on demand, so wait for the file before choosing
   // between the editor and the rendered view: a session with nothing saved
@@ -146,7 +169,8 @@ export function NotesBody({
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       if (!root.current?.contains(document.activeElement)) return;
-      if (editor.current && useNotes.getState().notes[sessionId]?.trim()) setEditing(false);
+      if (completing.current) setLink(null);
+      else if (editor.current && useNotes.getState().notes[sessionId]?.trim()) setEditing(false);
       else if (onClose) onClose();
       else return;
       e.preventDefault();
@@ -161,11 +185,42 @@ export function NotesBody({
   // closing the panel mid-edit.
   const edit = (value: string) => setNote(sessionId, value);
 
+  const trackLink = (el: HTMLTextAreaElement) => {
+    const next =
+      el.selectionStart === el.selectionEnd
+        ? wikilinkQuery(el.value, el.selectionStart)
+        : null;
+    if (next?.start !== link?.start || next?.query !== link?.query) setPick(0);
+    setLink(next);
+  };
+
+  const completeLink = (name: string) => {
+    const el = editor.current;
+    if (!el || !link) return;
+    const next = completeWikilink(el.value, link.start, el.selectionStart, name);
+    caret.current = next.caret;
+    setLink(null);
+    edit(next.value);
+  };
+
   // Enter inside a list continues it, like GitHub's own editor. Rewriting the
   // value by hand loses the browser's undo entry for that keystroke, which is
   // the usual trade for this behaviour in a plain textarea.
   const onEditorKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     const el = e.currentTarget;
+    if (names.length > 0) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const step = e.key === "ArrowDown" ? 1 : -1;
+        setPick((p) => (p + step + names.length) % names.length);
+        return;
+      }
+      if ((e.key === "Enter" || e.key === "Tab") && !e.shiftKey) {
+        e.preventDefault();
+        completeLink(names[Math.min(pick, names.length - 1)].name);
+        return;
+      }
+    }
     if (e.key === "s" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       setEditing(false);
@@ -216,7 +271,12 @@ export function NotesBody({
           ref={editor}
           autoFocus={autoFocus}
           value={text}
-          onChange={(e) => edit(e.target.value)}
+          onChange={(e) => {
+            edit(e.target.value);
+            trackLink(e.target);
+          }}
+          onSelect={(e) => trackLink(e.currentTarget)}
+          onBlur={() => setLink(null)}
           onKeyDown={onEditorKeyDown}
           placeholder={"# Plan\n\n- [ ] first step\n- [x] done step"}
           spellCheck={false}
@@ -244,6 +304,33 @@ export function NotesBody({
             notes={parts}
             onToggle={(line) => edit(toggleTask(text, line))}
           />
+        </div>
+      )}
+
+      {editing && names.length > 0 && (
+        <div
+          role="listbox"
+          aria-label="Sessions to link"
+          className="flex flex-wrap gap-1 border-t border-border px-4 py-2 text-xs"
+        >
+          {names.map((s, n) => (
+            <div
+              key={s.id}
+              role="option"
+              aria-selected={n === pick}
+              // Keep the focus, and so the caret, in the editor.
+              onMouseDown={(e) => {
+                e.preventDefault();
+                completeLink(s.name);
+              }}
+              className={cn(
+                "cursor-pointer rounded px-2 py-0.5",
+                n === pick ? "bg-accent text-accent-foreground" : "text-muted-foreground",
+              )}
+            >
+              {s.name}
+            </div>
+          ))}
         </div>
       )}
 
