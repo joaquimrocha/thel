@@ -15,6 +15,7 @@ import { getDefaultLauncher, SHELL_LAUNCHER, useLaunchers, type Launcher } from 
 import { shellQuote } from "@/lib/clipboard";
 import { pasteIntoTerminal } from "@/components/TerminalPane";
 import { useProfiles } from "@/store/profiles";
+import { kindLabel, useNotifications } from "@/store/notifications";
 import { itemSessions, sidebarItems } from "@/lib/sessionGroups";
 import type { PageAction, TabState, WindowReport } from "@/mobile/sessions";
 
@@ -96,7 +97,7 @@ export function listenPhoneStarts(): Promise<() => void> {
     const asked = new Set(e.payload);
     const { sessions, wake } = useSessions.getState();
     for (const s of sessions)
-      for (const t of sessionTerminals(s)) if (t.dormant && asked.has(t.id)) wake(t.id);
+      if (!s.machine) for (const t of sessionTerminals(s)) if (t.dormant && asked.has(t.id)) wake(t.id);
   });
 }
 
@@ -110,6 +111,11 @@ export function windowReport(): WindowReport {
   const profile = profiles.find((p) => p.id === currentId) ?? { id: currentId, name: currentId };
   // A remote session's terminals can't be opened from this machine's daemon.
   const local = useSessions.getState().sessions.filter((s) => !s.machine);
+  const notes = useNotifications.getState().items;
+  const asks = (id: string) => {
+    const n = notes.find((x) => x.terminalId === id);
+    return n ? { text: kindLabel(n.kind, n.detail), at: n.at } : undefined;
+  };
   const sessions = sidebarItems(local).flatMap((item) =>
     itemSessions(item).map((s) => ({
       id: s.id,
@@ -131,6 +137,7 @@ export function windowReport(): WindowReport {
           name: terminalDisplayTitle(t),
           state: (t.exited ? "exited" : t.dormant ? "dormant" : "live") as TabState,
           dot: shownDot(terminalDotState(t)),
+          asks: t.attention ? asks(t.id) : undefined,
         })),
       })),
     })),
@@ -165,7 +172,7 @@ function pasteUpload(u: PageUpload) {
 /** Does what the page asks, if this window has the session. */
 export function doPageAction(a: PageAction) {
   const store = useSessions.getState();
-  const session = store.sessions.find((s) => s.id === a.session);
+  const session = store.sessions.find((s) => s.id === a.session && !s.machine);
   if (!session) return;
   const owns = (terminal: string) => sessionTerminals(session).some((t) => t.id === terminal);
   const hasGroup = (group: string) => session.groups.some((g) => g.id === group);
@@ -277,8 +284,9 @@ export function startWindowReports(): () => void {
   const later = () => {
     timer ??= setTimeout(report, REPORT_DEBOUNCE_MS);
   };
-  const unsubscribe = [useSessions.subscribe(later), useProfiles.subscribe(later), usePrefs.subscribe(later), useTheme.subscribe(later)];
+  const unsubscribe = [useSessions.subscribe(later), useProfiles.subscribe(later), usePrefs.subscribe(later), useTheme.subscribe(later), useNotifications.subscribe(later), useLaunchers.subscribe(later)];
   const opening = getCurrentWindow().listen<string>("phone-open-profile", (e) => {
+    if (!useProfiles.getState().profiles.some((p) => p.id === e.payload)) return;
     void useProfiles.getState().switchProfile(e.payload);
   });
   const acting = listen<PageAction>("phone-action", (e) => doPageAction(e.payload));
