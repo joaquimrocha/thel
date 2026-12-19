@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { NoteScope } from "./notes";
 
 export interface ConfirmRequest {
   title: string;
@@ -150,11 +151,11 @@ interface UIState {
   openUsage: (sessionId: string | null) => void;
   closeUsage: () => void;
 
-  // The session whose notes panel is open (null = closed), and whether it
-  // shows the note its repo's sessions share instead of the session's own.
+  // The session whose notes panel is open (null = closed), and whose note
+  // it shows: the session's, its repo's or the window's profile's.
   sessionNotes: string | null;
-  sessionNotesRepo: boolean;
-  openSessionNotes: (sessionId: string, repo?: boolean) => void;
+  sessionNotesScope: NoteScope;
+  openSessionNotes: (sessionId: string, scope?: NoteScope) => void;
   closeSessionNotes: () => void;
   // The Markdown file the viewer shows, as an absolute path.
   markdownFile: string | null;
@@ -366,10 +367,10 @@ export const useUI = create<UIState>((set) => ({
   closeUsage: () => set({ usage: null }),
 
   sessionNotes: null,
-  sessionNotesRepo: false,
-  openSessionNotes: (sessionId, repo = false) =>
-    set({ sessionNotes: sessionId, sessionNotesRepo: repo }),
-  closeSessionNotes: () => set({ sessionNotes: null, sessionNotesRepo: false }),
+  sessionNotesScope: "session",
+  openSessionNotes: (sessionId, scope = "session") =>
+    set({ sessionNotes: sessionId, sessionNotesScope: scope }),
+  closeSessionNotes: () => set({ sessionNotes: null, sessionNotesScope: "session" }),
   markdownFile: null,
   openMarkdown: (path) => set({ markdownFile: path }),
   closeMarkdown: () => set({ markdownFile: null }),

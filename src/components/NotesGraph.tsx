@@ -2,7 +2,8 @@ import { useEffect, useMemo } from "react";
 import { cn } from "@/lib/utils";
 import { noteLinks } from "@/lib/markdown";
 import { useSessions } from "@/store/sessions";
-import { useNotes, reposOf } from "@/store/notes";
+import { useNotes, reposOf, profileNoteId, type NoteScope } from "@/store/notes";
+import { useProfiles } from "@/store/profiles";
 import { useUI } from "@/store/ui";
 
 const DOT = 7;
@@ -14,43 +15,64 @@ const MAX_CHARS = 18;
 
 /** A note a link can point at, as the graph and backlinks show it. */
 export interface NoteNode {
-  /** The note's id: a session id or a repo note id. */
+  /** The note's id: a session id, or a repo or profile note id. */
   id: string;
-  /** What a link names it by: the session name, or repo:<name>. */
+  /** What a link names it by: the session name, repo:<name> or
+   * profile:<name>. */
   name: string;
   label: string;
-  repo: boolean;
+  kind: NoteScope;
   open: () => void;
 }
 
-/**
- * Every note of this window, the sessions' and their repos', loaded and
- * with the links between them.
- */
-export function useNoteGraph() {
+/** Every note of this window: the sessions', their repos' and the
+ * profile's. */
+export function useNoteNodes(): NoteNode[] {
   const sessions = useSessions((s) => s.sessions);
-  const notes = useNotes((s) => s.notes);
   const openSessionNotes = useUI((s) => s.openSessionNotes);
+  const activeSessionId = useSessions((s) => s.activeSessionId);
+  const profile = useProfiles((s) => s.profiles.find((p) => p.id === s.currentId));
+  const currentId = useProfiles((s) => s.currentId);
 
-  const nodes = useMemo<NoteNode[]>(
-    () => [
+  return useMemo<NoteNode[]>(() => {
+    // The notes panel belongs to a session, so a profile note opens
+    // through the active one.
+    const via = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
+    const name = profile?.name ?? "Default";
+    return [
       ...sessions.map((s) => ({
         id: s.id,
         name: s.name,
         label: s.name,
-        repo: false,
+        kind: "session" as const,
         open: () => openSessionNotes(s.id),
       })),
       ...reposOf(sessions).map((r) => ({
         id: r.noteId,
         name: `repo:${r.name}`,
         label: `${r.name} repo`,
-        repo: true,
-        open: () => openSessionNotes(r.via.id, true),
+        kind: "repo" as const,
+        open: () => openSessionNotes(r.via.id, "repo"),
       })),
-    ],
-    [sessions, openSessionNotes],
-  );
+      ...(via
+        ? [
+            {
+              id: profileNoteId(currentId),
+              name: `profile:${name}`,
+              label: `${name} profile`,
+              kind: "profile" as const,
+              open: () => openSessionNotes(via.id, "profile"),
+            },
+          ]
+        : []),
+    ];
+  }, [sessions, activeSessionId, profile?.name, currentId, openSessionNotes]);
+}
+
+/** useNoteNodes, loaded and with the links between them. */
+export function useNoteGraph() {
+  const nodes = useNoteNodes();
+  const notes = useNotes((s) => s.notes);
 
   // Sidebar rows load their sessions' notes, but a folded group has no rows,
   // and nothing else loads repo notes.
@@ -98,7 +120,8 @@ export function NotesGraph({ noteId }: { noteId: string }) {
       {links.length === 0 && (
         <p className="text-muted-foreground">
           No links yet. Write [[name]] in a note to link to another session, or
-          [[repo:name]] to link to a repo's note.
+          [[repo:name]] or [[profile:name]] to link to a repo's or this
+          window's profile's note.
         </p>
       )}
       <svg
@@ -170,8 +193,19 @@ export function NotesGraph({ noteId }: { noteId: string }) {
               <title>{n.label}</title>
               {/* A click target bigger than the dot, reaching its label. */}
               <circle cx={p.x} cy={p.y} r={20} fill="transparent" />
-              {/* Repos are squares, sessions dots. */}
-              {n.repo ? (
+              {/* Profiles are diamonds, repos squares, sessions dots. */}
+              {n.kind === "profile" ? (
+                <rect
+                  x={p.x - DOT}
+                  y={p.y - DOT}
+                  width={DOT * 2}
+                  height={DOT * 2}
+                  rx={2}
+                  strokeWidth={2}
+                  transform={`rotate(45 ${p.x} ${p.y})`}
+                  className={look}
+                />
+              ) : n.kind === "repo" ? (
                 <rect
                   x={p.x - DOT}
                   y={p.y - DOT}

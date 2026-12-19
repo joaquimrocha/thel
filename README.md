@@ -179,8 +179,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   which. A `#tag` opens the palette on every note that has it, and a code
   block pastes into the session's terminal, without pressing Enter. Notes live
   with the session and go when it does; a session in a git repo also has the
-  repo's note, which every session of that repo shares and keeps. Link to it
-  with `[[repo:name]]`.
+  repo's note, which every session of that repo shares and keeps, and every
+  window has its profile's note. Link to them with `[[repo:name]]` and
+  `[[profile:name]]`.
   `thel session note` reads and edits them from a terminal.
 - **Launchers.** Save the commands you start often (e.g. an AI agent) and pick a
   default. Launchers support session variables (like `__SESSION_DIR__`) and can

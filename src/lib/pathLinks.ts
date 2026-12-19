@@ -216,7 +216,13 @@ export const dirOf = (path: string) => path.slice(0, path.lastIndexOf("/") + 1) 
  * within the page. */
 export function linkTarget(from: string, href: string): { url: string } | { path: string } | null {
   if (/^[a-z][a-z0-9+.-]*:/i.test(href) && !href.startsWith("file:")) return { url: href };
-  const bare = decodeURI(href.replace(/^file:\/\//, "").replace(/[#?].*$/, ""));
+  const raw = href.replace(/^file:\/\//, "").replace(/[#?].*$/, "");
+  let bare = raw;
+  try {
+    bare = decodeURI(raw);
+  } catch {
+    // A bare % that starts no escape, as in 100%.md, is part of the name.
+  }
   if (!bare) return null;
   const parts = (bare.startsWith("/") ? bare : dirOf(from) + bare).split("/");
   const out: string[] = [];

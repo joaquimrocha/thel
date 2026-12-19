@@ -239,6 +239,10 @@ describe("resolveWikilink", () => {
     expect(resolveWikilink(sessions, "s2")?.name).toBe("web");
     expect(resolveWikilink(sessions, "docs")).toBeUndefined();
   });
+
+  test("reads a space after repo: or profile: as none", () => {
+    expect(resolveWikilink([{ id: "r", name: "repo:thel" }], "repo: thel")?.id).toBe("r");
+  });
 });
 
 describe("wikilinkTargets", () => {
@@ -272,6 +276,11 @@ describe("wikilinkQuery", () => {
     expect(wikilinkQuery("[[api\nx", 7)).toBeNull();
     expect(wikilinkQuery("[x", 2)).toBeNull();
   });
+
+  test("nothing before or inside the [[ that starts the note", () => {
+    expect(wikilinkQuery("[[api]] notes", 0)).toBeNull();
+    expect(wikilinkQuery("[[api]] notes", 1)).toBeNull();
+  });
 });
 
 describe("completeWikilink", () => {
@@ -284,6 +293,11 @@ describe("completeWikilink", () => {
 
   test("reuses a closing ]] that is already there", () => {
     expect(completeWikilink("[[a]]", 2, 3, "api").value).toBe("[[api]]");
+  });
+
+  test("replaces the rest of the old name when the caret is inside a link", () => {
+    expect(completeWikilink("see [[api]] x", 6, 8, "api").value).toBe("see [[api]] x");
+    expect(completeWikilink("a [[ap and [[web]] b", 4, 6, "api").value).toBe("a [[api]] and [[web]] b");
   });
 });
 

@@ -39,7 +39,7 @@ import { checkDaemon, killTerminalWindow } from "@/lib/pty";
 import { listenPhoneStarts, startPhone, startWindowReports, withdrawWindow } from "@/lib/phone";
 import { hydrateLaunchers, startLauncherPersistence, flushLaunchers } from "@/store/launchers";
 import { hydrateKeybindings, startKeybindingPersistence, flushKeybindings } from "@/store/keybindings";
-import { flushNotes } from "@/store/notes";
+import { flushNotes, startSharedNoteSync } from "@/store/notes";
 import { startIconSync } from "@/store/icons";
 import { refreshMerged, refreshSessionGit } from "@/lib/launch";
 import { useGlobalShortcuts } from "@/lib/useGlobalShortcuts";
@@ -254,6 +254,12 @@ export default function App() {
   useEffect(() => {
     let unlisten = () => {};
     startIconSync().then((u) => (unlisten = u));
+    return () => unlisten();
+  }, []);
+
+  useEffect(() => {
+    let unlisten = () => {};
+    startSharedNoteSync().then((u) => (unlisten = u));
     return () => unlisten();
   }, []);
 
