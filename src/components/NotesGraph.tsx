@@ -5,8 +5,11 @@ import { useSessions } from "@/store/sessions";
 import { useNotes, reposOf } from "@/store/notes";
 import { useUI } from "@/store/ui";
 
-const SIZE = 480;
 const DOT = 7;
+// Room past the ring for a label: half its width beside a node, a line of
+// text above or below one.
+const LABEL_X = 70;
+const LABEL_Y = 34;
 const MAX_CHARS = 18;
 
 /** A note a link can point at, as the graph and backlinks show it. */
@@ -20,11 +23,6 @@ export interface NoteNode {
   open: () => void;
 }
 
-/**
- * Obsidian's graph view for this window: the open note and every session or
- * repo note a note links to or from, with an arrow per link. A click opens
- * that note.
- */
 /**
  * Every note of this window, the sessions' and their repos', loaded and
  * with the links between them.
@@ -64,6 +62,11 @@ export function useNoteGraph() {
   return { nodes, links };
 }
 
+/**
+ * Obsidian's graph view for this window: the open note and every session,
+ * repo or profile note a note links to or from, with an arrow per link. A click opens
+ * that note.
+ */
 export function NotesGraph({ noteId }: { noteId: string }) {
   const { nodes, links } = useNoteGraph();
   const shown = nodes.filter(
@@ -72,7 +75,11 @@ export function NotesGraph({ noteId }: { noteId: string }) {
 
   // ponytail: nodes on a circle, in sidebar order. Edges cross freely once
   // there are many; a force layout is the upgrade if graphs grow that big.
-  const r = shown.length > 1 ? SIZE / 2 - 70 : 0;
+  // The ring grows with the node count and the graph is drawn at that size,
+  // not stretched to the pane.
+  const r = shown.length > 1 ? Math.min(170, Math.max(70, shown.length * 18)) : 0;
+  const width = 2 * (r + LABEL_X);
+  const height = 2 * (r + LABEL_Y);
   const at = new Map(
     shown.map((s, i) => {
       const a = (2 * Math.PI * i) / shown.length - Math.PI / 2;
@@ -81,7 +88,7 @@ export function NotesGraph({ noteId }: { noteId: string }) {
       const up = shown.length > 1 && Math.sin(a) < -0.01;
       return [
         s.id,
-        { x: SIZE / 2 + r * Math.cos(a), y: SIZE / 2 + r * Math.sin(a), up },
+        { x: width / 2 + r * Math.cos(a), y: height / 2 + r * Math.sin(a), up },
       ];
     }),
   );
@@ -97,8 +104,10 @@ export function NotesGraph({ noteId }: { noteId: string }) {
       <svg
         role="img"
         aria-label="Graph of linked notes"
-        viewBox={`0 0 ${SIZE} ${SIZE}`}
-        className="w-full text-xs"
+        viewBox={`0 0 ${width} ${height}`}
+        width={width}
+        height={height}
+        className="mx-auto block h-auto max-w-full text-xs"
       >
         <defs>
           <marker
