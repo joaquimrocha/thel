@@ -11,7 +11,7 @@ import {
 import { pasteCheckedIntoTerminal } from "./TerminalPane";
 import { copyText } from "@/lib/clipboard";
 import { NoteMindMap } from "./NoteMindMap";
-import { NotesGraph, useNoteGraph } from "./NotesGraph";
+import { NotesGraph, useNoteGraph, useNoteNodes } from "./NotesGraph";
 import {
   Dialog,
   DialogPanel,
@@ -25,7 +25,8 @@ import { useUI } from "@/store/ui";
 import { showNotes } from "@/lib/views";
 import { OpenAsTab } from "./OpenAsTab";
 import { useSessions, activeGroupOf } from "@/store/sessions";
-import { useNotes, repoNoteId, repoName } from "@/store/notes";
+import { useNotes, repoNoteId, repoName, profileNoteId, type NoteScope } from "@/store/notes";
+import { useProfiles } from "@/store/profiles";
 import {
   toggleTask,
   continueList,
@@ -52,7 +53,9 @@ export function SessionNotesPanel() {
   const close = useUI((s) => s.closeSessionNotes);
   const session = useSessions((s) => s.sessions.find((x) => x.id === sessionId));
   const openSessionNotes = useUI((s) => s.openSessionNotes);
-  const repo = useUI((s) => s.sessionNotesRepo) && !!session?.repoMain;
+  const asked = useUI((s) => s.sessionNotesScope);
+  const scope = asked === "repo" && !session?.repoMain ? "session" : asked;
+  const profileName = useProfileName();
 
   // The panel belongs to one session, so navigating away would leave it stale:
   // close it. Keyed on the change, so opening it for a session that isn't the
@@ -85,9 +88,11 @@ export function SessionNotesPanel() {
         <div className="border-b border-border px-4 py-3 pr-16">
           <DialogTitle>Notes</DialogTitle>
           <DialogDescription>
-            {repo
+            {scope === "repo"
               ? `${repoName(session!.repoMain!)} repo · shared by its sessions`
-              : `${session?.name ?? "Session"} · Markdown, [[session]] links to another session's notes`}
+              : scope === "profile"
+                ? `${profileName} profile · shared by this window's sessions`
+                : `${session?.name ?? "Session"} · Markdown, [[session]] links to another session's notes`}
           </DialogDescription>
         </div>
         {sessionId && (
@@ -100,8 +105,8 @@ export function SessionNotesPanel() {
             />
             <NotesBody
               sessionId={sessionId}
-              repo={repo}
-              onRepo={(r) => openSessionNotes(sessionId, r)}
+              scope={scope}
+              onScope={(next) => openSessionNotes(sessionId, next)}
               onClose={close}
               autoFocus
             />
@@ -113,29 +118,37 @@ export function SessionNotesPanel() {
 }
 
 /** A session's notes, rendered or in the editor, for the panel and for a
- * tab. Esc leaves the editor, or calls `onClose` outside it. A session in a
- * git repo switches between its own note and the one its repo's sessions
- * share: `repo` and `onRepo` hold that choice, else the notes keep it. */
+ * tab. Esc leaves the editor, or calls `onClose` outside it. The notes switch
+ * between the session's own note, the one its repo's sessions share (in a
+ * git repo) and the window's profile's: `scope` and `onScope` hold that
+ * choice, else the notes keep it. */
 export function NotesBody({
   sessionId,
-  repo: repoProp,
-  onRepo,
+  scope: scopeProp,
+  onScope,
   onClose,
   autoFocus,
 }: {
   sessionId: string;
-  repo?: boolean;
-  onRepo?: (repo: boolean) => void;
+  scope?: NoteScope;
+  onScope?: (scope: NoteScope) => void;
   onClose?: () => void;
   autoFocus: boolean;
 }) {
   const sessions = useSessions((s) => s.sessions);
   const repoMain = sessions.find((s) => s.id === sessionId)?.repoMain;
-  const [ownRepo, setOwnRepo] = useState(false);
-  const repo = (repoProp ?? ownRepo) && !!repoMain;
-  const setRepo = onRepo ?? setOwnRepo;
-  // The note on show: the session's own, or the one its repo's sessions share.
-  const noteId = repo ? repoNoteId(repoMain!) : sessionId;
+  const profileId = useProfiles((s) => s.currentId);
+  const profileName = useProfileName();
+  const [ownScope, setOwnScope] = useState<NoteScope>("session");
+  const asked = scopeProp ?? ownScope;
+  const scope = asked === "repo" && !repoMain ? "session" : asked;
+  const setScope = onScope ?? setOwnScope;
+  const noteId =
+    scope === "repo"
+      ? repoNoteId(repoMain!)
+      : scope === "profile"
+        ? profileNoteId(profileId)
+        : sessionId;
   const text = useNotes((s) => s.notes[noteId] ?? "");
   const parts = useNoteParts(sessionId);
   const setNote = useNotes((s) => s.setNote);
@@ -153,9 +166,12 @@ export function NotesBody({
   // The [[ link being typed, offered session names to complete it with.
   const [link, setLink] = useState<{ start: number; query: string } | null>(null);
   const [pick, setPick] = useState(0);
-  const name = repo
-    ? repoName(repoMain!)
-    : (sessions.find((s) => s.id === sessionId)?.name ?? "Notes");
+  const name =
+    scope === "repo"
+      ? repoName(repoMain!)
+      : scope === "profile"
+        ? profileName
+        : (sessions.find((s) => s.id === sessionId)?.name ?? "Notes");
   const { nodes } = useNoteGraph();
   const query = link?.query.trim().toLowerCase();
   const names =
@@ -393,27 +409,26 @@ export function NotesBody({
       )}
 
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2">
-        {repoMain && (
-          <div role="group" aria-label="Whose notes" className="flex shrink-0">
-            {(
-              [
-                [false, "Session"],
-                [true, "Repo"],
-              ] as const
-            ).map(([r, label]) => (
-              <Button
-                key={label}
-                variant="ghost"
-                size="sm"
-                aria-pressed={repo === r}
-                onClick={() => setRepo(r)}
-                className={cn("h-7 px-2", repo === r && "bg-accent text-accent-foreground")}
-              >
-                {label}
-              </Button>
-            ))}
-          </div>
-        )}
+        <div role="group" aria-label="Whose notes" className="flex shrink-0">
+          {(
+            [
+              ["session", "Session"],
+              ...(repoMain ? ([["repo", "Repo"]] as const) : []),
+              ["profile", "Profile"],
+            ] as const
+          ).map(([id, label]) => (
+            <Button
+              key={id}
+              variant="ghost"
+              size="sm"
+              aria-pressed={scope === id}
+              onClick={() => setScope(id)}
+              className={cn("h-7 px-2", scope === id && "bg-accent text-accent-foreground")}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
         <Backlinks noteId={noteId} />
         {!editing && (
           <div className="ml-auto flex">
@@ -534,21 +549,20 @@ function CodeBlock({ text, owner }: { text: string; owner: string }) {
   );
 }
 
-// Another session's notes shown in place, editable through its checkboxes.
+// Another note shown in place, editable through its checkboxes.
 // One level deep: embeds inside it show as plain links.
 function Embed({ target, owner }: { target: string; owner: string }) {
-  const sessions = useSessions((s) => s.sessions);
-  const session = resolveWikilink(sessions, target);
-  const text = useNotes((s) => (session ? s.notes[session.id] : undefined));
+  const node = resolveWikilink(useNoteNodes(), target);
+  const text = useNotes((s) => (node ? s.notes[node.id] : undefined));
   const setNote = useNotes((s) => s.setNote);
-  const openSessionNotes = useUI((s) => s.openSessionNotes);
   const parts = useNoteParts(owner, true);
+  const id = node?.id;
 
   useEffect(() => {
-    if (session) void useNotes.getState().loadNote(session.id);
-  }, [session]);
+    if (id) void useNotes.getState().loadNote(id);
+  }, [id]);
 
-  if (!session) {
+  if (!node) {
     return (
       <p className="text-muted-foreground">
         {parts.wikilink({ t: "wikilink", v: target, target })}
@@ -557,21 +571,21 @@ function Embed({ target, owner }: { target: string; owner: string }) {
   }
   return (
     <section
-      aria-label={`Notes of ${session.name}`}
+      aria-label={`Notes of ${node.label}`}
       className="rounded-md border border-border p-3"
     >
       <button
         type="button"
-        onClick={() => openSessionNotes(session.id)}
+        onClick={node.open}
         className="mb-2 text-xs font-semibold text-violet-600 dark:text-violet-400"
       >
-        {session.name}
+        {node.label}
       </button>
       <Markdown
         source={text ?? ""}
         empty="No notes yet."
         notes={parts}
-        onToggle={(line) => text && setNote(session.id, toggleTask(text, line))}
+        onToggle={(line) => text && setNote(node.id, toggleTask(text, line))}
       />
     </section>
   );
@@ -584,6 +598,7 @@ function useNoteParts(owner: string, embedded = false): NoteParts {
   const sessions = useSessions((s) => s.sessions);
   const openSessionNotes = useUI((s) => s.openSessionNotes);
   const openPaletteWith = useUI((s) => s.openPaletteWith);
+  const profileName = useProfileName();
   const parts: NoteParts = {
     embed: (target) =>
       embedded ? (
@@ -603,6 +618,25 @@ function useNoteParts(owner: string, embedded = false): NoteParts {
       </button>
     ),
     wikilink: (s) => {
+      // [[profile:name]] opens this window's profile's note.
+      const profileLink = /^profile:/i.exec(s.target)
+        ? s.target.slice(8).trim().toLowerCase()
+        : null;
+      if (profileLink !== null && profileLink === profileName.toLowerCase()) {
+        return (
+          <a
+            href="#"
+            title={`Notes of the ${profileName} profile`}
+            onClick={(e) => {
+              e.preventDefault();
+              openSessionNotes(owner, "profile");
+            }}
+            className="text-violet-600 underline underline-offset-2 dark:text-violet-400"
+          >
+            {s.v}
+          </a>
+        );
+      }
       // [[repo:name]] opens the repo note through any of its sessions.
       const repoLink = /^repo:/i.exec(s.target)
         ? s.target.slice(5).trim().toLowerCase()
@@ -618,7 +652,7 @@ function useNoteParts(owner: string, embedded = false): NoteParts {
               title={`Notes of the ${repoName(via.repoMain!)} repo`}
               onClick={(e) => {
                 e.preventDefault();
-                openSessionNotes(via.id, true);
+                openSessionNotes(via.id, "repo");
               }}
               className="text-violet-600 underline underline-offset-2 dark:text-violet-400"
             >
@@ -654,4 +688,9 @@ function useNoteParts(owner: string, embedded = false): NoteParts {
     },
   };
   return parts;
+}
+
+/** The name of this window's profile. */
+function useProfileName(): string {
+  return useProfiles((s) => s.profiles.find((p) => p.id === s.currentId)?.name ?? "Default");
 }

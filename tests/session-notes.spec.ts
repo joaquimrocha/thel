@@ -552,4 +552,44 @@ test("sessions of one repo share its repo note", async ({ page }) => {
   await input.fill("n:friday");
   await hit.click();
   await expect(panel.getByText("thel repo · shared by its sessions")).toBeVisible();
+
+  // ![[repo:thel]] shows the repo note in place.
+  await panel.getByRole("button", { name: "Close" }).click();
+  await openNotes(page, row("scratch"));
+  await panel.getByRole("button", { name: "Edit" }).click();
+  await panel.getByRole("textbox").fill("![[repo:thel]]");
+  await panel.getByRole("button", { name: "Save" }).click();
+  const embed = panel.getByRole("region", { name: "Notes of thel repo" });
+  await expect(embed.getByText("release on friday")).toBeVisible();
+});
+
+test("the window's sessions share its profile note", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+
+  await openNotes(page, rows(page).nth(0));
+  await panel.getByRole("button", { name: "Profile" }).click();
+  await expect(panel.getByText("Default profile · shared by this window's sessions")).toBeVisible();
+  await panel.getByRole("textbox").fill("ssh keys rotate in march");
+  await panel.getByRole("button", { name: "Save" }).click();
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  // Another session reaches it from its footer and through a link.
+  await openNotes(page, rows(page).nth(1));
+  await panel.getByRole("textbox").fill("see [[profile:Default]]");
+  await panel.getByRole("button", { name: "Save" }).click();
+  await panel.getByRole("link", { name: "profile:Default" }).click();
+  await expect(panel.getByText("ssh keys rotate in march")).toBeVisible();
+
+  await panel.getByRole("button", { name: "Graph" }).click();
+  const graph = panel.getByRole("img", { name: "Graph of linked notes" });
+  await expect(graph.getByRole("button", { name: "Default profile" })).toBeVisible();
+  await panel.getByRole("button", { name: "Close" }).click();
+
+  await page.keyboard.press("Control+Shift+P");
+  await page.getByPlaceholder("Type a command or search sessions...").fill("n:rotate");
+  await page.getByRole("option", { name: /Default profile/ }).click();
+  await expect(panel.getByText("Default profile · shared by this window's sessions")).toBeVisible();
 });

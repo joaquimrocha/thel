@@ -4,6 +4,7 @@ import { WebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { type Store } from "@tauri-apps/plugin-store";
 import { copyLayoutToProfile } from "@/lib/persistence";
 import { load } from "@/lib/storeFile";
+import { useNotes } from "@/store/notes";
 
 // A profile is a named set of sessions. Each profile is shown in its own OS
 // window; the default profile lives in the main window and needs no setup.
@@ -304,10 +305,12 @@ export const useProfiles = create<ProfilesState>((set, get) => ({
     // can't be left blank.
     const finalName = trimmed || (id === "default" ? DEFAULT_PROFILE.name : "");
     if (!finalName || profileNameTaken(get().profiles, finalName, id)) return;
+    const old = get().profiles.find((p) => p.id === id)?.name;
     const profiles = get().profiles.map((p) =>
       p.id === id ? { ...p, name: finalName } : p,
     );
     set({ profiles });
+    if (old && old !== finalName) useNotes.getState().renameLinks(`profile:${old}`, `profile:${finalName}`);
     await persistProfiles(profiles);
   },
 

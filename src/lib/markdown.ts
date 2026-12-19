@@ -350,9 +350,11 @@ export function resolveWikilink<S extends { id: string; name: string }>(
   sessions: S[],
   target: string,
 ): S | undefined {
-  const name = target.toLowerCase();
+  // The note renders [[repo: x]] as [[repo:x]].
+  const bare = target.replace(/^(repo|profile):\s+/i, "$1:");
+  const name = bare.toLowerCase();
   return (
-    sessions.find((s) => s.id === target) ??
+    sessions.find((s) => s.id === bare) ??
     sessions.find((s) => s.name.trim().toLowerCase() === name)
   );
 }
@@ -391,6 +393,7 @@ export function wikilinkQuery(
   caret: number,
 ): { start: number; query: string } | null {
   const lineStart = value.lastIndexOf("\n", caret - 1) + 1;
+  if (caret < 2) return null;
   const open = value.lastIndexOf("[[", caret - 2);
   if (open < lineStart) return null;
   const query = value.slice(open + 2, caret);
@@ -406,7 +409,9 @@ export function completeWikilink(
   name: string,
 ): { value: string; caret: number } {
   const after = value.slice(caret);
-  const rest = after.startsWith("]]") ? after.slice(2) : after;
+  // The rest of the link's old name, when the caret was inside one.
+  const old = after.match(/^[^[\]|\n]*\]\]/);
+  const rest = old ? after.slice(old[0].length) : after;
   return {
     value: `${value.slice(0, start)}${name}]]${rest}`,
     caret: start + name.length + 2,

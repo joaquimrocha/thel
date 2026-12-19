@@ -104,6 +104,7 @@ test("a link in a Markdown file resolves against the file's folder", () => {
   const from = "/work/app/docs/README.md";
   expect(linkTarget(from, "https://x.dev/a")).toEqual({ url: "https://x.dev/a" });
   expect(linkTarget(from, "guide.md#start")).toEqual({ path: "/work/app/docs/guide.md" });
+  expect(linkTarget(from, "100%.md")).toEqual({ path: "/work/app/docs/100%.md" });
   expect(linkTarget(from, "../src/a%20b.ts")).toEqual({ path: "/work/app/src/a b.ts" });
   expect(linkTarget(from, "/etc/x.md")).toEqual({ path: "/etc/x.md" });
   expect(linkTarget(from, "file:///tmp/y.md")).toEqual({ path: "/tmp/y.md" });

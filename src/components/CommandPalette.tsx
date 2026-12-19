@@ -23,7 +23,8 @@ import { useUI } from "@/store/ui";
 import { showShortcuts } from "@/lib/views";
 import { SHORTCUTS } from "@/lib/keymap";
 import { shortcutLabel } from "@/store/keybindings";
-import { useNotes, reposOf } from "@/store/notes";
+import { useNotes, reposOf, profileNoteId, type NoteScope } from "@/store/notes";
+import { useProfiles } from "@/store/profiles";
 import { matchingLine } from "@/lib/markdown";
 
 interface Props {
@@ -83,6 +84,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
   // Always mounted, so a closed palette must not re-render on every store change.
   const sessions = useSessions((s) => (open ? s.sessions : NO_SESSIONS));
   const setActiveSession = useSessions((s) => s.setActiveSession);
+  const activeSessionId = useSessions((s) => s.activeSessionId);
   const setActiveTerminal = useSessions((s) => s.setActiveTerminal);
   const openNewSession = useUI((s) => s.openNewSession);
   const openSettings = useUI((s) => s.openSettings);
@@ -97,6 +99,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
     const { loadNote } = useNotes.getState();
     for (const s of sessions) void loadNote(s.id);
     for (const r of reposOf(sessions)) void loadNote(r.noteId);
+    void loadNote(profileNoteId(useProfiles.getState().currentId));
   }, [sessions]);
 
   const run = (fn: () => void) => {
@@ -115,16 +118,24 @@ export function CommandPalette({ open, onOpenChange }: Props) {
   const noteHits = term
     ? sessions.flatMap((s) => {
         const line = matchingLine(notes[s.id] ?? "", term);
-        return line ? [{ key: s.id, name: s.name, session: s, repo: false, line }] : [];
+        return line ? [{ key: s.id, name: s.name, session: s, scope: "session" as NoteScope, line }] : [];
       })
     : [];
-  // Repo notes only under n:, so a plain search stays about sessions.
+  // Repo and profile notes only under n:, so a plain search stays about
+  // sessions. A profile note opens through the active session.
   if (term && active?.key === "notes") {
     for (const r of reposOf(sessions)) {
       const line = matchingLine(notes[r.noteId] ?? "", term);
       if (line) {
-        noteHits.push({ key: r.noteId, name: `${r.name} repo`, session: r.via, repo: true, line });
+        noteHits.push({ key: r.noteId, name: `${r.name} repo`, session: r.via, scope: "repo", line });
       }
+    }
+    const { profiles, currentId } = useProfiles.getState();
+    const via = sessions.find((s) => s.id === activeSessionId) ?? sessions[0];
+    const line = matchingLine(notes[profileNoteId(currentId)] ?? "", term);
+    if (via && line) {
+      const name = profiles.find((p) => p.id === currentId)?.name ?? "Default";
+      noteHits.push({ key: profileNoteId(currentId), name: `${name} profile`, session: via, scope: "profile", line });
     }
   }
   const show = (key: SectionKey) => !active || active.key === key;
@@ -287,7 +298,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
               heading={<GroupHeading title="Notes" prefix="n:" />}
               className="px-1 py-1 text-xs text-muted-foreground [&_[cmdk-group-heading]]:px-2 [&_[cmdk-group-heading]]:py-1.5"
             >
-              {noteHits.map(({ key, name, session, repo, line }) => (
+              {noteHits.map(({ key, name, session, scope, line }) => (
                 <Item
                   key={key}
                   value={`note ${key}`}
@@ -295,7 +306,7 @@ export function CommandPalette({ open, onOpenChange }: Props) {
                   onSelect={() =>
                     run(() => {
                       setActiveSession(session.id);
-                      openSessionNotes(session.id, repo);
+                      openSessionNotes(session.id, scope);
                     })
                   }
                 >
