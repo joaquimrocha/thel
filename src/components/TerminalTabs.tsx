@@ -1,5 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
+  ChevronLeft,
+  ChevronRight,
   X,
   Plus,
   SplitSquareHorizontal,
@@ -54,6 +56,29 @@ import {
 import { EditableLabel } from "./EditableLabel";
 import { StatusDot, terminalDotState } from "./StatusDot";
 import { ActionTooltip } from "./ActionTooltip";
+
+// What one side of the strip hides: whether any tab, and the most urgent
+// state among the hidden tabs, with the tab nearest the edge in that state.
+interface Edge {
+  hidden: boolean;
+  state?: EdgeState;
+  target?: string;
+}
+// Running is left out: nearly every terminal is running, so an arrow tinted
+// for it would say nothing.
+type EdgeState = "attention" | "busy";
+const EDGE_RANK: EdgeState[] = ["attention", "busy"];
+const EDGE_TINT: Record<EdgeState, string> = {
+  attention: "bg-blue-500/15 text-blue-500 hover:bg-blue-500/25 hover:text-blue-500",
+  busy: "bg-amber-500/15 text-amber-600 hover:bg-amber-500/25 hover:text-amber-600 dark:text-amber-500 dark:hover:text-amber-500",
+};
+const EDGE_LABEL: Record<EdgeState, string> = {
+  attention: "a tab that needs attention",
+  busy: "a working tab",
+};
+const NO_EDGE: Edge = { hidden: false };
+const sameEdge = (a: Edge, b: Edge) =>
+  a.hidden === b.hidden && a.state === b.state && a.target === b.target;
 
 // One split column's tab strip: its terminals plus the new-terminal and split
 // controls that act on this column.
@@ -111,6 +136,119 @@ export function TerminalTabs({
     if (left < strip.scrollLeft) strip.scrollLeft = left;
     else if (right > strip.scrollLeft + strip.clientWidth)
       strip.scrollLeft = right - strip.clientWidth;
+  };
+
+  // The tabs scrolled out of view on each side, so an edge arrow can show
+  // them and take on the colour of the most urgent one's dot.
+  const [edges, setEdges] = useState<{ left: Edge; right: Edge }>({
+    left: NO_EDGE,
+    right: NO_EDGE,
+  });
+  const measureEdges = () => {
+    const strip = stripRef.current;
+    if (!strip) return;
+    const states = new Map(
+      group.terminals.map((t) => [t.id, t.view ? undefined : terminalDotState(t)]),
+    );
+    const from = strip.scrollLeft;
+    const to = from + strip.clientWidth;
+    const left: Edge = { hidden: false };
+    const right: Edge = { hidden: false };
+    // Nearest the edge wins a tie: walking left to right, the left side keeps
+    // overwriting and the right side keeps its first.
+    const note = (edge: Edge, id: string, nearer: boolean) => {
+      edge.hidden = true;
+      const state = states.get(id);
+      if (!EDGE_RANK.includes(state as EdgeState)) return;
+      const rank = EDGE_RANK.indexOf(state as EdgeState);
+      const held = edge.state ? EDGE_RANK.indexOf(edge.state) : EDGE_RANK.length;
+      if (rank < held || (rank === held && nearer)) {
+        edge.state = state as EdgeState;
+        edge.target = id;
+      }
+    };
+    for (const el of strip.querySelectorAll<HTMLElement>("[data-tab-id]")) {
+      const id = el.dataset.tabId!;
+      if (el.offsetLeft < from - 1) note(left, id, true);
+      else if (el.offsetLeft + el.offsetWidth > to + 1) note(right, id, false);
+    }
+    setEdges((e) =>
+      sameEdge(e.left, left) && sameEdge(e.right, right) ? e : { left, right },
+    );
+  };
+  const measureRef = useRef(measureEdges);
+  measureRef.current = measureEdges;
+  const stateKey = group.terminals
+    .map((t) => `${t.id}:${t.view ? "" : terminalDotState(t)}`)
+    .join(",");
+  useLayoutEffect(() => measureRef.current(), [stateKey]);
+
+  // A vertical wheel scrolls the strip sideways, since its scrollbar is
+  // hidden. Not passive, unlike React's onWheel: WebKitGTK scrolls on its own
+  // thread for passive listeners, and that ignores a vertical wheel here.
+  useEffect(() => {
+    const strip = stripRef.current;
+    if (!strip) return;
+    const onWheel = (e: WheelEvent) => {
+      if (strip.scrollWidth <= strip.clientWidth) return;
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!d) return;
+      e.preventDefault();
+      const unit =
+        e.deltaMode === WheelEvent.DOM_DELTA_LINE
+          ? 16
+          : e.deltaMode === WheelEvent.DOM_DELTA_PAGE
+            ? strip.clientWidth
+            : 1;
+      strip.scrollLeft += d * unit;
+    };
+    const measure = () => measureRef.current();
+    const resized = new ResizeObserver(measure);
+    resized.observe(strip);
+    strip.addEventListener("wheel", onWheel, { passive: false });
+    strip.addEventListener("scroll", measure, { passive: true });
+    return () => {
+      resized.disconnect();
+      strip.removeEventListener("wheel", onWheel);
+      strip.removeEventListener("scroll", measure);
+    };
+  }, []);
+
+  // An edge arrow goes to the hidden tab its colour is for, else a strip's
+  // width further.
+  const scrollSide = (side: -1 | 1) => {
+    const strip = stripRef.current;
+    if (!strip) return;
+    const target = (side < 0 ? edges.left : edges.right).target;
+    if (target) revealTab(target);
+    else strip.scrollLeft += side * strip.clientWidth * 0.8;
+  };
+  const edgeButton = (side: -1 | 1) => {
+    const edge = side < 0 ? edges.left : edges.right;
+    // Both arrows stay while the strip overflows, the spent one disabled: an
+    // arrow that vanished would slide a tab's close button under the pointer.
+    if (!edges.left.hidden && !edges.right.hidden) return null;
+    const Icon = side < 0 ? ChevronLeft : ChevronRight;
+    const dir = side < 0 ? "left" : "right";
+    const label = edge.state
+      ? `Show ${EDGE_LABEL[edge.state]}, to the ${dir}`
+      : `Scroll tabs ${dir}`;
+    return (
+      <ActionTooltip label={label}>
+        <Button
+          variant="ghost"
+          size="icon"
+          data-testid={`tabs-${dir}`}
+          data-state={edge.state}
+          aria-label={label}
+          disabled={!edge.hidden}
+          onClick={() => scrollSide(side)}
+          className={cn("size-7 shrink-0", edge.state && EDGE_TINT[edge.state])}
+        >
+          <Icon className="size-4" />
+        </Button>
+      </ActionTooltip>
+    );
   };
 
   // FLIP: whenever the tab order changes, slide each tab from its previous
@@ -298,15 +436,8 @@ export function TerminalTabs({
           </Button>
         </ActionTooltip>
       )}
+      {edgeButton(-1)}
       <div
-        // Vertical wheel scrolls the strip horizontally, since the scrollbar is
-        // hidden and a plain mouse can't scroll a horizontal container otherwise.
-        onWheel={(e) => {
-          const el = e.currentTarget;
-          if (el.scrollWidth > el.clientWidth && e.deltaY !== 0) {
-            el.scrollLeft += e.deltaY;
-          }
-        }}
         ref={stripRef}
         onDragOver={(e) => e.preventDefault()}
         onDrop={onStripDrop}
@@ -502,6 +633,7 @@ export function TerminalTabs({
           </ContextMenu>
         ))}
       </div>
+      {edgeButton(1)}
     </div>
   );
 }
