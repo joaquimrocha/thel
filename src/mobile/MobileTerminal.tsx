@@ -51,8 +51,9 @@ function storedFontSize(): number {
  * words already there, to correct them or put in a suggestion, and xterm
  * then sends the wrong part of the box, old lines included. Here each change
  * to the box goes out as the edit that makes it: DELs, then the new text.
- * `forget` empties the box once something else is sent, such as Enter or a
- * key bar key, since the box then no longer matches the line. Null on a
+ * `forget` empties the box once something else is sent, such as Enter, a
+ * key bar key or a Ctrl combo, since the box then no longer matches the
+ * line. Null on a
  * screen with a mouse, where xterm's own handling is kept. */
 function touchKeyboard(el: HTMLElement, t: Terminal, type: (data: string) => void) {
   const box = t.textarea;
@@ -100,12 +101,24 @@ function touchKeyboard(el: HTMLElement, t: Terminal, type: (data: string) => voi
   el.addEventListener("keydown", onKey, true);
   el.addEventListener("keyup", onKeyUp, true);
   handlers.push(["keydown", onKey as (e: Event) => void], ["keyup", onKeyUp]);
+  let refocusing = false;
   return {
     forget: () => {
-      if (composing) return;
+      // The keyboard app would go on composing the old word; leaving the
+      // box ends that.
+      if (composing) {
+        composing = false;
+        refocusing = true;
+        box.blur();
+        box.focus();
+        refocusing = false;
+      }
       box.value = "";
       sent = "";
     },
+    /** Whether forget is moving the focus, whose reports the program must
+     * not get. */
+    refocusing: () => refocusing,
     dispose: () => handlers.forEach(([name, h]) => el.removeEventListener(name, h, true)),
   };
 }
@@ -263,16 +276,27 @@ export function MobileTerminal({
       if (ws?.readyState === WebSocket.OPEN) ws.send(encoder.encode(data));
     };
     const ctrled = (d: string) => {
-      if (ctrlRef.current === "off") return d;
+      // Focus reports come from xterm on a refocus, not from the user.
+      if (ctrlRef.current === "off" || d === "\x1b[I" || d === "\x1b[O") return d;
       if (ctrlRef.current === "once") toggleCtrl("off");
       return withCtrl(d);
     };
-    const keyboard = touchKeyboard(el, t, (d) => raw(ctrled(d)));
+    // Typing here skips xterm's input path, which is what scrolls to the
+    // bottom on input.
+    const keyboard = touchKeyboard(el, t, (d) => {
+      t.scrollToBottom();
+      const out = ctrled(d);
+      raw(out);
+      // The box holds the letter, the line doesn't.
+      if (out !== d) keyboard?.forget();
+    });
     send.current = (data) => {
       keyboard?.forget();
       raw(data);
     };
-    const onData = t.onData((d) => send.current(ctrled(d)));
+    const onData = t.onData((d) => {
+      if (!keyboard?.refocusing()) send.current(ctrled(d));
+    });
     // On a desktop browser Ctrl+Shift+C copies the selection and
     // Ctrl+Shift+V pastes, as in thel's window: the browser's paste event
     // reaches the terminal, and plain Ctrl+C stays an interrupt.
@@ -281,6 +305,7 @@ export function MobileTerminal({
       if (e.code === "KeyC") {
         const text = t.getSelection();
         if (text) void navigator.clipboard?.writeText(text).catch(() => {});
+        e.preventDefault();
         return false;
       }
       return e.code !== "KeyV";
@@ -357,6 +382,17 @@ export function MobileTerminal({
     if (term.current) term.current.options.theme = schemeOf(look);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the scheme id is what matters
   }, [scheme]);
+
+  // A desktop pane follows the window's font; the phone keeps its own size.
+  const paneFont = pane ? look?.fontSize : undefined;
+  const paneFamily = pane ? look?.fontFamily : undefined;
+  useEffect(() => {
+    const t = term.current;
+    if (!t || !pane) return;
+    t.options.fontSize = paneFont ?? PANE_FONT_SIZE;
+    t.options.fontFamily = `${paneFamily ? `${paneFamily}, ` : ""}ui-monospace, Menlo, monospace, "thel Symbols"`;
+    refitRef.current();
+  }, [pane, paneFont, paneFamily]);
 
   // Ctrl applies to the key bar's keys too, as to typed ones.
   const press = (data: string | (() => string)) => {
@@ -447,7 +483,14 @@ export function MobileTerminal({
       <div
         className="relative h-full min-h-0 w-full"
         style={{ background: schemeOf(look).background }}
-        onClick={() => term.current?.focus()}
+        // A blur and refocus only brings back a touch keyboard; with a mouse
+        // it would send the program a focus-out and focus-in per click.
+        onClick={() => {
+          const t = term.current;
+          if (!t) return;
+          if (matchMedia("(pointer: coarse)").matches) showKeyboard(t);
+          else t.focus();
+        }}
       >
         <div ref={box} className="absolute inset-0 p-1" />
         {downNote}
@@ -663,6 +706,31 @@ export function MobileTerminal({
 // chrome, not a keyboard.
 const KEYBOARD_MIN_PX = 80;
 
+// The tallest visible area seen at the current width: the page with no
+// keyboard. Chrome shrinks the whole window for its keyboard, so comparing
+// with the window's height alone can't tell.
+let tallest = { width: 0, height: 0 };
+function keyboardShown(): boolean {
+  const height = window.visualViewport?.height ?? window.innerHeight;
+  if (window.innerWidth !== tallest.width) tallest = { width: window.innerWidth, height: 0 };
+  tallest.height = Math.max(tallest.height, height);
+  return height < tallest.height - KEYBOARD_MIN_PX;
+}
+if (typeof window !== "undefined") {
+  keyboardShown();
+  window.visualViewport?.addEventListener("resize", keyboardShown);
+}
+
+/** Focuses `t` and brings back an on-screen keyboard the user put away.
+ * Hiding the keyboard leaves the terminal focused, and focusing it again
+ * then does nothing, so a hidden keyboard costs a blur first. Only when
+ * hidden: the blur would make an open keyboard flicker. */
+function showKeyboard(t: Terminal) {
+  const box = t.textarea;
+  if (box && document.activeElement === box && !keyboardShown()) box.blur();
+  t.focus();
+}
+
 /** Keeps the terminal and its keys above the on-screen keyboard where the
  * browser lays the page out under it, as Safari does: Chrome resizes the
  * page itself (interactive-widget in mobile.html). Returns the style that
@@ -807,9 +875,10 @@ function touchScroll(el: HTMLElement, t: Terminal): () => void {
     e.stopPropagation();
   };
   const onEnd = (e: TouchEvent) => {
-    if (!dragged && scrolls()) {
-      t.focus();
-      return settle();
+    if (!dragged) {
+      showKeyboard(t);
+      if (scrolls()) settle();
+      return;
     }
     // A finger that stopped before lifting doesn't fling.
     const from = samples[0];
@@ -835,12 +904,14 @@ function touchScroll(el: HTMLElement, t: Terminal): () => void {
   el.addEventListener("touchstart", onStart, active);
   el.addEventListener("touchmove", onMove, active);
   el.addEventListener("touchend", onEnd, passive);
+  el.addEventListener("touchcancel", settle, passive);
   return () => {
     stop();
     rendered.dispose();
     el.removeEventListener("touchstart", onStart, active);
     el.removeEventListener("touchmove", onMove, active);
     el.removeEventListener("touchend", onEnd, passive);
+    el.removeEventListener("touchcancel", settle, passive);
   };
 }
 

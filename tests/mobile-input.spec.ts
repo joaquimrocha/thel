@@ -97,6 +97,36 @@ test("a key with a key code, as from a hardware keyboard, goes out once", async 
   expect(await sent(page)).toBe("pwd\rcd");
 });
 
+const boxText = (page: Page) =>
+  page.evaluate(() => (document.querySelector(".xterm-helper-textarea") as HTMLTextAreaElement).value);
+
+test("a key bar key mid-word starts the keyboard's next word afresh", async ({ page }) => {
+  await openTerminal(page);
+  await androidType(page, [{ value: "l" }, { value: "ls" }]);
+  await page.getByRole("button", { name: "Tab" }).click();
+  expect(await boxText(page)).toBe("");
+  await androidType(page, [{ value: "c" }, { value: "cd", end: true }]);
+  expect(await sent(page)).toBe("ls\tcd");
+});
+
+test("starting the next word afresh sends no focus reports", async ({ page }) => {
+  await openTerminal(page);
+  await page.evaluate(() => (window as unknown as { __out: (s: string) => void }).__out("\x1b[?1004h"));
+  await androidType(page, [{ value: "l" }, { value: "ls" }]);
+  await page.getByRole("button", { name: "Tab" }).click();
+  await androidType(page, [{ value: "c" }, { value: "cd", end: true }]);
+  // xterm reports the focus once, when the program turns reports on.
+  expect(JSON.stringify(await sent(page))).toBe(JSON.stringify("\x1b[Ils\tcd"));
+});
+
+test("a letter typed with Ctrl leaves the keyboard's box empty", async ({ page }) => {
+  await openTerminal(page);
+  await page.getByRole("button", { name: "Ctrl" }).click();
+  await androidType(page, [{ value: "c", end: true }]);
+  expect(await sent(page)).toBe("\x03");
+  expect(await boxText(page)).toBe("");
+});
+
 // Drags one finger over the terminal by `dy` px, + up, in `steps` moves.
 async function drag(page: Page, dy: number, steps: number) {
   await page.evaluate(
@@ -207,6 +237,31 @@ test("a tap on the terminal brings the keyboard back", async ({ page }) => {
     return document.activeElement === box;
   });
   expect(focused).toBe(true);
+});
+
+// Putting the keyboard away leaves the text box focused, where a plain
+// focus() would do nothing. The tap has to focus it afresh, in the shell's
+// screen and in a full-screen program's.
+test("a tap brings back a keyboard put away while the terminal kept focus", async ({ page }) => {
+  await openTerminal(page);
+  const tap = () =>
+    page.evaluate(() => {
+      const box = document.querySelector<HTMLTextAreaElement>(".xterm-helper-textarea")!;
+      let refocused = false;
+      box.addEventListener("blur", () => box.addEventListener("focus", () => (refocused = true), { once: true }), {
+        once: true,
+      });
+      const el = document.querySelector(".xterm-screen")!;
+      const at = [new Touch({ identifier: 1, target: el, clientX: 100, clientY: 300, pageX: 100, pageY: 300 })];
+      el.dispatchEvent(new TouchEvent("touchstart", { touches: at, changedTouches: at, bubbles: true, cancelable: true }));
+      el.dispatchEvent(new TouchEvent("touchend", { touches: [], changedTouches: at, bubbles: true, cancelable: true }));
+      return refocused && document.activeElement === box;
+    });
+  expect(await tap()).toBe(true);
+  await page.evaluate(() => (window as unknown as { __out: (s: string) => void }).__out("\x1b[?1049h"));
+  // A touch right after the first tap's settling would count as stopping a fling.
+  await page.waitForTimeout(300);
+  expect(await tap()).toBe(true);
 });
 
 test("the image button sends the picked image for the terminal", async ({ page }) => {
