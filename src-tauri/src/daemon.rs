@@ -2266,8 +2266,9 @@ impl Daemon {
                 Ok(Reply { terminal: Some(terminal), ..Reply::default() })
             }
             Request::List { all } => {
-                let alive: std::collections::HashSet<String> =
-                    self.tabs.lock().keys().cloned().collect();
+                let running: HashMap<String, TerminalInfo> =
+                    self.terminals().into_iter().map(|t| (t.id.clone(), t)).collect();
+                let alive = running.keys().cloned().collect();
                 let dir = self.directory.lock();
                 let mut sessions = crate::session::list(&dir, &alive, self.adopts.lock().iter().map(|(a, _)| a));
                 // Without asking, a sandboxed program sees only its own session
@@ -2279,6 +2280,15 @@ impl Daemon {
                         (l.id.is_some() && l.id.as_deref() == own)
                             || l.terminals.iter().any(|t| started.get(&t.id).is_some_and(|c| c == caller))
                     });
+                }
+                for t in sessions.iter_mut().flat_map(|l| &mut l.terminals) {
+                    let Some(info) = running.get(&t.id) else { continue };
+                    t.busy = info.busy;
+                    // A title can show what a program works on, so like the
+                    // screen of another terminal it takes a yes.
+                    if !sandboxed || all || t.id == caller {
+                        t.title = Some(info.title.clone());
+                    }
                 }
                 Ok(Reply { sessions, ..Reply::default() })
             }
@@ -5731,13 +5741,26 @@ mod tests {
             name: "dev".into(),
             terminals: vec![dev.clone()],
         });
-        assert_eq!(names(d.session(&peer, Request::List { all: false })), ["api", "dev"]);
+        for (id, title) in [("caller", "mine"), (&dev, "theirs")] {
+            let shared = d.tabs.lock()[id].shared.clone();
+            let mut sh = shared.lock();
+            sh.parser.process(format!("\x1b]2;{title}\x07").as_bytes());
+            sh.busy = id == dev;
+        }
+        fn titles(r: &Reply) -> Vec<(&str, Option<&str>, bool)> {
+            r.sessions.iter().flat_map(|l| &l.terminals).map(|t| (t.id.as_str(), t.title.as_deref(), t.busy)).collect()
+        }
+        let listed = d.session(&peer, Request::List { all: false });
+        assert_eq!(titles(&listed), [("caller", Some("mine"), false), (&dev, None, true)]);
+        assert_eq!(names(listed), ["api", "dev"]);
 
         let waiter = ask_bg(&d, &peer, Request::List { all: true });
         let a = first_approval(&d);
-        assert_eq!(a.summary, "list every session and its terminals");
+        assert_eq!(a.summary, "list every session and its terminals, with their titles");
         d.answer(a.req, true, false);
-        assert_eq!(names(waiter.join().unwrap()), ["api", "web", "dev"]);
+        let all = waiter.join().unwrap();
+        assert_eq!(titles(&all), [("caller", Some("mine"), false), ("t2", None, false), (&dev, Some("theirs"), true)]);
+        assert_eq!(names(all), ["api", "web", "dev"]);
         d.kill(&dev);
         d.kill("caller");
         assert!(d.started.lock().is_empty());

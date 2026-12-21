@@ -8,7 +8,7 @@ after you leave.
 
 ```
 thel attach [TERMINAL]
-thel attach --list
+thel attach --list [--json]
 ```
 
 `--list` prints the running terminals, numbered, with their session name
@@ -20,6 +20,9 @@ terminal's id:
   2  api  zsh  8d03be55-c1a2-4f6b-8e9d-0a7c5b2e4f91  (busy)
   3  web  npm run dev  c71e90aa-2431-4b8e-a6d5-9f0c3e7b1a28
 ```
+
+With `--json` it prints `[{"id", "session", "title", "busy"}]` for scripts.
+`session` is null for a terminal no window has shown yet.
 
 TERMINAL picks one: a number from that list, an id or the start of one, or a
 session name when that session has one terminal. With only one terminal
