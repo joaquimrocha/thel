@@ -6,6 +6,7 @@ import {
   FileText,
   Copy,
   Waypoints,
+  Search,
   SquareTerminal,
 } from "lucide-react";
 import { pasteCheckedIntoTerminal } from "./TerminalPane";
@@ -37,6 +38,7 @@ import {
 } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 import { Markdown, type NoteParts } from "./Markdown";
+import { PageFind, inPageFind, isFindKey } from "./PageFind";
 
 // The panel's own keys, so they aren't part of the rebindable global keymap.
 const EDIT_KEYS = isMac ? "⌘⏎" : "Ctrl+Enter";
@@ -156,6 +158,8 @@ export function NotesBody({
   // What the rendered view shows: the note, its outline as a mind map, or
   // the graph of links between sessions' notes.
   const [mode, setMode] = useState<"text" | "map" | "graph">("text");
+  // Counts the requests to find, 0 while the bar is closed.
+  const [find, setFind] = useState(0);
   // The note has been read from disk, so there is something to show.
   const [ready, setReady] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
@@ -194,6 +198,7 @@ export function NotesBody({
   useEffect(() => {
     let live = true;
     setReady(false);
+    setFind(0);
     void useNotes
       .getState()
       .loadNote(noteId)
@@ -222,8 +227,8 @@ export function NotesBody({
   // their own keys work right away and they scroll with the keyboard. The
   // editor focuses itself on mount, so this only covers the rendered view.
   useEffect(() => {
-    if (autoFocus && ready && !editing) view.current?.focus();
-  }, [autoFocus, ready, editing]);
+    if (autoFocus && ready && !editing && !find) view.current?.focus();
+  }, [autoFocus, ready, editing, find]);
 
   // Esc, on the window in the capture phase, ahead of the dismissable layers.
   // Radix would otherwise decide this: a menu that has just closed can still
@@ -233,7 +238,7 @@ export function NotesBody({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (!root.current?.contains(document.activeElement)) return;
+      if (!root.current?.contains(document.activeElement) || inPageFind()) return;
       if (completing.current) setLink(null);
       else if (editor.current && useNotes.getState().notes[noteId]?.trim()) setEditing(false);
       else if (onClose) onClose();
@@ -249,6 +254,20 @@ export function NotesBody({
   // "Done" only switches to the rendered view and nothing is ever lost by
   // closing the panel mid-edit.
   const edit = (value: string) => setNote(noteId, value);
+
+  const startEditing = () => {
+    setFind(0);
+    setEditing(true);
+  };
+
+  // Matches are marked in the rendered note, so finding leaves the editor and
+  // the drawings. Edits are in the store already.
+  const openFind = () => {
+    if (!ready || !text.trim()) return;
+    setEditing(false);
+    setMode("text");
+    setFind((n) => n + 1);
+  };
 
   const trackLink = (el: HTMLTextAreaElement) => {
     const next =
@@ -328,7 +347,15 @@ export function NotesBody({
       : null;
 
   return (
-    <div ref={root} className="flex min-h-0 flex-1 flex-col">
+    <div
+      ref={root}
+      className="relative flex min-h-0 flex-1 flex-col"
+      onKeyDown={(e) => {
+        if (!isFindKey(e)) return;
+        e.preventDefault();
+        openFind();
+      }}
+    >
       {!ready ? (
         <div className="flex-1" />
       ) : editing ? (
@@ -357,7 +384,7 @@ export function NotesBody({
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
               e.preventDefault();
-              setEditing(true);
+              startEditing();
             }
           }}
           title={`${EDIT_KEYS} to edit`}
@@ -379,6 +406,18 @@ export function NotesBody({
             />
           )}
         </div>
+      )}
+
+      {find > 0 && ready && !editing && (
+        <PageFind
+          view={view}
+          request={find}
+          label="Find in this note"
+          onClose={() => {
+            setFind(0);
+            view.current?.focus();
+          }}
+        />
       )}
 
       {editing && names.length > 0 && (
@@ -432,6 +471,18 @@ export function NotesBody({
         <Backlinks noteId={noteId} />
         {!editing && (
           <div className="ml-auto flex">
+            <ActionTooltip label="Find" shortcutId="terminal-find">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Find in this note"
+                disabled={!text.trim()}
+                onClick={openFind}
+                className="size-8"
+              >
+                <Search className="size-4" />
+              </Button>
+            </ActionTooltip>
             {MODES.map(({ id, label, Icon }) => (
               <ActionTooltip key={id} label={label}>
                 <Button
@@ -439,7 +490,10 @@ export function NotesBody({
                   size="icon"
                   aria-label={label}
                   aria-pressed={mode === id}
-                  onClick={() => setMode(id)}
+                  onClick={() => {
+                    setFind(0);
+                    setMode(id);
+                  }}
                   className={cn("size-8", mode === id && "bg-accent text-accent-foreground")}
                 >
                   <Icon className="size-4" />
@@ -453,7 +507,7 @@ export function NotesBody({
             className={cn(editing && "ml-auto")}
             variant={editing ? "default" : "ghost"}
             size="sm"
-            onClick={() => setEditing((v) => !v)}
+            onClick={() => (editing ? setEditing(false) : startEditing())}
           >
             {editing ? (
               <>

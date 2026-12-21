@@ -593,3 +593,72 @@ test("the window's sessions share its profile note", async ({ page }) => {
   await page.getByRole("option", { name: /Default profile/ }).click();
   await expect(panel.getByText("Default profile · shared by this window's sessions")).toBeVisible();
 });
+
+test("Ctrl+F finds text in a note, from the editor and the mind map too", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+  const count = (text: string) => expect(panel.getByText(text, { exact: true })).toBeVisible();
+  const painted = () =>
+    page.evaluate(() => [...(CSS.highlights.get("page-find") ?? [])].map(String));
+
+  await openNotes(page, rows(page).first());
+  const editor = panel.getByPlaceholder(/first step/);
+  const input = panel.getByRole("textbox", { name: "Find in this note" });
+  await expect(editor).toBeFocused();
+  await page.keyboard.press("Control+f");
+  await expect(input).toHaveCount(0);
+
+  await editor.fill(`- [ ] deploy **the** api\n${"\nfiller\n".repeat(80)}\n- [ ] deploy the web`);
+  await page.keyboard.press("Control+f");
+  await expect(input).toBeFocused();
+  await expect(editor).toHaveCount(0);
+  await input.fill("Deploy the");
+  await count("1/2");
+  expect(await painted()).toEqual(["deploy the", "deploy the"]);
+  await input.press("Enter");
+  await count("2/2");
+  await expect(panel.getByText("deploy the web")).toBeInViewport();
+
+  // The note changing keeps the match and the place.
+  await panel.getByRole("checkbox").last().check();
+  await count("2/2");
+  await expect(panel.getByText("deploy the web")).toBeInViewport();
+
+  // Editing closes the bar and clears its marks.
+  await panel.getByRole("button", { name: "Edit" }).click();
+  await expect(input).toHaveCount(0);
+  expect(await painted()).toEqual([]);
+  await editor.fill("# Plan\n\ndeploy");
+  await panel.getByRole("button", { name: "Save" }).click();
+  await panel.getByRole("button", { name: "Mind map" }).click();
+  await page.keyboard.press("Control+Shift+F");
+  await expect(input).toBeFocused();
+  await input.fill("deploy");
+  await count("1/1");
+
+  // Esc closes the bar, then the panel.
+  await page.keyboard.press("Escape");
+  await expect(input).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+});
+
+test("find in a notes tab follows text that changes under it", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.panelsAsTabs", "1"));
+  await gotoApp(page);
+  await createSession(page);
+  await openNotes(page, rows(page).first());
+  const notes = page.locator('[data-view="notes"]');
+  await notes.getByRole("textbox").fill("- [ ] one\n- [ ] one more");
+  await page.keyboard.press("Control+f");
+  await notes.getByRole("textbox", { name: "Find in this note" }).fill("one");
+  await expect(notes.getByText("1/2", { exact: true })).toBeVisible();
+
+  // Stands in for a change from outside, such as an embedded note loading.
+  await page.evaluate(() => {
+    const p = document.querySelector('[data-view="notes"] li span span')!.firstChild as Text;
+    p.data = "none, one";
+  });
+  await expect(notes.getByText(/^\d\/3$/)).toBeVisible();
+});
