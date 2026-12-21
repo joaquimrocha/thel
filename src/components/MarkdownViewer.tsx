@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Search } from "lucide-react";
 import { Dialog, DialogPanel, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useUI } from "@/store/ui";
 import { usePrefs } from "@/store/prefs";
+import { effectiveCombo } from "@/store/keybindings";
+import { comboMatches } from "@/lib/keymap";
+import { isMac } from "@/lib/platform";
 import { openUrl } from "@/lib/pty";
 import { abbreviatePath } from "@/lib/paths";
 import { dirOf, isMarkdown, linkTarget, openFile, readMarkdown } from "@/lib/pathLinks";
 import { showMarkdown } from "@/lib/views";
 import { Markdown } from "./Markdown";
 import { OpenAsTab } from "./OpenAsTab";
+import { ActionTooltip } from "./ActionTooltip";
+import { PageFind } from "./PageFind";
 
 /** A read-only view of a Markdown file printed in a terminal, beside the
  * terminals like Notes. Links to other Markdown files open here too. */
@@ -24,7 +29,10 @@ export function MarkdownViewer() {
   useEffect(() => {
     if (!path) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || !panel.current?.contains(document.activeElement)) return;
+      const focused = document.activeElement;
+      if (e.key !== "Escape" || !panel.current?.contains(focused)) return;
+      // The find bar closes itself first.
+      if (focused?.closest("[data-page-find]")) return;
       e.preventDefault();
       e.stopPropagation();
       close();
@@ -80,6 +88,21 @@ export function MarkdownBody({
   const editor = usePrefs((s) => s.editorCommand);
   const [text, setText] = useState<{ path: string; text?: string; error?: string } | null>(null);
   const view = useRef<HTMLDivElement>(null);
+  // Counts the requests to find, 0 while the bar is closed.
+  const [find, setFind] = useState(0);
+  const openFind = () => setFind((n) => n + 1);
+  const closeFind = () => {
+    setFind(0);
+    view.current?.focus();
+  };
+  // The terminal's find shortcut, and the usual one: no program here wants it.
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    const combo = effectiveCombo("terminal-find");
+    const usual = { code: "KeyF", [isMac ? "meta" : "ctrl"]: true };
+    if (!comboMatches(e.nativeEvent, usual) && !(combo && comboMatches(e.nativeEvent, combo))) return;
+    e.preventDefault();
+    openFind();
+  };
 
   useEffect(() => {
     let live = true;
@@ -105,7 +128,10 @@ export function MarkdownBody({
 
   const shown = text?.path === path ? text : null;
   return (
-    <>
+    <div className="relative flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
+      {find > 0 && (
+        <PageFind view={view} content={shown?.text} request={find} onClose={closeFind} />
+      )}
       <div
         ref={view}
         tabIndex={-1}
@@ -122,10 +148,15 @@ export function MarkdownBody({
         {inTab && (
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{abbreviatePath(path)}</span>
         )}
+        <ActionTooltip label="Find" shortcutId="terminal-find">
+          <Button variant="ghost" size="icon" className="size-8" aria-label="Find in this file" onClick={openFind}>
+            <Search className="size-4" />
+          </Button>
+        </ActionTooltip>
         <Button variant="ghost" size="sm" onClick={() => void openFile(path, dirOf(path))}>
           <ExternalLink className="size-4" /> {editor ? "Open in editor" : "Open in default app"}
         </Button>
       </div>
-    </>
+    </div>
   );
 }

@@ -127,6 +127,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   Settings, at that line. Without one it opens in the default app. Or press
   Ctrl+Shift+H (⌘⇧H) to label every link and path on screen, and type a label
   to open it, or Shift and the label to copy it.
+  A Markdown file opens rendered inside thel instead, with find in it
+  (Ctrl+F, ⌘F); add Shift to the click to open it like other files.
 - **Copy mode.** Select and copy scrollback without touching the mouse: vi-style
   motions (`hjkl`, `w`/`b`, `0`/`$`, `g`/`G`), Space to start the selection, `y`
   to copy. Entered from a find match, it starts with that match selected.

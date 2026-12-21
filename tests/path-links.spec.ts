@@ -205,3 +205,64 @@ test("with panels as tabs, a Markdown path opens in a tab and its links stay the
   await expect(tabs.filter({ hasText: "guide.md" })).toBeVisible();
   await expect(tabs).toHaveCount(2);
 });
+
+test("the Markdown viewer finds text in the rendered file", async ({ page }) => {
+  await gotoApp(page, PLATFORM);
+  const id = await createSession(page);
+  const filler = "\n\nfiller".repeat(80);
+  await page.evaluate(
+    ([id, filler]) =>
+      Object.assign((window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__, {
+        terminalCwds: { [id]: "/work/app" },
+        markdown: {
+          "/work/app/src/README.md": `# Hello\n\nThe big **red** fox (a.b)\n\nred\n\nfoxes${filler}\n\nlast Red  fox\n\n\`\`\`\n${"x".repeat(400)} far\n\`\`\``,
+        },
+      }),
+    [id, filler],
+  );
+  await emit(page, id, "\x1b[H\x1b[2Jsrc/README.md\r\n");
+  await ctrlClickFirstCell(page, /to view/);
+  const view = page.getByTestId("markdown-view");
+  await expect(view.getByText("Hello")).toBeVisible();
+
+  const panel = page.getByRole("dialog");
+  const input = panel.getByRole("textbox", { name: "Find in this file" });
+  const painted = () =>
+    page.evaluate(() => [...(CSS.highlights.get("page-find-current") ?? [])].map(String));
+  await page.keyboard.press(`${MOD}+f`);
+  await expect(input).toBeFocused();
+
+  // Over the bold text, but not from the "red" paragraph into "foxes".
+  await input.fill("RED fox");
+  await expect(panel.getByText("1/2", { exact: true })).toBeVisible();
+  expect(await painted()).toEqual(["red fox"]);
+  await expect(view.getByText("last Red fox")).not.toBeInViewport();
+  await input.press("Enter");
+  await expect(panel.getByText("2/2", { exact: true })).toBeVisible();
+  await expect(view.getByText("last Red fox")).toBeInViewport();
+  await input.press("Enter");
+  await expect(panel.getByText("1/2", { exact: true })).toBeVisible();
+  await expect(view.getByText("Hello")).toBeInViewport();
+  await input.press("Shift+Enter");
+  await expect(panel.getByText("2/2", { exact: true })).toBeVisible();
+
+  await input.fill("far");
+  await expect(panel.getByText("1/1", { exact: true })).toBeVisible();
+  expect(await view.locator("pre").evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
+
+  // Plain text, not a pattern.
+  await input.fill("a.b");
+  await expect(panel.getByText("1/1", { exact: true })).toBeVisible();
+  await input.fill("a.*b");
+  await expect(panel.getByText("0/0", { exact: true })).toBeVisible();
+
+  await input.press("Escape");
+  await expect(input).toHaveCount(0);
+  await expect(view).toBeFocused();
+  expect(await painted()).toEqual([]);
+  await page.keyboard.press(HOST_MAC ? "Meta+f" : "Control+Shift+F");
+  await expect(input).toBeFocused();
+  await input.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(view).toHaveCount(0);
+});
