@@ -156,12 +156,12 @@ function ChimeSetting() {
             value={volume}
             aria-label="Chime volume"
             onChange={(e) => setVolume(Number(e.target.value))}
-            onPointerUp={() => playChime(usePrefs.getState().chimeVolume)}
-            onKeyUp={() => playChime(usePrefs.getState().chimeVolume)}
+            onPointerUp={() => playChime("done", usePrefs.getState().chimeVolume)}
+            onKeyUp={() => playChime("done", usePrefs.getState().chimeVolume)}
             className="w-40 accent-primary"
           />
           <span className="w-8 tabular-nums">{volume}%</span>
-          <Button variant="outline" size="sm" onClick={() => playChime(volume)}>
+          <Button variant="outline" size="sm" onClick={() => playChime("done", volume, true)}>
             Play
           </Button>
         </div>
@@ -176,6 +176,17 @@ function ChimeSetting() {
             <Switch checked={asking} onCheckedChange={setAsking} />
             When an agent asks for permission or asks a question
           </label>
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            Questions and terminal bells have a chime of their own
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="Play the chime for questions and bells"
+              onClick={() => playChime("attention", volume, true)}
+            >
+              Play
+            </Button>
+          </div>
         </div>
       )}
     </Setting>
