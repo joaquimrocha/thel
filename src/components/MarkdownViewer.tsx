@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ExternalLink, Search } from "lucide-react";
 import { Dialog, DialogPanel, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { useUI } from "@/store/ui";
+import { findTerminal } from "@/store/sessions";
 import { usePrefs } from "@/store/prefs";
 import { openUrl } from "@/lib/pty";
 import { abbreviatePath } from "@/lib/paths";
@@ -67,18 +68,22 @@ export function MarkdownViewer() {
   );
 }
 
-/** A Markdown file rendered, for the panel and for a tab. A link to another
- * Markdown file goes to `onOpen`. */
+// Where each tab's file was scrolled to, by tab id. A tab out of view is
+// unmounted, so the element can't keep it.
+const savedScroll = new Map<string, { path: string; top: number }>();
+
+/** A Markdown file rendered, for the panel and for the tab `tabId`. A link to
+ * another Markdown file goes to `onOpen`. */
 export function MarkdownBody({
   path,
   onOpen,
   autoFocus,
-  inTab,
+  tabId,
 }: {
   path: string;
   onOpen: (path: string) => void;
   autoFocus: boolean;
-  inTab?: boolean;
+  tabId?: string;
 }) {
   const editor = usePrefs((s) => s.editorCommand);
   const [text, setText] = useState<{ path: string; text?: string; error?: string } | null>(null);
@@ -97,7 +102,6 @@ export function MarkdownBody({
       (e) => live && setText({ path, error: String(e) }),
     );
     // A followed link is gone with the old page; keep the keys in the view.
-    view.current?.scrollTo(0, 0);
     if (autoFocus) view.current?.focus();
     return () => {
       live = false;
@@ -113,6 +117,17 @@ export function MarkdownBody({
   };
 
   const shown = text?.path === path ? text : null;
+  useEffect(
+    () => () => {
+      if (tabId && !findTerminal(tabId)) savedScroll.delete(tabId);
+    },
+    [tabId],
+  );
+  useLayoutEffect(() => {
+    if (!shown) return;
+    const saved = tabId ? savedScroll.get(tabId) : undefined;
+    view.current?.scrollTo(0, saved?.path === shown.path ? saved.top : 0);
+  }, [shown, tabId]);
   return (
     <div
       className="relative flex min-h-0 flex-1 flex-col"
@@ -126,6 +141,9 @@ export function MarkdownBody({
         ref={view}
         tabIndex={-1}
         data-testid="markdown-view"
+        onScroll={(e) => {
+          if (tabId && shown) savedScroll.set(tabId, { path, top: e.currentTarget.scrollTop });
+        }}
         className="thin-scrollbar flex-1 overflow-y-auto px-4 py-3 text-sm outline-none"
       >
         {shown?.error ? (
@@ -138,7 +156,7 @@ export function MarkdownBody({
         <PageFind view={view} request={find} label="Find in this file" onClose={closeFind} />
       )}
       <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-2">
-        {inTab && (
+        {tabId && (
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{abbreviatePath(path)}</span>
         )}
         <ActionTooltip label="Find" shortcutId="terminal-find">
