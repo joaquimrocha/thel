@@ -50,6 +50,27 @@ export function oscNotifications(data: string): { texts: string[]; rest: string 
   return { texts, rest };
 }
 
+/** Tells whether each chunk of a terminal's output rings the bell, given its
+ * chunks in order. A BEL that ends an OSC sequence is no bell, also when the
+ * sequence spans chunks, as an inline image does. */
+export function createBellScanner(): (data: string) => boolean {
+  let inOsc = false;
+  return (data) => {
+    if (inOsc) {
+      // eslint-disable-next-line no-control-regex
+      const end = data.search(/[\x07\x1b]/);
+      if (end < 0) return false;
+      inOsc = false;
+      data = data.slice(data[end] === "\x07" ? end + 1 : end);
+    }
+    // eslint-disable-next-line no-control-regex
+    const rest = data.replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+    // eslint-disable-next-line no-control-regex
+    inOsc = /\x1b\][^\x07\x1b]*$/.test(rest);
+    return rest.includes("\x07");
+  };
+}
+
 // How far along a program says it is: a percentage, or a bar of unknown length.
 export type TermProgress = number | "indeterminate";
 

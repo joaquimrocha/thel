@@ -17,6 +17,7 @@ import { clearActivity, noteBurst } from "@/lib/activity";
 import { createTerminalActivity, AGENT_QUIET_MS } from "@/lib/termActivity";
 import { agentEvent, agentGone, notify } from "@/store/notifications";
 import {
+  createBellScanner,
   hasVisibleOutput,
   oscNotifications,
   oscProgress,
@@ -485,6 +486,7 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
     };
 
     const clipboard = createClipboardSink();
+    const rings = createBellScanner();
     createSession(
       {
         id: terminal.id,
@@ -506,14 +508,14 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
           const visible = hasVisibleOutput(msg.data);
           activity.absorbOutputBeforeWrite(visible);
           // OSC notification requests carry their own message and fire at once;
-          // the bell check uses the stripped rest so an OSC terminator byte
-          // doesn't also ring. Both are gated by the replay state internally.
+          // the bell check skips the BEL that ends an OSC. Both are gated by
+          // the replay state internally.
           const osc = oscNotifications(msg.data);
           for (const text of osc.texts) activity.noteMessage(text);
           const progress = oscProgress(msg.data);
           if (progress !== undefined)
             setProgress(terminal.id, progress ?? undefined);
-          if (osc.rest.includes("\x07")) activity.noteBell();
+          if (rings(msg.data)) activity.noteBell();
           activity.noteOutput(visible);
           // A program can copy from a tab you aren't looking at, same as it
           // can from the one you are.
