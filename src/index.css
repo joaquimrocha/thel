@@ -102,3 +102,12 @@
     background: hsl(var(--muted-foreground) / 0.6);
   }
 }
+
+/* Matches of the find bar over rendered text (see lib/pageFind). */
+::highlight(page-find) {
+  background-color: rgb(250 204 21 / 0.35);
+}
+::highlight(page-find-current) {
+  background-color: rgb(251 146 60);
+  color: black;
+}
