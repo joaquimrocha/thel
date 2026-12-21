@@ -394,7 +394,7 @@ export function NotesBody({
           )}
         >
           {mode === "map" ? (
-            <NoteMindMap root={outline(text, name)} />
+            <NoteMindMap root={outline(text, name)} parts={parts} />
           ) : mode === "graph" ? (
             <NotesGraph noteId={noteId} />
           ) : (

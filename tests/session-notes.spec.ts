@@ -284,9 +284,9 @@ test("the mind map draws the note's headings and lists", async ({ page }) => {
   await panel.getByRole("button", { name: "Save" }).click();
 
   await panel.getByRole("button", { name: "Mind map" }).click();
-  const map = panel.getByRole("img", { name: "Mind map of the notes" });
+  const map = panel.getByRole("group", { name: "Mind map of the notes" });
   // A note under one title starts from it, not from the session's name.
-  await expect(map.locator("text")).toHaveText(["Plan", "ship it", "test it"]);
+  await expect(map.locator("[data-map-node]")).toHaveText(["Plan", "ship it", "test it"]);
   await expect(map.locator("path")).toHaveCount(2);
 
   await panel.getByRole("button", { name: "Text" }).click();
@@ -661,4 +661,56 @@ test("find in a notes tab follows text that changes under it", async ({ page }) 
     p.data = "none, one";
   });
   await expect(notes.getByText(/^\d\/3$/)).toBeVisible();
+});
+
+test("links and tags in the mind map work as in the text", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+  const map = panel.getByRole("group", { name: "Mind map of the notes" });
+
+  await openNotes(page, rows(page).first());
+  await panel
+    .getByRole("textbox")
+    .fill(
+      "# Plan\n\n- see [the docs](https://example.com/a) and #infra\n- in [[profile:Default|shared]]\n- not [[nowhere]]",
+    );
+  await panel.getByRole("button", { name: "Save" }).click();
+  await panel.getByRole("button", { name: "Mind map" }).click();
+
+  await expect(map.locator("[data-map-node]")).toHaveText([
+    "Plan",
+    "see the docs and #infra",
+    "in shared",
+    "not nowhere",
+  ]);
+  await expect(map.getByRole("link")).toHaveCount(2);
+  // No label is cut short, by a part of a pixel either.
+  expect(
+    await map.locator("[data-map-node]").evaluateAll((els) =>
+      els
+        .filter((e) => {
+          const text = document.createRange();
+          text.selectNodeContents(e);
+          return text.getBoundingClientRect().right > e.getBoundingClientRect().right - 7;
+        })
+        .map((e) => e.textContent),
+    ),
+  ).toEqual([]);
+
+  await map.getByRole("link", { name: "the docs" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () => (window as unknown as { __MOCK__: { lastOpenedUrl?: string } }).__MOCK__.lastOpenedUrl,
+      ),
+    )
+    .toBe("https://example.com/a");
+
+  await map.getByRole("button", { name: "#infra" }).click();
+  await expect(page.getByPlaceholder(/session/i).first()).toHaveValue("n:#infra");
+  await page.keyboard.press("Escape");
+
+  await map.getByRole("link", { name: "shared" }).press("Enter");
+  await expect(panel.getByText(/Default profile · shared by/)).toBeVisible();
 });

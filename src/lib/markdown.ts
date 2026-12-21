@@ -421,14 +421,21 @@ export function completeWikilink(
 /** A node of a note's outline: a heading or a list item, and what it holds. */
 export interface OutlineNode {
   label: string;
+  /** The label with its markup, when it holds a link or a tag. */
+  spans?: Span[];
   children: OutlineNode[];
 }
 
-/** A note's inline markup as the plain text it reads as. */
-export const plainText = (src: string) =>
-  parseInline(src, true)
-    .map((s) => (s.t === "tag" ? `#${s.v}` : s.v))
-    .join("");
+const LINKS = new Set<Span["t"]>(["link", "wikilink", "tag"]);
+
+function outlineNode(src: string): OutlineNode {
+  const spans = parseInline(src, true);
+  return {
+    label: spans.map((s) => (s.t === "tag" ? `#${s.v}` : s.v)).join(""),
+    ...(spans.some((s) => LINKS.has(s.t)) && { spans }),
+    children: [],
+  };
+}
 
 /**
  * A note as a tree for its mind map: `title` at the root, each heading under
@@ -443,14 +450,14 @@ export function outline(src: string, title: string): OutlineNode {
   for (const b of parseBlocks(src, true)) {
     if (b.t === "h") {
       while (headings[headings.length - 1].level >= b.level) headings.pop();
-      const node = { label: plainText(b.text), children: [] };
+      const node = outlineNode(b.text);
       headings[headings.length - 1].node.children.push(node);
       headings.push({ level: b.level, node });
     } else if (b.t === "list") {
       const items: { indent: number; node: OutlineNode }[] = [];
       for (const item of b.items) {
         while (items.length && items[items.length - 1].indent >= item.indent) items.pop();
-        const node = { label: plainText(item.text), children: [] };
+        const node = outlineNode(item.text);
         (items[items.length - 1]?.node ?? headings[headings.length - 1].node).children.push(
           node,
         );

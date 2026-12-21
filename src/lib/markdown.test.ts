@@ -330,6 +330,21 @@ describe("outline", () => {
     });
   });
 
+  test("a label with a link keeps its markup", () => {
+    expect(outline("- fix [[api]] **now**", "s").children).toEqual([
+      {
+        label: "fix api now",
+        spans: [
+          { t: "text", v: "fix " },
+          { t: "wikilink", v: "api", target: "api" },
+          { t: "text", v: " " },
+          { t: "strong", v: "now" },
+        ],
+        children: [],
+      },
+    ]);
+  });
+
   test("a list before any heading hangs off the root", () => {
     expect(outline("- a", "s").children).toEqual([{ label: "a", children: [] }]);
   });
