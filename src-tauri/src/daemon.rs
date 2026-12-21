@@ -113,6 +113,12 @@ fn kept_lines(scrollback: Option<usize>, rows: u16) -> usize {
         + usize::from(rows)
 }
 
+/// Lines a tab's screen parser keeps above the screen. A taller screen takes
+/// them back, and `thel session read` reaches one screen into them, so this
+/// is more rows than a screen should have. At 200 columns they take 1.3 MB
+/// a tab at most, less for short lines. The replay to clients is kept apart.
+const PARSER_SCROLLBACK_LINES: usize = 200;
+
 /// The most snapshot bytes in one OUTPUT frame. A full scrollback alone is as
 /// big as a frame may be, so a reattach sends it in pieces.
 const SNAPSHOT_CHUNK: usize = 4 * 1024 * 1024;
@@ -1873,9 +1879,7 @@ impl Daemon {
         let writer = master.take_writer().map_err(|e| e.to_string())?;
 
         let shared = Arc::new(Mutex::new(TabShared {
-            // No scrollback lines: only the visible screen and the title are
-            // ever read from it, and each kept line costs every cell of a row.
-            parser: new_parser(rows, cols, 0),
+            parser: new_parser(rows, cols, PARSER_SCROLLBACK_LINES),
             scrollback: Scrollback::new(kept_lines(scrollback, rows)),
             subscribers: Vec::new(),
             busy: false,
@@ -5741,7 +5745,7 @@ mod tests {
 
     #[test]
     fn screen_text_reads_the_screen_and_reaches_back_one_screen() {
-        let mut p = new_parser(3, 20, 100);
+        let mut p = new_parser(3, 20, PARSER_SCROLLBACK_LINES);
         p.process(b"l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\r\nl8  \r\n");
         assert_eq!(screen_text(&mut p, None), "l7\nl8\n");
         assert_eq!(screen_text(&mut p, Some(1)), "l8\n");
@@ -5749,6 +5753,48 @@ mod tests {
         // One screen back at most, and the view is left where it was.
         assert_eq!(screen_text(&mut p, Some(99)), "l4\nl5\nl6\nl7\nl8\n");
         assert_eq!(p.screen().scrollback(), 0);
+    }
+
+    #[test]
+    fn a_taller_screen_shows_the_lines_above_it_again() {
+        let mut p = new_parser(4, 20, PARSER_SCROLLBACK_LINES);
+        for i in 0..10 {
+            p.process(format!("line {i}\r\n").as_bytes());
+        }
+        p.process(b"$ ");
+        p.set_size(nz(8), nz(20));
+        let rows: Vec<_> = p.screen().rows(0, 20).collect();
+        assert_eq!(rows, ["line 3", "line 4", "line 5", "line 6", "line 7", "line 8", "line 9", "$ "]);
+    }
+
+    /// Reads a tab the daemon opened itself, so it covers the parser real
+    /// terminals get.
+    #[test]
+    fn reading_a_terminal_reaches_back_past_its_screen() {
+        let d = session_daemon();
+        let pid = caller_tab(&d);
+        let inside = peer(&d, Some(pid), false);
+        let script = "i=0; while [ $i -lt 100 ]; do i=$((i+1)); echo $i; done; sleep 30";
+        let command = vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        let id = d
+            .session(&inside, Request::New { name: None, cwd: "/".into(), command })
+            .terminal
+            .expect("a terminal id");
+        let rows = d.tabs.lock().get(&id).unwrap().shared.lock().parser.screen().size().0.get() as usize;
+        let lines = rows + 5;
+        let want: String = (101 - lines..=100).map(|n| format!("{n}\n")).collect();
+        let read = Request::Read { terminal: id.clone(), lines: Some(lines) };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let got = d.session(&inside, read.clone()).output;
+            if got.as_deref() == Some(want.as_str()) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "read {got:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        d.kill(&id);
+        d.kill("caller");
     }
 
     /// A program in a thel terminal can wait on another until it goes quiet
