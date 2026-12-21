@@ -12,13 +12,16 @@ use std::time::{Duration, Instant};
 
 const HELP: &str = "\
 Usage: thel attach [TERMINAL]
-       thel attach --list
+       thel attach --list [--json]
 
 Shows one of thel's running terminals here and types into it. Works from any
 terminal on this machine, such as an SSH session from a phone.
 
 TERMINAL is a number from --list, a terminal id or the start of one, or a
 session name. With one terminal running, it can be left out.
+
+--list --json prints [{\"id\", \"session\", \"title\", \"busy\"}]; session is
+null for a terminal no window shows.
 
 Ctrl+] detaches, also inside a paste. The terminal takes the size of where
 you typed last: here, or a thel window that shows it.
@@ -48,19 +51,26 @@ pub fn run(args: &[String]) -> i32 {
             print!("{HELP}");
             0
         }
-        ["-l" | "--list"] => match crate::daemon::terminals() {
-            Ok(list) => {
-                print!("{}", format_list(&list));
-                0
-            }
-            Err(e) => fail(&e),
-        },
+        ["-l" | "--list"] => print_list(format_list),
+        ["-l" | "--list", "--json"] | ["--json", "-l" | "--list"] => {
+            print_list(|list| format!("{:#}\n", serde_json::json!(list)))
+        }
         [] => attach_to(None),
         [target] if !target.starts_with('-') => attach_to(Some(target)),
         _ => {
             eprintln!("thel attach: unexpected arguments\nRun `thel attach --help` for usage.");
             2
         }
+    }
+}
+
+fn print_list(format: impl Fn(&[TerminalInfo]) -> String) -> i32 {
+    match crate::daemon::terminals() {
+        Ok(list) => {
+            print!("{}", format(&list));
+            0
+        }
+        Err(e) => fail(&e),
     }
 }
 

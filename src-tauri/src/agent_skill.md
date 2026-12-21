@@ -15,7 +15,7 @@ thel's CLI as `__THEL__`.
 ```sh
 __THEL__ session new [-n NAME] [-c DIR] [-- CMD [ARG...]]      # prints the terminal id
 __THEL__ session terminal [-t SESSION] [-c DIR] [-- CMD [ARG...]]
-__THEL__ session list [--json]
+__THEL__ session list
 __THEL__ session send-keys -t TERMINAL [-l] KEY...
 __THEL__ session read -t TERMINAL [-n LINES]
 __THEL__ session wait -t TERMINAL [--idle SECS] [--timeout SECS]
@@ -37,6 +37,16 @@ __THEL__ session note [-t SESSION] [-w | -a [TEXT...]]
   `read` the screen after.
 - `note` prints the session's notes; `-a TEXT` adds lines, `-w` replaces
   them with stdin. The user sees notes in the session's notes panel.
+- Every command takes `--json`, before any KEY, TEXT or CMD: `new` and
+  `terminal` print `{"terminal": ID}`, `read` `{"text": ...}`, `wait`
+  `{"state": "idle"}` or `{"state": "exited", "code": N}`, `note`
+  `{"note": ...}`, and the rest `{}`. `list` prints
+  `[{"id", "name", "terminals": [{"id", "state", "title", "busy"}]}]`. `busy`
+  is true while a shell runs a command, also one that waits for input. It is
+  always false in a terminal started as `new -- claude`; use `wait` there.
+  From a sandbox, `title` is null for terminals but your own; `list -a` asks
+  the user to show them all. Errors stay plain text on stderr, with a nonzero
+  exit code.
 - `close` and `close-session` always wait for the user's yes in the window.
 
 Example: ask a second agent for a review.

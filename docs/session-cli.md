@@ -10,7 +10,7 @@ like any other session.
 ```
 thel session new [-n NAME] [-c DIR] [-- CMD [ARG...]]
 thel session terminal [-t SESSION] [-c DIR] [-- CMD [ARG...]]
-thel session list [-a] [--json]
+thel session list [-a]
 thel session send-keys -t TERMINAL [-l] KEY...
 thel session read -t TERMINAL [-n LINES]
 thel session wait -t TERMINAL [--idle SECS] [--timeout SECS]
@@ -28,7 +28,7 @@ asking you.
 |---|---|
 | `new` | Opens a session with one terminal running CMD (default: `$SHELL`) in DIR (default: the current directory). The name defaults to DIR's last component, or `~` for your home folder. Prints the terminal's id. |
 | `terminal` | Opens a terminal in SESSION, given as an id or a unique name. Without `-t`, the caller's own session. Prints the terminal's id. |
-| `list` | Lists sessions and their terminals: `running`, `exited`, or `starting` (no window has shown it yet). `-a` shows every session to a sandboxed caller, which otherwise sees only its own session and those it started. `--json` for scripts. |
+| `list` | Lists sessions and their terminals: `running`, `exited`, or `starting` (no window has shown it yet). `-a` shows every session to a sandboxed caller, which otherwise sees only its own session and those it started. |
 | `send-keys` | Types into a terminal. Each KEY is text or a key name: `Enter`, `Tab`, `Escape`, `BSpace`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `C-<letter>`, `M-<char>`. |
 | `read` | Prints the text on a terminal's screen, trailing blank lines left out. `-n` prints the last LINES lines instead, which reach back at most one screen into the scrollback. |
 | `wait` | Waits until a terminal has printed nothing for `--idle` seconds (default 5), or has ended. Prints `idle`, or `exited` and the exit code. Fails after `--timeout` seconds (default 600). Both take at most a day. |
@@ -38,6 +38,28 @@ asking you.
 
 `send-keys` drops control characters from text, so an argument can't carry its
 own escape sequences. `-l` sends every KEY as it is and turns key names off.
+
+Every command takes `--json`, for agents and scripts. It goes before any KEY,
+TEXT or CMD, since what follows the first of those is taken as it is.
+
+| Command | Prints with `--json` |
+|---|---|
+| `new`, `terminal` | `{"terminal": ID}` |
+| `list` | `[{"id", "name", "terminals": [{"id", "state", "title", "busy"}]}]`; a session's `id` is null until a window shows it |
+| `read` | `{"text": SCREEN}` |
+| `wait` | `{"state": "idle"}`, or `{"state": "exited", "code": CODE}` with a null CODE when it is not known |
+| `note` | `{"note": NOTES}`, or `{}` after `-w` or `-a` |
+| `send-keys`, `close`, `close-session` | `{}` |
+
+`busy` is true while a shell runs a command. A terminal that runs only the CMD
+it was started with, such as `new -- codex`, always reads false; use `wait`
+for it.
+
+A `title` is what the program set, or null once the terminal ended. A
+sandboxed caller's list has only its own terminal's title, since a title can
+show what a program works on; `list -a`, which asks you, has them all.
+
+Errors stay plain text on stderr, with a nonzero exit code.
 
 New terminals open in the background: the window adds them without switching
 away from what you are looking at.
