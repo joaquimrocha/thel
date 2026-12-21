@@ -1,6 +1,7 @@
 import { useSessions, type TabView } from "@/store/sessions";
 import { usePrefs } from "@/store/prefs";
 import { useUI } from "@/store/ui";
+import type { NoteScope } from "@/store/notes";
 
 /** Where a panel opens: a side panel, or a tab of the active pane. */
 export type ViewPlace = "panel" | "tab";
@@ -26,10 +27,11 @@ function openTab(sessionId: string | null | undefined, view: TabView) {
   if (id) useSessions.getState().openView(id, view, viewTitle(view));
 }
 
-/** Shows a session's notes, in a panel or a tab of that session. */
-export function showNotes(sessionId: string, p?: ViewPlace) {
-  if (place(p) === "panel") return useUI.getState().openSessionNotes(sessionId);
-  openTab(sessionId, { kind: "notes" });
+/** Shows a session's notes, or those of its repo or this profile, in a panel
+ * or a tab of that session. */
+export function showNotes(sessionId: string, p?: ViewPlace, scope?: NoteScope) {
+  if (place(p) === "panel") return useUI.getState().openSessionNotes(sessionId, scope);
+  openTab(sessionId, { kind: "notes", scope });
 }
 
 /** Shows the resource usage of one session, or of every session for null. */
@@ -53,7 +55,7 @@ export function showMarkdown(path: string, p?: ViewPlace) {
 /** Shows what a view tab shows in a panel instead, and closes the tab. */
 export function viewToPanel(terminalId: string, view: TabView, sessionId: string) {
   useSessions.getState().closeTerminal(terminalId);
-  if (view.kind === "notes") showNotes(sessionId, "panel");
+  if (view.kind === "notes") showNotes(sessionId, "panel", view.scope);
   else if (view.kind === "usage") showUsage(view.session, "panel");
   else if (view.kind === "shortcuts") showShortcuts("panel");
   else showMarkdown(view.path, "panel");

@@ -102,7 +102,7 @@ export function SessionNotesPanel() {
             <OpenAsTab
               onClick={() => {
                 close();
-                showNotes(sessionId, "tab");
+                showNotes(sessionId, "tab", scope);
               }}
             />
             <NotesBody
@@ -122,18 +122,18 @@ export function SessionNotesPanel() {
 /** A session's notes, rendered or in the editor, for the panel and for a
  * tab. Esc leaves the editor, or calls `onClose` outside it. The notes switch
  * between the session's own note, the one its repo's sessions share (in a
- * git repo) and the window's profile's: `scope` and `onScope` hold that
- * choice, else the notes keep it. */
+ * git repo) and the window's profile's: `scope` is that choice, and a new one
+ * goes to `onScope`. */
 export function NotesBody({
   sessionId,
-  scope: scopeProp,
+  scope: asked,
   onScope,
   onClose,
   autoFocus,
 }: {
   sessionId: string;
-  scope?: NoteScope;
-  onScope?: (scope: NoteScope) => void;
+  scope: NoteScope;
+  onScope: (scope: NoteScope) => void;
   onClose?: () => void;
   autoFocus: boolean;
 }) {
@@ -141,10 +141,7 @@ export function NotesBody({
   const repoMain = sessions.find((s) => s.id === sessionId)?.repoMain;
   const profileId = useProfiles((s) => s.currentId);
   const profileName = useProfileName();
-  const [ownScope, setOwnScope] = useState<NoteScope>("session");
-  const asked = scopeProp ?? ownScope;
   const scope = asked === "repo" && !repoMain ? "session" : asked;
-  const setScope = onScope ?? setOwnScope;
   const noteId =
     scope === "repo"
       ? repoNoteId(repoMain!)
@@ -461,7 +458,7 @@ export function NotesBody({
               variant="ghost"
               size="sm"
               aria-pressed={scope === id}
-              onClick={() => setScope(id)}
+              onClick={() => onScope(id)}
               className={cn("h-7 px-2", scope === id && "bg-accent text-accent-foreground")}
             >
               {label}

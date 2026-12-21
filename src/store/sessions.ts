@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { killTerminalWindow, setMachineLookup, type ListenPort } from "@/lib/pty";
-import { useNotes } from "@/store/notes";
+import { useNotes, type NoteScope } from "@/store/notes";
 import type { TermProgress } from "@/lib/ansi";
 import { isInactive } from "@/lib/sessionGroups";
 
@@ -8,7 +8,7 @@ import { isInactive } from "@/lib/sessionGroups";
  * about the session the tab is in; usage is about one session, or every
  * session of the profile when `session` is null. */
 export type TabView =
-  | { kind: "notes" }
+  | { kind: "notes"; scope?: NoteScope }
   | { kind: "usage"; session: string | null }
   | { kind: "shortcuts" }
   | { kind: "markdown"; path: string };
@@ -292,6 +292,16 @@ function newSession(init: SessionInit & { name: string }, terminals: Terminal[] 
     layout: { t: "leaf", group: groupId },
     activeGroupId: groupId,
   };
+}
+
+/** Terminal `id`, from whichever session holds it. */
+export function findTerminal(id: string): Terminal | undefined {
+  for (const s of useSessions.getState().sessions)
+    for (const g of s.groups) {
+      const t = g.terminals.find((x) => x.id === id);
+      if (t) return t;
+    }
+  return undefined;
 }
 
 /**

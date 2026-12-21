@@ -714,3 +714,49 @@ test("links and tags in the mind map work as in the text", async ({ page }) => {
   await map.getByRole("link", { name: "shared" }).press("Enter");
   await expect(panel.getByText(/Default profile · shared by/)).toBeVisible();
 });
+
+test("profile notes open from the app menu, the palette and a shortcut", async ({ page }) => {
+  await gotoApp(page);
+  const item = page.getByRole("menuitem", { name: "Profile notes" });
+  await page.getByTestId("app-menu").click();
+  await expect(item).toBeDisabled();
+  await page.keyboard.press("Escape");
+
+  await createSession(page);
+  const panel = page.getByRole("dialog");
+  const shown = panel.getByText(/Default profile · shared by/);
+  await page.getByTestId("app-menu").click();
+  await item.click();
+  await expect(shown).toBeVisible();
+  await expect(panel.getByRole("textbox")).toBeFocused();
+  // Shortcuts are off while typing, so leave the editor first.
+  await panel.getByRole("textbox").fill("accounts");
+  await panel.getByRole("button", { name: "Save" }).click();
+  await noteOnDisk(page, "accounts");
+  await page.keyboard.press("Control+Alt+Shift+N");
+  await expect(panel).toHaveCount(0);
+
+  await page.keyboard.press("Control+Shift+P");
+  await page.getByRole("combobox").fill("profile notes");
+  await page.getByRole("option", { name: /Profile notes/ }).click();
+  await expect(shown).toBeVisible();
+
+  // The session's own notes switch over rather than close.
+  await panel.getByRole("button", { name: "Session", exact: true }).click();
+  await expect(shown).toHaveCount(0);
+  await panel.getByRole("textbox").fill("mine");
+  await panel.getByRole("button", { name: "Save" }).click();
+  await page.keyboard.press("Control+Alt+Shift+N");
+  await expect(shown).toBeVisible();
+
+  // Moved to a tab, they stay the profile's, also after a restart.
+  await panel.getByRole("button", { name: "Open as tab" }).click();
+  const tab = page.locator('[data-view="notes"]');
+  const profile = tab.getByRole("button", { name: "Profile", exact: true });
+  await expect(profile).toHaveAttribute("aria-pressed", "true");
+  await page.waitForTimeout(600);
+  await page.reload();
+  await expect(profile).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Control+Alt+Shift+N");
+  await expect(tab).toHaveCount(0);
+});

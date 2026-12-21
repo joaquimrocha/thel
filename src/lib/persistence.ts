@@ -66,8 +66,10 @@ interface PersistedTerminal {
 
 // A saved view as this version knows it, or undefined.
 function restoreView(v: unknown): TabView | undefined {
-  const o = v as { kind?: unknown; path?: unknown; session?: unknown } | null;
-  if (o?.kind === "notes" || o?.kind === "shortcuts") return { kind: o.kind };
+  const o = v as { kind?: unknown; scope?: unknown; path?: unknown; session?: unknown } | null;
+  if (o?.kind === "notes")
+    return { kind: "notes", scope: o.scope === "repo" || o.scope === "profile" ? o.scope : undefined };
+  if (o?.kind === "shortcuts") return { kind: o.kind };
   if (o?.kind === "usage") return { kind: "usage", session: typeof o.session === "string" ? o.session : null };
   if (o?.kind === "markdown" && typeof o.path === "string") return { kind: "markdown", path: o.path };
   return undefined;

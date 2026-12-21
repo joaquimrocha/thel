@@ -7,6 +7,7 @@ import {
   Check,
   Plus,
   FolderGit2,
+  NotebookText,
   Settings,
   Users,
 } from "lucide-react";
@@ -14,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { useSessions } from "@/store/sessions";
 import { useProfiles } from "@/store/profiles";
 import { useUI } from "@/store/ui";
+import { showNotes } from "@/lib/views";
 import { ActionTooltip } from "@/components/ActionTooltip";
 import {
   DropdownMenu,
@@ -110,6 +112,8 @@ export function ProfileMenu({ withName = true }: { withName?: boolean }) {
   const showName =
     withName && (profiles.length > 1 || currentName !== "Default");
   const switchProfile = useProfiles((s) => s.switchProfile);
+  // Notes show beside a session, so there is nowhere for them without one.
+  const activeSessionId = useSessions((s) => s.activeSessionId);
   // Open state lives in the UI store so a global shortcut can toggle it.
   const open = useUI((s) => s.profileMenuOpen);
   const setOpen = useUI((s) => s.setProfileMenuOpen);
@@ -190,6 +194,17 @@ export function ProfileMenu({ withName = true }: { withName?: boolean }) {
           <Plus className="size-3.5 shrink-0" /> New profile
         </DropdownMenuItem>
         <DropdownMenuSeparator />
+        <DropdownMenuItem
+          disabled={!activeSessionId}
+          // Deferred past the menu's close, which would take the focus back
+          // from the notes.
+          onSelect={() =>
+            setTimeout(() => activeSessionId && showNotes(activeSessionId, undefined, "profile"), 0)
+          }
+          className="justify-start"
+        >
+          <NotebookText className="size-3.5 shrink-0" /> Profile notes
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => openSettings()} className="justify-start">
           <Settings className="size-3.5 shrink-0" /> Settings
         </DropdownMenuItem>
