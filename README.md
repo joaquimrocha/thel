@@ -101,6 +101,9 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   without leaving the keyboard, matching case or a regular expression if you
   like. Every match is highlighted and the bar counts them. The bar belongs to
   its tab and is still there, query included, when you come back to it.
+- **Images in the terminal.** Tools that print sixel or iTerm2 inline images,
+  such as `chafa`, `img2sixel` and `imgcat`, show them in the output. The kitty
+  image protocol is not supported.
 - **Type into all panes.** A shortcut sends what you type to every pane of the
   session, with a label on each pane while it is on. Pastes stay in the focused
   pane, and background tabs get nothing.

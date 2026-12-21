@@ -4,6 +4,7 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
+import { showImages } from "../lib/terminalImages";
 import { TERMINAL_SCHEMES, DEFAULT_SCHEME, type TerminalSchemeId } from "@/lib/schemes";
 import { arrow, bufferText, ctrlSequence, homeEnd, PAGE_DOWN, PAGE_UP, reconnectBudget, textEdit, withCtrl } from "./keys";
 import { attachUrl } from "./api";
@@ -223,6 +224,7 @@ export function MobileTerminal({
     } catch {
       // Without WebGL the DOM renderer draws.
     }
+    showImages(t);
     fit.fit();
     term.current = t;
 

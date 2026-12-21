@@ -96,7 +96,8 @@ pub struct LinkAsk {
 }
 
 const PAGE: &str = "mobile.html";
-const CSP: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; \
+// The terminal's image addon decodes images in WebAssembly.
+const CSP: &str = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; \
                    img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
 /// The port on the Tailscale addresses. Fixed, so a bookmark on the phone
 /// keeps working; above 1024, so thel needs no privilege to bind it, and

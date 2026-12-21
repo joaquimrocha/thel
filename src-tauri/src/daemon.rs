@@ -852,6 +852,9 @@ struct TabShared {
     // client has scrollback. Alt-screen output is excluded (it has no scrollback
     // and the VTE snapshot covers it).
     scrollback: Scrollback,
+    // The program drew an image on the alternate screen it is on, which the
+    // VTE snapshot can't bring back (see redraw_images).
+    alt_image: bool,
     subscribers: Vec<Subscriber>,
     // Busy state as last sampled by busy_monitor, for a client that attaches.
     busy: bool,
@@ -954,6 +957,14 @@ fn screen_text(parser: &mut Parser, lines: Option<usize>) -> String {
     out[start..end].iter().map(|l| format!("{}\n", l.trim_end())).collect()
 }
 
+/// Whether `replay` alone leaves a new terminal showing `screen`.
+fn draws_screen(replay: &[u8], screen: &vt100::Screen) -> bool {
+    let (rows, cols) = screen.size();
+    let mut fresh = new_parser(rows.get(), cols.get(), 0);
+    fresh.process(replay);
+    fresh.screen().contents_formatted() == screen.contents_formatted()
+}
+
 /// What to send a (re)attaching client of `rows` x `cols`: the raw
 /// scrollback, which is the normal screen, plus the authoritative VTE snapshot
 /// when the tab is on the alternate screen (where raw replay would be the thing
@@ -964,12 +975,13 @@ fn screen_text(parser: &mut Parser, lines: Option<usize>) -> String {
 /// The VTE screen then follows too. It drops attributes vt100 does not keep,
 /// like links and strikethrough, so an uncut scrollback is left as it is, and a client
 /// of another size gets none: the program redraws on the resize that follows.
-/// The repaint clears the screen in place, which keeps the scrollback.
+/// The repaint clears the screen in place, which keeps the scrollback but
+/// loses the images on screen, so with images it is left out when the raw
+/// bytes draw the same screen without it.
 fn snapshot(sh: &TabShared, rows: u16, cols: u16) -> Vec<u8> {
-    let (older, newer) = sh.scrollback.bytes.as_slices();
-    let mut out = strip_queries(&[older, newer].concat());
     let screen = sh.parser.screen();
     let cut = sh.scrollback.cut;
+    let mut out = strip_queries(&sh.scrollback.kept());
     if screen.alternate_screen() {
         // The scrollback still has to go first, and the switch has to be
         // explicit: contents_formatted() is only grid contents, no mode change.
@@ -978,7 +990,10 @@ fn snapshot(sh: &TabShared, rows: u16, cols: u16) -> Vec<u8> {
         // buffer, leaving a dead pager's text under the shell prompt.
         out.extend_from_slice(b"\x1b[?1049h");
         out.extend_from_slice(screen.contents_formatted().as_bytes());
-    } else if cut && sh.parser.screen().size() == (nz(rows), nz(cols)) {
+    } else if cut
+        && screen.size() == (nz(rows), nz(cols))
+        && !(!sh.scrollback.images.is_empty() && draws_screen(&out, screen))
+    {
         out.extend_from_slice(screen.contents_formatted().as_bytes());
     }
     if cut || screen.alternate_screen() {
@@ -997,7 +1012,7 @@ fn is_focus_report(data: &[u8]) -> bool {
 /// Whether `data` is only a terminal's replies to a program's queries: status
 /// and cursor reports (CSI ... n/R), device attributes (CSI ? or > ... c),
 /// mode reports (CSI ... $y), keyboard flags (CSI ? ... u), window reports
-/// (CSI ... t), and any OSC or DCS string. Keys never send OSC or DCS. The
+/// (CSI ... t), graphics reports (CSI ? ... S), and any OSC or DCS string. Keys never send OSC or DCS. The
 /// one clash is a modified F3, which some terminals send as CSI 1;5R. A
 /// reply split across frames, or sent with keys, doesn't count, so clients
 /// send each reply in a frame of its own.
@@ -1016,7 +1031,7 @@ pub(crate) fn is_reply(data: &[u8]) -> bool {
                     b'n' | b'R' | b't' => true,
                     b'c' => matches!(params.first(), Some(b'?' | b'>')),
                     b'y' => params.last() == Some(&b'$'),
-                    b'u' => params.first() == Some(&b'?'),
+                    b'u' | b'S' => params.first() == Some(&b'?'),
                     _ => false,
                 };
                 if !reply {
@@ -1041,7 +1056,8 @@ pub(crate) fn is_reply(data: &[u8]) -> bool {
 }
 
 /// Remove terminal *query* sequences (DSR/CPR `ESC[…n`, DA `ESC[…c`, DECRQM
-/// `ESC[…$p`, OSC color/etc queries containing `?`) from replayed scrollback. They produce no
+/// `ESC[…$p`, size `ESC[14t`, `16t` and `18t`, graphics `ESC[?…S`, OSC color/etc
+/// queries containing `?`) from replayed scrollback. They produce no
 /// visible output; their only effect is to make the reattaching xterm answer and
 /// send the reply as INPUT to the live shell, which lands as gibberish on the
 /// prompt (`11;rgb:…`, a stray CPR `R`). Their answers only mattered when the
@@ -1064,7 +1080,10 @@ fn strip_queries(input: &[u8]) -> Vec<u8> {
                         // so j-1 is at worst the `[`.
                         let drop = input[j] == b'n'
                             || input[j] == b'c'
-                            || (input[j] == b'p' && input[j - 1] == b'$');
+                            || (input[j] == b'p' && input[j - 1] == b'$')
+                            || (input[j] == b'S' && input[i + 2] == b'?')
+                            || (input[j] == b't'
+                                && matches!(input[i + 2..j].split(|b| *b == b';').next(), Some(b"14" | b"16" | b"18")));
                         if !drop {
                             out.extend_from_slice(&input[i..=j]);
                         }
@@ -1792,6 +1811,19 @@ fn set_size(master: &(dyn MasterPty + Send), sh: &mut TabShared, (cols, rows): (
     sh.parser.set_size(nz(rows), nz(cols));
 }
 
+/// Asks a program that drew images on the alternate screen to draw it again,
+/// for a client that just got the snapshot, which has none. It is told the
+/// terminal was resized, which full-screen programs redraw on.
+fn redraw_images(master: &(dyn MasterPty + Send), sh: &TabShared) {
+    if !sh.alt_image || sh.ended.is_some() {
+        return;
+    }
+    if let Some(group) = master.process_group_leader().filter(|&g| g > 1) {
+        // SAFETY: plain kill() of the terminal's foreground process group.
+        unsafe { libc::kill(-group, libc::SIGWINCH) };
+    }
+}
+
 /// Forgets what `client`, which no longer subscribes to the tab, left
 /// behind: the right to answer its queries, and its size.
 fn left(master: &(dyn MasterPty + Send), sh: &mut TabShared, client: &Arc<Client>) {
@@ -1881,6 +1913,7 @@ impl Daemon {
         let shared = Arc::new(Mutex::new(TabShared {
             parser: new_parser(rows, cols, PARSER_SCROLLBACK_LINES),
             scrollback: Scrollback::new(kept_lines(scrollback, rows)),
+            alt_image: false,
             subscribers: Vec::new(),
             busy: false,
             ports: Vec::new(),
@@ -1969,6 +2002,9 @@ impl Daemon {
                 used(&mut sh, client);
             }
             fit(&*t.master, &mut sh);
+            if size.is_some() {
+                redraw_images(&*t.master, &sh);
+            }
         }
     }
 
@@ -1995,6 +2031,7 @@ impl Daemon {
             fit(&*t.master, &mut sh);
         }
         reattach(&mut sh, id, client, Replay::Screen, (rows.max(1), cols.max(1)));
+        redraw_images(&*t.master, &sh);
         Ok(())
     }
 
@@ -2859,9 +2896,11 @@ fn tab_reader(
                     let was_alt = sh.parser.screen().alternate_screen();
                     sh.parser.process(&buf[..n]);
                     sh.last_output = Instant::now();
-                    if !was_alt && !sh.parser.screen().alternate_screen() {
+                    let alt = sh.parser.screen().alternate_screen();
+                    if !was_alt && !alt {
                         sh.scrollback.push(&buf[..n]);
                     }
+                    sh.alt_image = alt && (sh.alt_image || starts_image(&buf[..n]));
                     sh.subscribers.iter().map(|s| s.client.clone()).collect::<Vec<_>>()
                 };
                 let frame = Arc::new(frame_bytes(OUTPUT, &id_payload(&id, &buf[..n])));
@@ -2884,28 +2923,58 @@ fn tab_reader(
     finish_tab(&daemon, &id, code);
 }
 
+/// Where a byte stream is, for finding the images in it.
+#[derive(Clone, Copy, PartialEq)]
+enum Scan {
+    Text,
+    Esc,
+    /// In an OSC, with this many bytes of IIP matched.
+    Osc(usize),
+    /// In an image; `osc` when it is an iTerm2 one, which BEL ends too.
+    Image { osc: bool },
+}
+
+/// What follows `ESC ]` in an iTerm2 inline image.
+const IIP: &[u8] = b"1337;File=";
+
+/// Whether `data` starts an inline image: iTerm2's, or any DCS string, as
+/// sixel is. A start split between two chunks is missed.
+fn starts_image(data: &[u8]) -> bool {
+    data.windows(2).enumerate().any(|(i, w)| w == b"\x1bP" || (w == b"\x1b]" && data[i + 2..].starts_with(IIP)))
+}
+
 /// A tab's raw normal-screen output for a reattach: its newest bytes, no
-/// more than `cap()` for `lines` lines of scrollback.
+/// more than `cap()` for `lines` lines of scrollback and the images in them.
 struct Scrollback {
     bytes: VecDeque<u8>,
     lines: usize,
     // Output was dropped from the front, so the bytes may start inside a
     // program's redraw or after it set its input modes.
     cut: bool,
+    // How many bytes were dropped from the front: the offset of bytes[0].
+    start: usize,
+    scan: Scan,
+    // The images in `bytes`, by offset. One still arriving is the last, and
+    // ends where the bytes do.
+    images: VecDeque<std::ops::Range<usize>>,
 }
 
 impl Scrollback {
     fn new(lines: usize) -> Self {
-        Self { bytes: VecDeque::new(), lines, cut: false }
+        Self { bytes: VecDeque::new(), lines, cut: false, start: 0, scan: Scan::Text, images: VecDeque::new() }
     }
 
     /// Appends `data`, then drops the oldest bytes past the cap. Room is made
     /// first and growth stops at the cap, so a full tab holds the cap, not up
     /// to twice it.
     fn push(&mut self, data: &[u8]) {
+        self.find_images(data);
+        self.make_room(data.len());
         let max = self.cap();
-        let data = &data[data.len().saturating_sub(max)..];
-        self.drop_front((self.bytes.len() + data.len()).saturating_sub(max));
+        let skip = data.len().saturating_sub(max);
+        self.cut |= skip > 0;
+        self.start += skip;
+        let data = &data[skip..];
         let need = self.bytes.len() + data.len();
         if need > self.bytes.capacity() {
             let cap = (self.bytes.capacity() * 2).clamp(need, max);
@@ -2914,21 +2983,96 @@ impl Scrollback {
         self.bytes.extend(data);
     }
 
-    fn set_lines(&mut self, lines: usize) {
-        self.lines = lines;
-        self.drop_front(self.bytes.len().saturating_sub(self.cap()));
+    fn find_images(&mut self, data: &[u8]) {
+        let base = self.start + self.bytes.len();
+        for (i, &b) in data.iter().enumerate() {
+            let at = base + i;
+            let in_image = matches!(self.scan, Scan::Image { .. });
+            let next = match (self.scan, b) {
+                (_, 0x1b) => Scan::Esc,
+                (Scan::Esc, b'P') => {
+                    self.images.push_back(at - 1..at);
+                    Scan::Image { osc: false }
+                }
+                (Scan::Esc, b']') => Scan::Osc(0),
+                (Scan::Osc(n), b) if b == IIP[n] => {
+                    if n + 1 < IIP.len() {
+                        Scan::Osc(n + 1)
+                    } else {
+                        self.images.push_back(at - IIP.len() - 1..at);
+                        Scan::Image { osc: true }
+                    }
+                }
+                // CAN and SUB abort a string.
+                (Scan::Image { .. }, 0x18 | 0x1a) | (Scan::Image { osc: true }, 0x07) => Scan::Text,
+                (Scan::Image { osc }, _) => Scan::Image { osc },
+                _ => Scan::Text,
+            };
+            if in_image && !matches!(next, Scan::Image { .. }) {
+                if let Some(image) = self.images.back_mut() {
+                    // The ESC of the `ESC \` that ends it is left out.
+                    image.end = if b == 0x1b { at } else { at + 1 };
+                }
+            }
+            self.scan = next;
+        }
+        if let (Scan::Image { .. }, Some(image)) = (self.scan, self.images.back_mut()) {
+            image.end = base + data.len();
+        }
     }
 
-    /// The most bytes this tab keeps, for its line count.
+    /// Drops the oldest bytes until `more` new ones fit. An image goes whole,
+    /// so the text before and after it keeps its share.
+    fn make_room(&mut self, more: usize) {
+        loop {
+            let excess = (self.bytes.len() + more).saturating_sub(self.cap()).min(self.bytes.len());
+            if excess == 0 {
+                return;
+            }
+            let n = match self.images.front() {
+                Some(i) if i.start <= self.start => i.end - self.start,
+                Some(i) => excess.min(i.start - self.start),
+                None => excess,
+            };
+            self.drop_front(n.min(self.bytes.len()));
+        }
+    }
+
+    fn set_lines(&mut self, lines: usize) {
+        self.lines = lines;
+        self.make_room(0);
+    }
+
+    /// The most bytes this tab keeps, for its line count. Images come on top,
+    /// so one bigger than all the lines' share is kept, and a few don't push
+    /// the text out.
     fn cap(&self) -> usize {
+        let images: usize = self.images.iter().map(|i| i.end - i.start.max(self.start)).sum();
         self.lines
             .saturating_mul(SCROLLBACK_BYTES_PER_LINE)
             .clamp(MIN_SCROLLBACK_BYTES, MAX_SCROLLBACK_BYTES)
+            .saturating_add(images)
+            .min(MAX_SCROLLBACK_BYTES)
     }
 
     fn drop_front(&mut self, n: usize) {
         self.cut |= n > 0;
         self.bytes.drain(..n);
+        self.start += n;
+        let arriving = matches!(self.scan, Scan::Image { .. });
+        while self.images.front().is_some_and(|i| i.end <= self.start) && !(arriving && self.images.len() == 1) {
+            self.images.pop_front();
+        }
+    }
+
+    /// The bytes to replay, without the rest of an image whose start was
+    /// dropped, which would show as text.
+    fn kept(&self) -> Vec<u8> {
+        let skip = match self.images.front() {
+            Some(i) if i.start < self.start => i.end.saturating_sub(self.start),
+            _ => 0,
+        };
+        self.bytes.iter().skip(skip).copied().collect()
     }
 }
 
@@ -4539,6 +4683,86 @@ mod tests {
     }
 
     #[test]
+    fn strips_size_and_graphics_queries_keeps_other_window_operations() {
+        let input = b"a\x1b[14tb\x1b[16tc\x1b[18td\x1b[14;2te\x1b[?2;1;0Sf".to_vec();
+        assert_eq!(strip_queries(&input), b"abcdef");
+        // Saving the title, a resize and a scroll are not queries.
+        let kept = b"\x1b[22;0t\x1b[8;24;80t\x1b[3S\x1b[tok".to_vec();
+        assert_eq!(strip_queries(&kept), kept);
+    }
+
+    fn sixel(len: usize) -> Vec<u8> {
+        [b"\x1bPq", &vec![b'~'; len][..], b"\x1b\\"].concat()
+    }
+
+    /// Prints `data` into the tab in chunks, as tab_reader does.
+    fn print(sh: &mut TabShared, data: &[u8]) {
+        for chunk in data.chunks(8192) {
+            sh.parser.process(chunk);
+            sh.scrollback.push(chunk);
+        }
+    }
+
+    #[test]
+    fn an_image_on_screen_stays_in_the_replay_of_a_full_scrollback() {
+        let mut sh = blank_tab();
+        print(&mut sh, &b"some old line of output\r\n".repeat(60_000));
+        assert!(sh.scrollback.cut);
+        // Bigger than all the text the tab keeps.
+        let image = sixel(3 * sh.scrollback.cap());
+        print(&mut sh, &image);
+        print(&mut sh, b"\r\n$ ");
+        let snap = snapshot(&sh, 24, 80);
+        let end = [&image[..], b"\r\n$ "].concat();
+        let at = snap.len() - end.len() - sh.parser.screen().input_mode_formatted().len()
+            - sh.parser.callbacks().modes_formatted().len();
+        assert!(snap[at..].starts_with(&end), "nothing repaints over the image");
+        assert!(at > 500_000, "the text before it is kept: {at}");
+        // The image goes once enough text follows, and takes no text with it.
+        print(&mut sh, &b"some new line of output\r\n".repeat(60_000));
+        assert!(sh.scrollback.images.is_empty());
+        assert!(!snapshot(&sh, 24, 80).contains(&b'~'));
+        assert_eq!(sh.scrollback.bytes.len(), sh.scrollback.cap());
+    }
+
+    #[test]
+    fn an_image_in_a_cut_redraw_still_gets_the_repaint() {
+        let mut sh = cut_mid_redraw();
+        print(&mut sh, &sixel(10));
+        let mut client = new_parser(24, 80, 100);
+        client.process(&snapshot(&sh, 24, 80));
+        assert!(client.screen().contents().contains("project: thel"));
+    }
+
+    #[test]
+    fn finds_images_split_between_chunks() {
+        let iip = b"\x1b]1337;File=inline=1:iVBO\x07";
+        let out = [b"a\x1b]0;title\x07", &sixel(5)[..], b"b", iip, b"c\x1b]1337;CurrentDir=/\x07"].concat();
+        for size in 1..out.len() {
+            let mut sb = Scrollback::new(DEFAULT_SCROLLBACK_LINES);
+            out.chunks(size).for_each(|c| sb.push(c));
+            let found: Vec<&[u8]> = sb.images.iter().map(|i| &out[i.clone()]).collect();
+            // Without the `ESC \\` that ends the sixel.
+            assert_eq!(found, [&b"\x1bPq~~~~~"[..], iip], "{size}");
+        }
+        assert!(starts_image(&sixel(5)) && starts_image(iip));
+        assert!(!starts_image(b"\x1b]1337;CurrentDir=/\x07\x1b[0m"));
+    }
+
+    #[test]
+    fn an_image_too_big_to_keep_leaves_no_data_in_the_replay() {
+        let mut sh = blank_tab();
+        let mut data = sixel(MAX_SCROLLBACK_BYTES + 100_000);
+        let tail = data.split_off(MAX_SCROLLBACK_BYTES + 50_000);
+        print(&mut sh, &data);
+        assert!(!sh.scrollback.kept().contains(&b'~'), "while it arrives");
+        print(&mut sh, &tail);
+        print(&mut sh, b"after\r\n");
+        assert_eq!(sh.scrollback.kept(), b"\x1b\\after\r\n");
+        assert!(sh.scrollback.bytes.len() <= MAX_SCROLLBACK_BYTES);
+    }
+
+    #[test]
     fn keeps_non_query_osc_and_csi() {
         // A title-set OSC and an SGR must survive untouched.
         let input = b"\x1b]0;title\x07\x1b[31mred\x1b[0m".to_vec();
@@ -4584,6 +4808,7 @@ mod tests {
         TabShared {
             parser: new_parser(24, 80, 100),
             scrollback: Scrollback::new(DEFAULT_SCROLLBACK_LINES),
+            alt_image: false,
             subscribers: Vec::new(),
             busy: false,
             ports: Vec::new(),
@@ -5182,6 +5407,27 @@ mod tests {
     }
 
     #[test]
+    fn a_program_with_an_image_on_the_alternate_screen_redraws_it_for_a_new_client() {
+        let d = Daemon::new();
+        let script = "n=0; trap 'n=$((n+1)); printf \"drawn $n \"' WINCH; printf \"$0\"; echo ready; \
+                      while :; do sleep 0.05; done";
+        let shown = |id: &str| d.tabs.lock()[id].shared.lock().parser.screen().contents();
+        for (id, start) in [("img", "\\033[?1049h\\033Pq~~\\033\\\\"), ("txt", "\\033[?1049h")] {
+            d.open(id, "sh".into(), vec!["-c".into(), script.into(), start.into()], None, None, 80, 24, None, None).unwrap();
+            until("the program", || shown(id).contains("ready"));
+            let mut pane = connect(&d);
+            open_pane(&mut pane, id, 80, 24);
+            if id == "img" {
+                until("the redraw", || shown(id).contains("drawn 1"));
+            } else {
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(!shown(id).contains("drawn"), "no image, no redraw");
+            }
+            d.kill(id);
+        }
+    }
+
+    #[test]
     fn one_client_answers_the_programs_queries() {
         let d = Daemon::new();
         let script = "stty -echo -icanon; echo ready; exec cat -v";
@@ -5221,6 +5467,7 @@ mod tests {
             b"\x1b[?2026;2$y",
             b"\x1b[?1u",
             b"\x1b[8;24;80t",
+            b"\x1b[?1;0;256S",
             b"\x1b]11;rgb:0000/0000/0000\x07",
             b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\",
             b"\x1bP>|xterm(390)\x1b\\",
@@ -5239,6 +5486,7 @@ mod tests {
             b"\x1b[12;40Rls\r",
             b"\x1b]11;rgb:0000/0000/0000",
             b"\x1b[97;5u",
+            b"\x1b[1;5S",
         ] {
             assert!(!is_reply(keys), "{keys:?}");
         }
