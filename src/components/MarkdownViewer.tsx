@@ -4,9 +4,6 @@ import { Dialog, DialogPanel, DialogTitle, DialogDescription } from "@/component
 import { Button } from "@/components/ui/button";
 import { useUI } from "@/store/ui";
 import { usePrefs } from "@/store/prefs";
-import { effectiveCombo } from "@/store/keybindings";
-import { comboMatches } from "@/lib/keymap";
-import { isMac } from "@/lib/platform";
 import { openUrl } from "@/lib/pty";
 import { abbreviatePath } from "@/lib/paths";
 import { dirOf, isMarkdown, linkTarget, openFile, readMarkdown } from "@/lib/pathLinks";
@@ -14,7 +11,7 @@ import { showMarkdown } from "@/lib/views";
 import { Markdown } from "./Markdown";
 import { OpenAsTab } from "./OpenAsTab";
 import { ActionTooltip } from "./ActionTooltip";
-import { PageFind } from "./PageFind";
+import { PageFind, inPageFind, isFindKey } from "./PageFind";
 
 /** A read-only view of a Markdown file printed in a terminal, beside the
  * terminals like Notes. Links to other Markdown files open here too. */
@@ -29,10 +26,8 @@ export function MarkdownViewer() {
   useEffect(() => {
     if (!path) return;
     const onKey = (e: KeyboardEvent) => {
-      const focused = document.activeElement;
-      if (e.key !== "Escape" || !panel.current?.contains(focused)) return;
-      // The find bar closes itself first.
-      if (focused?.closest("[data-page-find]")) return;
+      if (e.key !== "Escape" || !panel.current?.contains(document.activeElement)) return;
+      if (inPageFind()) return;
       e.preventDefault();
       e.stopPropagation();
       close();
@@ -95,15 +90,6 @@ export function MarkdownBody({
     setFind(0);
     view.current?.focus();
   };
-  // The terminal's find shortcut, and the usual one: no program here wants it.
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    const combo = effectiveCombo("terminal-find");
-    const usual = { code: "KeyF", [isMac ? "meta" : "ctrl"]: true };
-    if (!comboMatches(e.nativeEvent, usual) && !(combo && comboMatches(e.nativeEvent, combo))) return;
-    e.preventDefault();
-    openFind();
-  };
-
   useEffect(() => {
     let live = true;
     readMarkdown(path).then(
@@ -128,10 +114,14 @@ export function MarkdownBody({
 
   const shown = text?.path === path ? text : null;
   return (
-    <div className="relative flex min-h-0 flex-1 flex-col" onKeyDown={onKeyDown}>
-      {find > 0 && (
-        <PageFind view={view} content={shown?.text} request={find} onClose={closeFind} />
-      )}
+    <div
+      className="relative flex min-h-0 flex-1 flex-col"
+      onKeyDown={(e) => {
+        if (!isFindKey(e)) return;
+        e.preventDefault();
+        openFind();
+      }}
+    >
       <div
         ref={view}
         tabIndex={-1}
@@ -144,6 +134,9 @@ export function MarkdownBody({
           <Markdown source={shown.text ?? ""} onLink={onLink} empty="This file is empty." />
         ) : null}
       </div>
+      {find > 0 && (
+        <PageFind view={view} request={find} label="Find in this file" onClose={closeFind} />
+      )}
       <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-2">
         {inTab && (
           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{abbreviatePath(path)}</span>
