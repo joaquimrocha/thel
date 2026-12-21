@@ -128,7 +128,8 @@ export function notify(
       setAttention(terminalId, true);
       const chimes =
         kind === "asking" ? p.chimeAsking : kind === "finished" || kind === "waiting" ? p.chimeFinished : true;
-      if (p.notifyChime && chimes) playChime(p.chimeVolume);
+      if (p.notifyChime && chimes)
+        playChime(kind === "asking" || kind === "bell" ? "attention" : "done", p.chimeVolume);
       if (p.raiseOnAttention) {
         useSessions.setState((st) => ({
           sessions: raisedToTop(st.sessions, s.id, p.groupSessionsByRepo, st.activeSessionId),
