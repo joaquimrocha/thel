@@ -6,6 +6,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { SearchAddon } from "@xterm/addon-search";
+import { showImages } from "../lib/terminalImages";
 import { CaseSensitive, ChevronDown, ChevronUp, Loader2, Regex, X } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { registerTerminal, unregisterTerminal } from "@/lib/automation";
@@ -335,6 +336,7 @@ function createXterm(
   } catch {
     // WebGL unavailable (e.g. headless/software GL); DOM renderer is fine.
   }
+  showImages(term);
   fit.fit();
   return { term, fit, search };
 }
