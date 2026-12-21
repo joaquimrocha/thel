@@ -182,7 +182,8 @@ See [docs/install.md](docs/install.md) for that step and for direct downloads.
   block pastes into the session's terminal, without pressing Enter. Notes live
   with the session and go when it does; a session in a git repo also has the
   repo's note, which every session of that repo shares and keeps, and every
-  window has its profile's note. Link to them with `[[repo:name]]` and
+  window has its profile's note, also in the app menu as Profile notes
+  (Ctrl+Alt+Shift+N, ⌘⌥⇧N). Link to them with `[[repo:name]]` and
   `[[profile:name]]`.
   Ctrl+F (⌘F) finds text in the note shown.
   `thel session note` reads and edits them from a terminal.

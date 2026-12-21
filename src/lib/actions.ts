@@ -4,6 +4,7 @@ import {
   activeGroupOf,
   layoutLeafIds,
   terminalDisplayTitle,
+  findTerminal,
 } from "@/store/sessions";
 import { useUI } from "@/store/ui";
 import { activeViewTab, showNotes, showUsage } from "@/lib/views";
@@ -458,13 +459,13 @@ export function toggleProfileUsage() {
   showUsage(null);
 }
 
-/** Toggle the notes panel for the active session (same reasoning as usage). */
 /** Send what you type to every pane of the active session, or stop. */
 export function toggleActiveSessionBroadcast() {
   const { activeSessionId } = useSessions.getState();
   if (activeSessionId) useUI.getState().toggleBroadcast(activeSessionId);
 }
 
+/** Toggle the notes panel for the active session (same reasoning as usage). */
 export function toggleActiveSessionNotes() {
   const ui = useUI.getState();
   if (ui.sessionNotes) return ui.closeSessionNotes();
@@ -472,6 +473,21 @@ export function toggleActiveSessionNotes() {
   if (tab) return useSessions.getState().closeTerminal(tab);
   const { activeSessionId } = useSessions.getState();
   if (activeSessionId) showNotes(activeSessionId);
+}
+
+/** Toggle this profile's notes, shown through the active session. */
+export function toggleProfileNotes() {
+  const ui = useUI.getState();
+  if (ui.sessionNotes) {
+    if (ui.sessionNotesScope === "profile") ui.closeSessionNotes();
+    else ui.openSessionNotes(ui.sessionNotes, "profile");
+    return;
+  }
+  const { activeSessionId, closeTerminal } = useSessions.getState();
+  const tab = activeViewTab("notes");
+  const view = tab ? findTerminal(tab)?.view : undefined;
+  if (tab && view?.kind === "notes" && view.scope === "profile") return closeTerminal(tab);
+  if (activeSessionId) showNotes(activeSessionId, undefined, "profile");
 }
 
 /** Start renaming the active terminal's tab label. */

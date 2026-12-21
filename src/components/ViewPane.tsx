@@ -26,7 +26,12 @@ export function ViewPane({
       className="flex h-full flex-col overflow-hidden rounded-md border border-border bg-background text-foreground"
     >
       {v.kind === "notes" ? (
-        <NotesBody sessionId={session.id} autoFocus={focused} />
+        <NotesBody
+          sessionId={session.id}
+          scope={v.scope ?? "session"}
+          onScope={(scope) => show({ kind: "notes", scope })}
+          autoFocus={focused}
+        />
       ) : v.kind === "usage" ? (
         <UsageBody
           sessionId={v.session}

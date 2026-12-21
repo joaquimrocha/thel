@@ -23,6 +23,7 @@ import {
   toggleActiveSessionUsage,
   toggleProfileUsage,
   toggleActiveSessionNotes,
+  toggleProfileNotes,
   toggleActiveSessionBroadcast,
   moveTerminalToPane,
   closeActiveSession,
@@ -638,6 +639,15 @@ export const SHORTCUTS: Shortcut[] = [
       { code: "KeyN", ctrl: true, alt: true },
     ),
     run: () => toggleActiveSessionNotes(),
+  },
+  {
+    id: "profile-notes",
+    description: "Profile notes",
+    defaultCombo: def(
+      { code: "KeyN", meta: true, alt: true, shift: true },
+      { code: "KeyN", ctrl: true, alt: true, shift: true },
+    ),
+    run: () => toggleProfileNotes(),
   },
   {
     id: "help",
