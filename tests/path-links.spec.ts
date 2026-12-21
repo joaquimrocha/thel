@@ -266,3 +266,41 @@ test("the Markdown viewer finds text in the rendered file", async ({ page }) => 
   await page.keyboard.press("Escape");
   await expect(view).toHaveCount(0);
 });
+
+test("a Markdown tab keeps its scroll position across session switches", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.panelsAsTabs", "1"));
+  await gotoApp(page, PLATFORM);
+  const id = await createSession(page);
+  const filler = "\n\nfiller".repeat(100);
+  await page.evaluate(
+    ([id, filler]) =>
+      Object.assign((window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__, {
+        terminalCwds: { [id]: "/work/app" },
+        markdown: {
+          "/work/app/src/README.md": `# Hello${filler}\n\n[the guide](../docs/guide.md)${filler}`,
+          "/work/app/docs/guide.md": `# Guide${filler}`,
+        },
+      }),
+    [id, filler],
+  );
+  await emit(page, id, "\x1b[H\x1b[2Jsrc/README.md\r\n");
+  await ctrlClickFirstCell(page, /to view/);
+  const view = page.getByTestId("markdown-view");
+  const top = () => view.evaluate((el) => el.scrollTop);
+  await expect(view.getByText("Hello")).toBeVisible();
+  const link = view.getByRole("link", { name: "the guide" });
+  await link.scrollIntoViewIfNeeded();
+  const before = await top();
+  expect(before).toBeGreaterThan(500);
+
+  await createSession(page);
+  await expect(view).toHaveCount(0);
+  await page.locator("[data-session-list] [data-row-id]").first().click();
+  await expect(link).toBeInViewport();
+  expect(await top()).toBe(before);
+
+  // Another file starts at its top.
+  await link.click();
+  await expect(view.getByText("Guide", { exact: true })).toBeInViewport();
+  expect(await top()).toBe(0);
+});

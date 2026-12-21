@@ -21,6 +21,7 @@ import {
   useSessions,
   broadcastPeers,
   sessionTerminals,
+  findTerminal,
   terminalEnv,
   terminalMachine,
   terminalDisplayTitle,
@@ -1305,7 +1306,8 @@ export const TerminalPane = memo(function TerminalPane({
       unlistenDrop.then((f) => f()).catch(() => {});
       clearActivity(tab.id);
       const buf = term.buffer.active;
-      if (buf.type === "normal" && buf.viewportY < buf.baseY) savedScroll.set(tab.id, buf.baseY - buf.viewportY);
+      if (!findTerminal(tab.id)) agentGone(tab.id);
+      else if (buf.type === "normal" && buf.viewportY < buf.baseY) savedScroll.set(tab.id, buf.baseY - buf.viewportY);
       closeSession(tab.id).catch(() => {});
       // Upstream leak: WebglRenderer never disposes its CursorBlinkStateManager
       // (the one MutableDisposable it does not register()), so the blink

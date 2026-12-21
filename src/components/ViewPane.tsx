@@ -46,7 +46,7 @@ export function ViewPane({
           path={v.path}
           onOpen={(path) => show({ kind: "markdown", path })}
           autoFocus={focused}
-          inTab
+          tabId={id}
         />
       )}
     </div>
