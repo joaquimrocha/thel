@@ -12,6 +12,9 @@ export interface NoteParts {
   embed: (target: string) => ReactNode;
 }
 
+const openWebLink = (href: string) =>
+  void (/^(https?:|mailto:)/i.test(href) && openUrl(href));
+
 /** GitHub-flavored markdown `source` as React nodes (see lib/markdown for
  * what is supported); never as HTML. Task checkboxes call `onToggle` with
  * their source line, and are read-only without it. Links go to `onLink`,
@@ -20,7 +23,7 @@ export interface NoteParts {
 export function Markdown({
   source,
   onToggle,
-  onLink = (href) => void (/^(https?:|mailto:)/i.test(href) && openUrl(href)),
+  onLink = openWebLink,
   empty,
   notes,
 }: {
@@ -159,13 +162,15 @@ export function Markdown({
   );
 }
 
-function Inline({
+/** Inline `spans` as React nodes, with the links and notes syntax of
+ * `Markdown`. */
+export function Inline({
   spans,
-  onLink,
+  onLink = openWebLink,
   notes,
 }: {
   spans: Span[];
-  onLink: (href: string) => void;
+  onLink?: (href: string) => void;
   notes?: NoteParts;
 }) {
   return (
