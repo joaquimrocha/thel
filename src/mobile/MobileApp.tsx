@@ -17,6 +17,13 @@ import {
   act,
   uploadImage,
   linkDevice,
+  makePasskey,
+  NeedCredential,
+  passkeysWork,
+  askUnlock,
+  Expired,
+  unlock,
+  type UnlockAsk,
   newTab,
   openProfile,
   startTerminal,
@@ -45,7 +52,7 @@ import {
 } from "./sessions";
 
 /** Where the phone page is: `#/t/<terminal>`, `#/s/<session>`, `#/g/<group>`,
- * or the profile's top level. */
+ * `#/n/<session>` for its notes, or the profile's top level. */
 type Route = { t: "terminal" | "session" | "group" | "notes"; id: string } | { t: "top" };
 
 function route(): Route {
@@ -103,6 +110,7 @@ export function MobileApp() {
     );
   if (page.need === "here") return <LinkScreen code="" onDone={page.retry} />;
   if (page.need === "link") return <NotLinked onCode={setLinking} />;
+  if (page.need === "passkey") return <UnlockScreen onDone={page.retry} />;
   if (wide) return <DesktopApp page={page} />;
   if (where.t === "notes") {
     const session = page.profiles?.flatMap((p) => p.sessions).find((s) => s.id === where.id);
@@ -164,27 +172,59 @@ const SCREEN = "mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-3 bg
 
 /** Links this device with the code from thel's QR, or a browser on thel's
  * computer with none (""): shows the match code to check in thel's window,
- * and waits for the user to confirm there. */
+ * and waits for the user to confirm there. On HTTPS, a device may link
+ * with a passkey instead of a lasting key. */
 function LinkScreen({ code, onDone }: { code: string; onDone: () => void }) {
+  // null while it checks whether this device can make a passkey.
+  const [mode, setMode] = useState<"choose" | "key" | "passkey" | null>(code ? null : "key");
   const [match, setMatch] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [retry, setRetry] = useState<(() => void) | null>(null);
+  const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
   useEffect(() => {
+    if (mode === null) void passkeysWork().then((ok) => setMode(ok ? "choose" : "key"));
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once
+  }, []);
+  useEffect(() => {
+    if (mode !== "key") return;
     let live = true;
     const l = linkDevice(code);
-    const fail = (e: unknown) => live && setError(e instanceof Error ? e.message : String(e));
-    l.match.then((m) => live && setMatch(m), fail);
-    l.done.then(() => live && onDone(), fail);
+    l.asked.then((a) => live && setMatch(a.code), (e: unknown) => live && fail(e));
+    l.done.then(() => live && onDone(), (e: unknown) => live && fail(e));
     return () => {
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- one attempt per code
-  }, [code]);
+  }, [code, mode]);
+  const withPasskey = () => {
+    setMode("passkey");
+    const l = linkDevice(code, true);
+    const make = (a: Awaited<typeof l.asked>) => {
+      setError(null);
+      setRetry(null);
+      makePasskey(a).then(
+        () => setMatch(a.code),
+        (e: unknown) => {
+          fail(e);
+          // Safari wants a tap right before it makes a passkey.
+          if (e instanceof DOMException && e.name === "NotAllowedError") setRetry(() => () => make(a));
+        },
+      );
+    };
+    l.asked.then(make, fail);
+    l.done.then(onDone, fail);
+  };
   return (
     <div className={SCREEN}>
       <h1 className="text-lg font-semibold">Link {code ? "this device" : "this browser"} to thel</h1>
       {error ? (
         <>
           <p className="text-destructive">{error}</p>
+          {retry && (
+            <button className="rounded bg-primary px-3 py-2 text-primary-foreground" onClick={retry}>
+              Make the passkey
+            </button>
+          )}
           {!code && (
             <button className="rounded bg-primary px-3 py-2 text-primary-foreground" onClick={() => location.reload()}>
               Ask again
@@ -198,9 +238,70 @@ function LinkScreen({ code, onDone }: { code: string; onDone: () => void }) {
             {match.slice(0, 3)} {match.slice(3)}
           </p>
         </>
+      ) : mode === "choose" ? (
+        <>
+          <p>
+            With a passkey, this device's screen lock (face, fingerprint or PIN) opens thel each time you
+            open it, and a copy of the browser's data can't.
+          </p>
+          <button className="rounded bg-primary px-3 py-2 text-primary-foreground" onClick={withPasskey}>
+            Link with a passkey
+          </button>
+          <button className="rounded border border-border px-3 py-2" onClick={() => setMode("key")}>
+            Link without
+          </button>
+        </>
       ) : (
-        <p className="text-muted-foreground">Asking thel…</p>
+        <p className="text-muted-foreground">{mode === "passkey" ? "Making the passkey…" : "Asking thel…"}</p>
       )}
+    </div>
+  );
+}
+
+/** A device linked with a passkey, with no session key in this tab: its
+ * passkey opens thel. Browsers ask for a tap before they use one, so the
+ * challenge comes first. */
+function UnlockScreen({ onDone }: { onDone: () => void }) {
+  const [asked, setAsked] = useState<UnlockAsk | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const fail = (e: unknown) => {
+    if (e instanceof NeedCredential) return onDone();
+    setError(e instanceof Error ? e.message : String(e));
+    setBusy(false);
+  };
+  useEffect(() => {
+    let live = true;
+    setAsked(null);
+    askUnlock().then((a) => live && setAsked(a), (e: unknown) => live && fail(e));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- one challenge per attempt
+  }, [attempt]);
+  const go = () => {
+    if (!asked) return;
+    setBusy(true);
+    setError(null);
+    unlock(asked).then(onDone, (e: unknown) => {
+      // Each challenge works once: a new one for the next tap.
+      setAttempt((n) => n + 1);
+      if (!(e instanceof Expired)) fail(e);
+      else setBusy(false);
+    });
+  };
+  return (
+    <div className={SCREEN}>
+      <h1 className="text-lg font-semibold">thel</h1>
+      <p>This device opens thel with its passkey.</p>
+      <button className="rounded bg-primary px-3 py-2 text-primary-foreground" disabled={busy || !asked} onClick={go}>
+        Unlock
+      </button>
+      {error && <p className="text-destructive">{error}</p>}
+      <p className="text-xs text-muted-foreground">
+        Lost the passkey? Remove this device in thel's Settings, Remote tab, and link it again.
+      </p>
     </div>
   );
 }

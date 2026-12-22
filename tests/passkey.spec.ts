@@ -1,0 +1,103 @@
+import { test, expect, devices, type Page } from "@playwright/test";
+
+// The phone page linking with a passkey, then unlocking with it, against
+// Chromium's virtual authenticator and a faked thel server.
+test.use({ ...devices["Pixel 5"], defaultBrowserType: undefined });
+
+const listed = (page: Page) => page.getByRole("banner").getByRole("heading", { name: "thel" });
+const CHALLENGE = "00".repeat(16) + "ff".repeat(16);
+
+async function withAuthenticator(page: Page) {
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("WebAuthn.enable");
+  await cdp.send("WebAuthn.addVirtualAuthenticator", {
+    options: {
+      protocol: "ctap2",
+      transport: "internal",
+      hasResidentKey: true,
+      hasUserVerification: true,
+      isUserVerified: true,
+      automaticPresenceSimulation: true,
+    },
+  });
+}
+
+const fromHex = (h: string) => new Uint8Array((h.match(/../g) ?? []).map((x) => parseInt(x, 16)));
+const text = (h: string) => JSON.parse(new TextDecoder().decode(fromHex(h)));
+const base64url = (h: string) => btoa(String.fromCharCode(...fromHex(h))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+test("a device links with a passkey, then unlocks with it in a new tab", async ({ page }) => {
+  await withAuthenticator(page);
+  let session = "s1";
+  const sent: Record<string, Record<string, string>> = {};
+  let polls = 0;
+  await page.route("**/api/**", (r) =>
+    r.request().headers()["authorization"] === `Bearer ${session}`
+      ? r.fulfill({ json: { windows: [], running: [] } })
+      : r.fulfill({ status: 401, body: "passkey" }),
+  );
+  await page.route("**/link", (r) => {
+    sent.link = r.request().postDataJSON();
+    return r.fulfill({ json: { id: "L1", code: "123456", challenge: CHALLENGE } });
+  });
+  await page.route("**/link/L1/passkey", (r) => {
+    sent.passkey = r.request().postDataJSON();
+    return r.fulfill({ status: 204 });
+  });
+  await page.route("**/link/L1", (r) =>
+    ++polls < 2 ? r.fulfill({ status: 202 }) : r.fulfill({ json: { session: "s1" } }),
+  );
+  let challenges = 0;
+  let refusedAt = 0;
+  await page.route("**/unlock", (r) => {
+    challenges++;
+    return r.fulfill({ json: { challenge: CHALLENGE, id: sent.passkey.id } });
+  });
+  await page.route("**/unlock/session", (r) => {
+    sent.unlock = r.request().postDataJSON();
+    // The first challenge ran out before the tap.
+    if (!refusedAt) {
+      refusedAt = challenges;
+      return r.fulfill({ status: 410, body: "That took too long. Try again." });
+    }
+    return r.fulfill({ json: { session: "s2" } });
+  });
+
+  await page.goto("/mobile.html#link=12345678");
+  await page.getByRole("button", { name: "Link with a passkey" }).click();
+  await expect(page.getByLabel("Match code")).toHaveText("123 456");
+  expect(sent.link).toEqual({ code: "12345678", passkey: true });
+  expect(text(sent.passkey.client_data)).toMatchObject({ type: "webauthn.create", challenge: base64url(CHALLENGE) });
+  // A P-256 SubjectPublicKeyInfo, as web.rs passkey_made takes.
+  expect(sent.passkey.public_key).toMatch(/^3059301306072a8648ce3d020106082a8648ce3d03010703420004[0-9a-f]{128}$/);
+  await expect(listed(page)).toBeVisible();
+  expect(await page.evaluate(() => [sessionStorage.getItem("thel.session"), localStorage.getItem("thel.key")])).toEqual(["s1", null]);
+
+  await page.evaluate(() => sessionStorage.clear());
+  session = "s2";
+  await page.reload();
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await expect.poll(() => refusedAt > 0 && challenges > refusedAt).toBe(true);
+  await page.getByRole("button", { name: "Unlock" }).click();
+  await expect(listed(page)).toBeVisible();
+  expect(text(sent.unlock.client_data)).toMatchObject({ type: "webauthn.get", challenge: base64url(CHALLENGE) });
+  expect(sent.unlock.id).toBe(sent.passkey.id);
+  // Flags: the user was there and the phone checked who.
+  expect(fromHex(sent.unlock.auth_data)[32] & 0x05).toBe(0x05);
+});
+
+test("a browser that can't make a passkey links with a key as before", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { PublicKeyCredential?: unknown }).PublicKeyCredential = undefined;
+  });
+  let body: unknown;
+  await page.route("**/api/**", (r) => r.fulfill({ status: 401, body: "link" }));
+  await page.route("**/link", (r) => {
+    body = r.request().postDataJSON();
+    return r.fulfill({ json: { id: "L2", code: "654321" } });
+  });
+  await page.route("**/link/L2", (r) => r.fulfill({ status: 202 }));
+  await page.goto("/mobile.html#link=12345678");
+  await expect(page.getByLabel("Match code")).toHaveText("654 321");
+  expect(body).toEqual({ code: "12345678", passkey: false });
+});

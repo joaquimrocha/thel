@@ -183,6 +183,7 @@ function Editable({ value, label, onCommit, className }: { value: string; label:
 
 function SessionRow({ session, current, onList }: { session: PageSession; current: PageSession | null; onList: OnList }) {
   const active = current?.id === session.id;
+  const [failure, setFailure] = useState<string | null>(null);
   return (
     <a
       href={`#/s/${encodeURIComponent(session.id)}`}
@@ -197,12 +198,21 @@ function SessionRow({ session, current, onList }: { session: PageSession; curren
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex">
-          <Editable
-            value={session.name}
-            label="Session name"
-            className="min-w-0 flex-1 truncate"
-            onCommit={(name) => void act({ action: "rename-session", session: session.id, name }, onList)}
-          />
+          {session.id === LOOSE ? (
+            <span className="min-w-0 flex-1 truncate">{session.name}</span>
+          ) : (
+            <Editable
+              value={session.name}
+              label="Session name"
+              className="min-w-0 flex-1 truncate"
+              onCommit={(name) => {
+                setFailure(null);
+                act({ action: "rename-session", session: session.id, name }, onList).catch((e: unknown) =>
+                  setFailure(e instanceof Error ? e.message : String(e)),
+                );
+              }}
+            />
+          )}
         </span>
         {session.branch && (
           <span className="flex items-center gap-1 text-xs text-muted-foreground/80">
@@ -219,6 +229,7 @@ function SessionRow({ session, current, onList }: { session: PageSession; curren
 
           </span>
         )}
+        {failure && <span className="block text-xs text-destructive">{failure}</span>}
       </span>
     </a>
   );
@@ -322,12 +333,16 @@ function Pane({ group, session, look, launchers, onList }: Tree & { group: PageG
               )}
             >
               <Dot state={t.dot} />
-              <Editable
-                value={t.name || "Terminal"}
-                label="Tab name"
-                className="truncate"
-                onCommit={(name) => send({ action: "rename-tab", session: session.id, terminal: t.id, name })}
-              />
+              {live ? (
+                <Editable
+                  value={t.name || "Terminal"}
+                  label="Tab name"
+                  className="truncate"
+                  onCommit={(name) => send({ action: "rename-tab", session: session.id, terminal: t.id, name })}
+                />
+              ) : (
+                <span className="truncate">{t.name || "Terminal"}</span>
+              )}
               {live && (
                 <button
                   onClick={(e) => {

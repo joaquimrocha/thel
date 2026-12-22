@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { buildProfiles, sessionTabs, type Overview, type PageAction, type PageProfile } from "./sessions";
 
 // localStorage, not a cookie: a cookie for 127.0.0.1 goes to every port on
@@ -24,6 +24,31 @@ function setDeviceKey(value: string) {
   }
 }
 
+// A device that links with a passkey gets a session key instead, which
+// lasts as long as the tab, at most a day (web.rs SESSION_FOR).
+const SESSION = "thel.session";
+
+function sessionKey(): string | null {
+  try {
+    return sessionStorage.getItem(SESSION);
+  } catch {
+    return null;
+  }
+}
+
+function setSessionKey(value: string | null) {
+  try {
+    if (value === null) sessionStorage.removeItem(SESSION);
+    else sessionStorage.setItem(SESSION, value);
+  } catch {
+    // Without storage the page asks for the passkey on the next load.
+  }
+}
+
+/** What the page sends thel with each call: the session key its passkey
+ * got, or the key this browser got when it linked. */
+const credential = () => sessionKey() ?? deviceKey();
+
 /** The one-time code of a link QR in the address (`#link=<code>`), taken
  * off it so it isn't kept in history. */
 export function takeLinkCode(): string | null {
@@ -40,8 +65,9 @@ const firstLinkCode = takeLinkCode();
 export const initialLinkCode = () => firstLinkCode;
 
 /** How this browser links first: on thel's own computer it just asks
- * ("here"), on another device with a code from thel's Settings ("link"). */
-export type Need = "here" | "link";
+ * ("here"), on another device with a code from thel's Settings ("link").
+ * A device linked with a passkey unlocks with it ("passkey"). */
+export type Need = "here" | "link" | "passkey";
 
 export class NeedCredential extends Error {
   constructor(readonly need: Need) {
@@ -50,11 +76,15 @@ export class NeedCredential extends Error {
 }
 
 async function api(path: string, init: RequestInit = {}): Promise<Response> {
-  const key = deviceKey();
+  const key = credential();
   const headers = new Headers(init.headers);
   if (key) headers.set("Authorization", `Bearer ${key}`);
   const r = await fetch(path, { ...init, headers });
-  if (r.status === 401) throw new NeedCredential((await r.text()) === "link" ? "link" : "here");
+  if (r.status === 401) {
+    setSessionKey(null);
+    const need = await r.text();
+    throw new NeedCredential(need === "link" || need === "passkey" ? need : "here");
+  }
   if (!r.ok) throw new Error(await r.text());
   return r;
 }
@@ -66,7 +96,7 @@ export async function fetchProfiles(): Promise<PageProfile[]> {
 /** The WebSocket address of terminal `id`, at the given size. */
 export function attachUrl(id: string, cols: number, rows: number): string {
   const proto = location.protocol === "https:" ? "wss:" : "ws:";
-  const key = deviceKey();
+  const key = credential();
   return `${proto}//${location.host}/api/attach/${encodeURIComponent(id)}?cols=${cols}&rows=${rows}${key ? `&key=${encodeURIComponent(key)}` : ""}`;
 }
 
@@ -175,8 +205,10 @@ export async function newSession(
     ...(launcher ? { launcher } : {}),
   });
   let id: string | undefined;
+  // `before` holds the anchor profile's sessions only, so look nowhere else.
   const added = (l: PageProfile[]) => {
-    const fresh = l.flatMap((p) => p.sessions).find((s) => !before.includes(s.id));
+    const profile = l.find((p) => p.sessions.some((s) => s.id === anchor));
+    const fresh = profile?.sessions.find((s) => !before.includes(s.id));
     id = fresh && sessionTabs(fresh).find((t) => t.running)?.id;
     return id !== undefined;
   };
@@ -208,12 +240,20 @@ export async function newTab(
 // How often a device that asked to link checks whether thel's user said yes.
 const LINK_POLL_MS = 1000;
 
-/** Linking with one code: the match code to compare with thel's window,
- * then the end, once the user confirmed there and the key is kept. Either
- * rejects with thel's reason: the code is used or expired, or the user
- * refused. */
+/** What thel answers a device that asks to link: the id it polls with,
+ * the match code to compare with thel's window, and with a passkey, the
+ * challenge to make it with. */
+export interface Asked {
+  id: string;
+  code: string;
+  challenge?: string;
+}
+
+/** Linking with one code: thel's answer, then the end, once the user
+ * confirmed in thel and the key is kept. Either rejects with thel's
+ * reason: the code is used or expired, or the user refused. */
 export interface Linking {
-  match: Promise<string>;
+  asked: Promise<Asked>;
   done: Promise<void>;
 }
 
@@ -222,30 +262,145 @@ export interface Linking {
 const linkings = new Map<string, Linking>();
 
 /** Links this device with the code from thel's QR, or a browser on thel's
- * computer with none (""). */
-export function linkDevice(code: string): Linking {
-  let l = linkings.get(code);
+ * computer with none (""). With `passkey`, thel waits for makePasskey
+ * before it shows the request. */
+export function linkDevice(code: string, passkey = false): Linking {
+  const once = `${code}:${passkey}`;
+  let l = linkings.get(once);
   if (l) return l;
-  const match = (async () => {
-    const r = await fetch("/link", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+  const asked = (async () => {
+    const r = await fetch("/link", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, passkey }),
+    });
     if (r.status === 403) throw new Error("Link this device from the device itself, not from thel's computer.");
     if (!r.ok) throw new Error(await r.text());
-    return (await r.json()) as { id: string; code: string };
+    return (await r.json()) as Asked;
   })();
   const done = (async () => {
-    const { id } = await match;
+    const { id } = await asked;
     for (;;) {
       await new Promise((wait) => setTimeout(wait, LINK_POLL_MS));
       const res = await fetch(`/link/${encodeURIComponent(id)}`);
       if (res.status === 202) continue;
       if (!res.ok) throw new Error(await res.text());
-      setDeviceKey(((await res.json()) as { key: string }).key);
+      const got = (await res.json()) as { key?: string; session?: string };
+      if (got.session) {
+        setSessionKey(got.session);
+        try {
+          localStorage.removeItem(KEY);
+        } catch {
+          // Its old key no longer works anyway: linking replaced it.
+        }
+      } else if (got.key) {
+        setSessionKey(null);
+        setDeviceKey(got.key);
+      }
       return;
     }
   })();
-  l = { match: match.then((m) => m.code), done };
-  linkings.set(code, l);
+  // A settled link is spent: a later link, such as after an unlink, starts over.
+  const forget = () => linkings.delete(once);
+  done.then(forget, forget);
+  l = { asked, done };
+  linkings.set(once, l);
   return l;
+}
+
+const toHex = (b: ArrayBuffer) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, "0")).join("");
+const fromHex = (s: string) => new Uint8Array((s.match(/../g) ?? []).map((x) => parseInt(x, 16)));
+
+/** Whether this browser can make a passkey kept behind the device's own
+ * screen lock: on HTTPS, which passkeys need, with a platform
+ * authenticator. */
+export async function passkeysWork(): Promise<boolean> {
+  if (!window.isSecureContext || !window.PublicKeyCredential) return false;
+  return PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable().catch(() => false);
+}
+
+/** Makes this device's passkey for a link thel asked for, and hands it to
+ * thel. Safari may refuse it outside a tap: then call it again from one. */
+export async function makePasskey(asked: Asked): Promise<void> {
+  const name = `thel on ${location.hostname.split(".")[0]}`;
+  const made = (await navigator.credentials.create({
+    publicKey: {
+      rp: { id: location.hostname, name: "thel" },
+      // The same user each time, so linking again replaces the phone's old
+      // passkey for this machine instead of adding one.
+      user: { id: new TextEncoder().encode(location.hostname).slice(0, 64), name, displayName: name },
+      challenge: fromHex(asked.challenge ?? ""),
+      // ES256, the one web.rs checks, which every phone makes.
+      pubKeyCredParams: [{ type: "public-key", alg: -7 }],
+      authenticatorSelection: { authenticatorAttachment: "platform", userVerification: "required" },
+      attestation: "none",
+    },
+  })) as PublicKeyCredential | null;
+  if (!made) throw new Error("No passkey was made.");
+  const r = made.response as AuthenticatorAttestationResponse;
+  const key = r.getPublicKey();
+  if (!key) throw new Error("This browser made a kind of passkey thel can't check.");
+  const res = await fetch(`/link/${encodeURIComponent(asked.id)}/passkey`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      id: toHex(made.rawId),
+      client_data: toHex(r.clientDataJSON),
+      auth_data: toHex(r.getAuthenticatorData()),
+      public_key: toHex(key),
+    }),
+  });
+  if (!res.ok) throw new Error(await res.text());
+}
+
+/** Posts to thel's unlock steps. Rejects with NeedCredential("link") when
+ * thel no longer knows the device, and with Expired when the challenge
+ * ran out. */
+async function sendUnlock(path: string, body?: unknown) {
+  const r = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (r.status === 401) throw new NeedCredential("link");
+  if (r.status === 410) throw new Expired(await r.text());
+  if (!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+/** A challenge to unlock with ran out (web.rs LINK_FOR): ask for another. */
+export class Expired extends Error {}
+
+/** A challenge from thel for this device's passkey to sign, and which
+ * passkey. Fetched before the tap: Safari wants the passkey asked for
+ * right in the tap. */
+export interface UnlockAsk {
+  challenge: string;
+  id: string;
+}
+
+export const askUnlock = async () => (await sendUnlock("/unlock")) as UnlockAsk;
+
+/** Opens the page with this device's passkey: signs thel's challenge and
+ * keeps the session key it gets. */
+export async function unlock(asked: UnlockAsk): Promise<void> {
+  const got = (await navigator.credentials.get({
+    publicKey: {
+      challenge: fromHex(asked.challenge),
+      rpId: location.hostname,
+      allowCredentials: [{ type: "public-key", id: fromHex(asked.id) }],
+      userVerification: "required",
+    },
+  })) as PublicKeyCredential | null;
+  if (!got) throw new Error("The passkey didn't answer.");
+  const r = got.response as AuthenticatorAssertionResponse;
+  const { session } = (await sendUnlock("/unlock/session", {
+    id: toHex(got.rawId),
+    client_data: toHex(r.clientDataJSON),
+    auth_data: toHex(r.authenticatorData),
+    signature: toHex(r.signature),
+  })) as { session: string };
+  setSessionKey(session);
 }
 
 /** The profiles and their sessions, polled. `need` says what the server
@@ -255,12 +410,21 @@ export function usePageSessions() {
   const [error, setError] = useState<string | null>(null);
   const [need, setNeed] = useState<Need | null>(null);
   const [attempt, setAttempt] = useState(0);
+  // Lists numbered as asked for, and the newest shown: a slow answer must
+  // not put back what a newer list, such as an action's, already changed.
+  const seq = useRef({ asked: 0, shown: 0 });
+  const show = useCallback((l: PageProfile[]) => {
+    seq.current.shown = ++seq.current.asked;
+    setProfiles(l);
+  }, []);
   useEffect(() => {
     let live = true;
     const load = async () => {
+      const n = ++seq.current.asked;
       try {
         const list = await fetchProfiles();
-        if (!live) return;
+        if (!live || n < seq.current.shown) return;
+        seq.current.shown = n;
         setProfiles(list);
         setError(null);
         setNeed(null);
@@ -280,7 +444,7 @@ export function usePageSessions() {
       document.removeEventListener("visibilitychange", tick);
     };
   }, [attempt]);
-  return { profiles, setProfiles, error, need, retry: () => setAttempt((a) => a + 1) };
+  return { profiles, setProfiles: show, error, need, retry: () => setAttempt((a) => a + 1) };
 }
 
 const SHOW_INACTIVE_KEY = "thel.page.showInactive";
