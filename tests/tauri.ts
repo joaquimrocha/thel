@@ -555,8 +555,9 @@ function install(config: MockConfig) {
         return "48291736";
       case "web_link_confirm": {
         const store = w.__MOCK__ as Record<string, unknown>;
-        const st = store.phoneStatus as { link_request: { name: string } | null; devices: unknown[] };
+        const st = store.phoneStatus as { link_request: { name: string; code: string } | null; devices: unknown[] };
         if (!st.link_request) throw "No device is asking to link.";
+        if (args.code !== st.link_request.code) throw "Another device asked to link in the meantime. Check its code.";
         st.devices = [...st.devices, { id: `d${st.devices.length + 1}`, name: st.link_request.name, linked: 1764700000, connected: false }];
         store.phoneDevices = st.devices;
         st.link_request = null;

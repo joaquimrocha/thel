@@ -35,7 +35,7 @@ export interface PhoneStatus {
   devices: LinkedDevice[];
   /** A device or browser that asked to link and waits for the user to
    * confirm. */
-  link_request: { name: string; code: string } | null;
+  link_request: { name: string; code: string; passkey: boolean } | null;
 }
 
 /** A device or a browser on this computer that can use the page
@@ -49,6 +49,8 @@ export interface LinkedDevice {
   /** Whether it uses the page now: it has a terminal open, or asked for
    * anything in the last few seconds. */
   connected: boolean;
+  /** Whether it opens the page with a passkey. */
+  passkey: boolean;
 }
 
 export const NO_PHONE: PhoneStatus = {
@@ -73,7 +75,7 @@ export const stopPhone = () => invoke<void>("web_stop");
 /** Starts linking a device: resolves to the one-time code its QR carries. */
 export const startLink = () => invoke<string>("web_link_start");
 /** Links the device that asked, once the user checked its match code. */
-export const confirmLink = () => invoke<void>("web_link_confirm");
+export const confirmLink = (code: string) => invoke<void>("web_link_confirm", { code });
 /** Ends linking, refusing a device that asked. */
 export const cancelLink = () => invoke<void>("web_link_cancel");
 /** Forgets a linked device and ends its open terminals. */

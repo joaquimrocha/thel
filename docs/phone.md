@@ -111,6 +111,27 @@ replaces its old entry.
 A device or browser that asks to link opens the link dialog in the thel
 window you use.
 
+### With a passkey
+
+On [HTTPS](#https), a phone that can keep a passkey behind its screen lock
+offers **Link with a passkey** before step 3. It makes a passkey for this
+machine's name, and the request shows in thel only after that, marked
+"with a passkey".
+
+- The device gets no lasting key. Each time the page opens in a new tab,
+  **Unlock** asks for the phone's face, fingerprint or PIN, signs a fresh
+  challenge from thel, and gets a session key. That key works for 12
+  hours, from that Tailscale device only, while the tab lives. Turning
+  browser access off ends them all.
+- A copy of the browser's data is no use after that, and someone holding
+  the unlocked phone still needs its lock.
+- iCloud Keychain and Google Password Manager sync passkeys to your other
+  devices. That alone gets no one in: thel still checks the Tailscale
+  device the phone linked from.
+- A passkey device needs HTTPS. If the certificate expires, the page says
+  so until you **Renew** it. A lost passkey: **Remove** the device and link
+  it again.
+
 The key belongs to the page's address: after a switch to [HTTPS](#https),
 or opening it by IP address instead of by name, the device must link again.
 So must a browser that clears the page's storage, such as Safari after
@@ -148,7 +169,8 @@ for HTTPS, gets a certificate.
   this computer. Another tailnet user or a tagged device gets nothing. One
   address can stand for many devices, such as a subnet router's whole LAN,
   so the page's data and terminals also need a [linked](#linking-a-device)
-  device's key.
+  device's key, or with a [passkey](#with-a-passkey), a session key it
+  signed for.
 - **From this computer**, any program could connect, including a sandboxed
   agent that thel runs. So the page's data and terminals need a linked
   browser's key, and only you can link one, in thel's window. A program can

@@ -12,6 +12,13 @@
 //! window, then a match code the owner confirms there. A key works only from
 //! the Tailscale node that linked it, and thel keeps only its hash.
 //!
+//! On HTTPS, a device can link with a passkey instead: a key pair kept
+//! in the phone's secure hardware, behind its screen lock (passkey_made).
+//! Such a device gets no lasting key. Each time the page opens, the phone
+//! signs a fresh challenge (passkey_signed), and thel hands it a session
+//! key good for SESSION_FOR, from that node only. The owner can require
+//! passkeys of every other device (set_require_passkey).
+//!
 //! A connection from this computer, by loopback or by this machine's own
 //! Tailscale address, could be any local program, including a sandboxed one,
 //! so a browser here links too: it asks with no code, and the owner confirms
@@ -85,6 +92,8 @@ pub struct LinkedDevice {
     pub linked: u64,
     /// Whether it uses the page now (connected).
     pub connected: bool,
+    /// Whether it opens the page with a passkey.
+    pub passkey: bool,
 }
 
 /// A device that scanned the link QR: the owner checks that it shows the
@@ -93,6 +102,8 @@ pub struct LinkedDevice {
 pub struct LinkAsk {
     pub name: String,
     pub code: String,
+    /// Whether it made a passkey to open the page with.
+    pub passkey: bool,
 }
 
 const PAGE: &str = "mobile.html";
@@ -146,8 +157,20 @@ struct Device {
     /// Its Tailscale node (StableID), or HERE_NODE for a browser on this
     /// computer: the key works only from there.
     node: String,
-    /// SHA-256 of its key, in hex.
+    /// SHA-256 of its key, in hex. Empty for a device with a passkey, so
+    /// an older thel reading the file lets it in with no key.
     key_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    passkey: Option<Passkey>,
+}
+
+/// A device's passkey (WebAuthn, ES256 only).
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Passkey {
+    /// The credential's id, in hex, which tells the phone which to use.
+    id: String,
+    /// Its P-256 public key, as the 65-byte uncompressed point, in hex.
+    point: String,
 }
 
 const DEVICES_FILE: &str = "web-devices.json";
@@ -211,7 +234,12 @@ struct Ask {
     /// The match code both sides show.
     code: String,
     /// The device's key, once the owner confirmed, until it fetches it.
+    /// A session key (SESSIONS) for a device with a passkey.
     key: Option<String>,
+    /// What the device must sign to make its passkey, until it did. The
+    /// owner sees the request only after.
+    challenge: Option<Vec<u8>>,
+    passkey: Option<Passkey>,
 }
 
 // How long the QR's code works, and then how long the owner has to confirm.
@@ -246,7 +274,13 @@ pub fn status() -> WebStatus {
             DEVICES
                 .lock()
                 .iter()
-                .map(|d| LinkedDevice { id: d.id.clone(), name: d.name.clone(), linked: d.linked, connected: connected(&d.id) })
+                .map(|d| LinkedDevice {
+                    id: d.id.clone(),
+                    name: d.name.clone(),
+                    linked: d.linked,
+                    connected: connected(&d.id),
+                    passkey: d.passkey.is_some(),
+                })
                 .collect()
         } else {
             Vec::new()
@@ -256,8 +290,8 @@ pub fn status() -> WebStatus {
             .as_ref()
             .filter(|l| l.until > Instant::now())
             .and_then(|l| l.ask.as_ref())
-            .filter(|a| a.key.is_none())
-            .map(|a| LinkAsk { name: a.name.clone(), code: a.code.clone() }),
+            .filter(|a| a.key.is_none() && a.challenge.is_none())
+            .map(|a| LinkAsk { name: a.name.clone(), code: a.code.clone(), passkey: a.passkey.is_some() }),
     }
 }
 
@@ -317,8 +351,10 @@ async fn launch(assets: Assets, notify: Notify, dir: PathBuf, notes: PathBuf) ->
     let https_until = tls.as_ref().map(|(_, until)| *until);
     let scheme = if tls.is_some() { "https" } else { "http" };
     let url = tailnet.as_ref().map(|t| format!("{scheme}://{}:{port}/", t.host));
+    let origin = tls.is_some().then(|| tailnet.as_ref().map(|t| format!("https://{}:{port}", t.host))).flatten();
     let state = Arc::new(Shared {
         tailnet,
+        origin,
         assets,
         notify,
         notes,
@@ -373,7 +409,7 @@ fn random_bytes(n: usize) -> Result<Vec<u8>, String> {
 
 /// `n` random bytes, as hex.
 fn random_hex(n: usize) -> Result<String, String> {
-    Ok(random_bytes(n)?.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(hex(&random_bytes(n)?))
 }
 
 /// Stops the server and ends every open terminal on the page, as thel
@@ -402,6 +438,8 @@ const STOP_WITHIN: Duration = Duration::from_secs(3);
 fn halt() -> Vec<JoinHandle<()>> {
     *LAST_ERROR.lock() = None;
     *LINKING.lock() = None;
+    SESSIONS.lock().clear();
+    UNLOCKING.lock().clear();
     match RUNNING.lock().take() {
         Some(r) => {
             r.state.stop.send_replace(true);
@@ -426,7 +464,34 @@ fn save_devices(dir: &FsPath, devices: &[Device]) -> Result<(), String> {
 }
 
 fn sha256_hex(data: &str) -> String {
-    ring::digest::digest(&ring::digest::SHA256, data.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect()
+    hex(ring::digest::digest(&ring::digest::SHA256, data.as_bytes()).as_ref())
+}
+
+fn hex(data: &[u8]) -> String {
+    data.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unhex(s: &str) -> Option<Vec<u8>> {
+    if !s.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
+}
+
+/// Base64url with no padding, as WebAuthn writes a challenge in its
+/// client data.
+fn base64url(data: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::new();
+    for chunk in data.chunks(3) {
+        // Up to 3 bytes as a 24-bit number, then 6 bits per character: 2,
+        // 3 or 4 characters for 1, 2 or 3 bytes.
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | u32::from(*b) << (16 - 8 * i));
+        for i in 0..=chunk.len() {
+            out.push(char::from(ABC[(n >> (18 - 6 * i)) as usize & 63]));
+        }
+    }
+    out
 }
 
 /// Starts linking a device: returns a one-time code of LINK_CODE_DIGITS
@@ -449,28 +514,36 @@ fn random_digits(n: usize) -> Result<String, String> {
     Ok(random_bytes(n)?.iter().map(|b| char::from(b'0' + b % 10)).collect())
 }
 
-/// Links the device that asked (WebStatus.link_request): saves its key's
-/// hash, and hands the key to the device when it next asks. A device that
-/// links again, e.g. from a new address of the page, replaces its old entry.
-pub fn link_confirm() -> Result<(), String> {
+/// Links the device that asked (WebStatus.link_request) if its match code
+/// is still `code`, the one the owner checked: saves its key's hash, and
+/// hands the key to the device when it next asks. A device that links
+/// again, e.g. from a new address of the page, replaces its old entry.
+pub fn link_confirm(code: &str) -> Result<(), String> {
     let running = RUNNING.lock();
     let r = running.as_ref().ok_or("Browser access is off.")?;
     let mut linking = LINKING.lock();
     let l = linking
         .as_mut()
-        .filter(|l| l.until > Instant::now() && l.ask.as_ref().is_some_and(|a| a.key.is_none()))
+        .filter(|l| l.until > Instant::now() && l.ask.as_ref().is_some_and(|a| a.key.is_none() && a.challenge.is_none()))
         .ok_or("No device is asking to link, or it took too long. Make a new code.")?;
     // The device gets as long again to fetch its key.
     l.until = Instant::now() + LINK_FOR;
     let Some(ask) = l.ask.as_mut() else { unreachable!("checked above") };
+    if !same(ask.code.as_bytes(), code.as_bytes()) {
+        return Err("Another device asked to link in the meantime. Check its code.".into());
+    }
     let key = random_hex(32)?;
     let device = Device {
         id: random_hex(8)?,
         name: ask.name.clone(),
         linked: now(),
         node: ask.node.clone(),
-        key_hash: sha256_hex(&key),
+        key_hash: if ask.passkey.is_some() { String::new() } else { sha256_hex(&key) },
+        passkey: ask.passkey.clone(),
     };
+    if device.passkey.is_some() {
+        add_session(&key, &device.id, &device.node);
+    }
     let mut devices = DEVICES.lock();
     // Each browser here is a device of its own; another node is one device.
     let replaced = |d: &Device| d.node == device.node && (d.node != HERE_NODE || d.name == device.name);
@@ -885,6 +958,9 @@ const WHOIS_FOR: Duration = Duration::from_secs(60);
 struct Shared {
     /// None when Tailscale was not connected at start: this computer only.
     tailnet: Option<Tailnet>,
+    /// The page's origin on HTTPS (`https://<host>:<port>`), which a
+    /// passkey signs for. None on plain HTTP, where passkeys don't work.
+    origin: Option<String>,
     assets: Assets,
     notify: Notify,
     /// The folder of the session notes (session::note_file).
@@ -1081,6 +1157,9 @@ fn router(state: Arc<Shared>) -> Router {
         .nest("/api", api)
         .route("/link", axum::routing::post(link))
         .route("/link/{id}", get(link_result))
+        .route("/link/{id}/passkey", axum::routing::post(link_passkey))
+        .route("/unlock", axum::routing::post(unlock_start))
+        .route("/unlock/session", axum::routing::post(unlock))
         .fallback(get(asset))
         .with_state(state)
 }
@@ -1105,8 +1184,16 @@ async fn needs_key(
         return StatusCode::FORBIDDEN.into_response();
     }
     let node = if peer.local { Some(HERE_NODE) } else { peer.device.as_ref().map(|d| d.node.as_str()) };
-    let Some(id) = credential(req.headers(), req.uri()).and_then(|g| linked_device(g, node)) else {
-        return (StatusCode::UNAUTHORIZED, if peer.local { "here" } else { "link" }).into_response();
+    let Some(id) = credential(req.headers(), req.uri()).and_then(|g| session_device(g, node).or_else(|| linked_device(g, node)))
+    else {
+        let need = if peer.local {
+            "here"
+        } else if node.and_then(passkey_of).is_some() {
+            "passkey"
+        } else {
+            "link"
+        };
+        return (StatusCode::UNAUTHORIZED, need).into_response();
     };
     SEEN.lock().get_or_insert_with(Default::default).insert(id.clone(), Instant::now());
     req.extensions_mut().insert(Caller(id));
@@ -1121,14 +1208,52 @@ fn credential<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> {
     bearer.or_else(|| uri.query().into_iter().flat_map(|q| q.split('&')).find_map(|p| p.strip_prefix("key=")))
 }
 
-/// The id of the linked device with `key`, if it linked from `node`.
+/// The id of the linked device with `key`, if it linked from `node`. A
+/// device with a passkey has no such key: it uses session keys.
 fn linked_device(key: &str, node: Option<&str>) -> Option<String> {
     let hash = sha256_hex(key);
     DEVICES
         .lock()
         .iter()
-        .find(|d| same(d.key_hash.as_bytes(), hash.as_bytes()) && Some(d.node.as_str()) == node)
+        .find(|d| d.passkey.is_none() && same(d.key_hash.as_bytes(), hash.as_bytes()) && Some(d.node.as_str()) == node)
         .map(|d| d.id.clone())
+}
+
+/// A session key a passkey got (unlock): good for its device, from its
+/// node, until `until`.
+struct Session {
+    device: String,
+    node: String,
+    until: Instant,
+}
+
+/// The session keys, by their SHA-256 in hex. In memory only: a restart of
+/// browser access asks each phone for its passkey again.
+static SESSIONS: Mutex<std::collections::BTreeMap<String, Session>> = Mutex::new(std::collections::BTreeMap::new());
+
+// How long a session key works: a working day, so the phone asks for its
+// passkey about once a day, and a copied session key soon stops working.
+const SESSION_FOR: Duration = Duration::from_secs(12 * 3600);
+
+fn add_session(key: &str, device: &str, node: &str) {
+    let mut sessions = SESSIONS.lock();
+    sessions.retain(|_, s| s.until > Instant::now());
+    sessions.insert(sha256_hex(key), Session { device: device.into(), node: node.into(), until: Instant::now() + SESSION_FOR });
+}
+
+/// The id of the device whose session key `key` is, if it is still good
+/// and comes from that device's node. Unlinking or linking the device
+/// again ends its sessions: its id changes.
+fn session_device(key: &str, node: Option<&str>) -> Option<String> {
+    let sessions = SESSIONS.lock();
+    let s = sessions.get(&sha256_hex(key)).filter(|s| s.until > Instant::now() && Some(s.node.as_str()) == node)?;
+    DEVICES.lock().iter().any(|d| d.id == s.device && d.passkey.is_some()).then(|| s.device.clone())
+}
+
+/// The device linked from `node` with a passkey, if there is one: its id
+/// and passkey.
+fn passkey_of(node: &str) -> Option<(String, Passkey)> {
+    DEVICES.lock().iter().find(|d| d.node == node).and_then(|d| Some((d.id.clone(), d.passkey.clone()?)))
 }
 
 fn is_linked(id: &str) -> bool {
@@ -1139,6 +1264,9 @@ fn is_linked(id: &str) -> bool {
 struct LinkRequest {
     #[serde(default)]
     code: String,
+    /// Whether the device makes a passkey to open the page with.
+    #[serde(default)]
+    passkey: bool,
 }
 
 /// Who asks to link: another device by its Tailscale node, or a browser on
@@ -1170,6 +1298,9 @@ async fn link(
     let Some(who) = asker(peer, &headers).filter(|_| from_this_page(&headers, s.tailnet.as_ref(), local)) else {
         return StatusCode::FORBIDDEN.into_response();
     };
+    if req.passkey && (local || s.origin.is_none()) {
+        return (StatusCode::BAD_REQUEST, "A passkey needs HTTPS. Turn it on in thel's Settings, Remote tab.").into_response();
+    }
     let gone = (StatusCode::GONE, "This code is wrong, used or expired. Make a new one in thel.").into_response();
     let mut linking = LINKING.lock();
     if !local {
@@ -1182,12 +1313,17 @@ async fn link(
             return gone;
         }
     }
-    let (Ok(id), Ok(code)) = (random_hex(16), match_code()) else {
+    let (Ok(id), Ok(code), Ok(challenge)) = (random_hex(16), match_code(), random_bytes(CHALLENGE_BYTES)) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
-    let ask = Ask { id: id.clone(), name: who.name, node: who.node, code: code.clone(), key: None };
+    let challenge = req.passkey.then_some(challenge);
+    let mut reply = serde_json::json!({ "id": id, "code": code });
+    if let Some(c) = &challenge {
+        reply["challenge"] = hex(c).into();
+    }
+    let ask = Ask { id: id.clone(), name: who.name, node: who.node, code: code.clone(), key: None, challenge, passkey: None };
     *linking = Some(Linking { code: None, misses: 0, until: Instant::now() + LINK_FOR, ask: Some(ask) });
-    Json(serde_json::json!({ "id": id, "code": code })).into_response()
+    Json(reply).into_response()
 }
 
 /// Six digits, for the owner to compare between the device and thel.
@@ -1213,13 +1349,243 @@ async fn link_result(
     match ask {
         Some(a) if same(a.id.as_bytes(), id.as_bytes()) && a.node == who.node => match a.key.clone() {
             Some(key) => {
+                let field = if a.passkey.is_some() { "session" } else { "key" };
                 *linking = None;
-                Json(serde_json::json!({ "key": key })).into_response()
+                Json(serde_json::json!({ field: key })).into_response()
             }
             None => StatusCode::ACCEPTED.into_response(),
         },
         _ => (StatusCode::GONE, "thel refused the link, or it took too long.").into_response(),
     }
+}
+
+// Bytes of a challenge for a passkey to sign.
+const CHALLENGE_BYTES: usize = 32;
+
+/// A passkey the device made while linking, as its browser hands it out,
+/// each field in hex.
+#[derive(Deserialize)]
+struct NewPasskey {
+    /// The credential's id (rawId).
+    id: String,
+    /// The clientDataJSON it signed for.
+    client_data: String,
+    /// Its authenticator data (getAuthenticatorData).
+    auth_data: String,
+    /// Its public key as a SubjectPublicKeyInfo (getPublicKey).
+    public_key: String,
+}
+
+/// The device that asked to link with a passkey (link) hands it over. Its
+/// request then shows in thel's window. A passkey that doesn't check out
+/// ends the link.
+async fn link_passkey(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(new): Json<NewPasskey>,
+) -> Response {
+    let ours = from_this_page(&headers, s.tailnet.as_ref(), peer.local);
+    let (Some(who), Some(origin), Some(tailnet)) = (peer.device.filter(|_| ours), s.origin.as_deref(), s.tailnet.as_ref()) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let mut linking = LINKING.lock();
+    let challenge = linking
+        .as_mut()
+        .filter(|l| l.until > Instant::now())
+        .and_then(|l| l.ask.as_mut())
+        .filter(|a| same(a.id.as_bytes(), id.as_bytes()) && a.node == who.node)
+        .and_then(|a| a.challenge.take());
+    let Some(challenge) = challenge else {
+        return (StatusCode::GONE, "thel refused the link, or it took too long.").into_response();
+    };
+    match passkey_made(&new, &challenge, origin, &tailnet.host) {
+        Ok(passkey) => {
+            if let Some(ask) = linking.as_mut().and_then(|l| l.ask.as_mut()) {
+                ask.passkey = Some(passkey);
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(why) => {
+            *linking = None;
+            (StatusCode::BAD_REQUEST, why).into_response()
+        }
+    }
+}
+
+/// The challenges for passkeys to sign (unlock_start), by node and the
+/// challenge in base64url as the passkey signs it, each with when it
+/// expires. One per tab that asked.
+static UNLOCKING: Mutex<std::collections::BTreeMap<(String, String), (Vec<u8>, Instant)>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// The device's node, for a request from this page by one of the owner's
+/// other devices.
+fn remote_node(s: &Shared, peer: Peer, headers: &HeaderMap) -> Option<String> {
+    let ours = from_this_page(headers, s.tailnet.as_ref(), peer.local);
+    peer.device.filter(|_| ours && !peer.local).map(|d| d.node)
+}
+
+/// A device that links with a passkey starts opening the page: a challenge
+/// for its passkey to sign, and the passkey's id.
+async fn unlock_start(State(s): State<Arc<Shared>>, ConnectInfo(peer): ConnectInfo<Peer>, headers: HeaderMap) -> Response {
+    let Some(node) = remote_node(&s, peer, &headers) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let Some((_, passkey)) = passkey_of(&node) else {
+        return (StatusCode::UNAUTHORIZED, "link").into_response();
+    };
+    if s.origin.is_none() {
+        let why = "This device opens thel with a passkey, which needs HTTPS. Turn it on again in thel's Settings, Remote tab.";
+        return (StatusCode::CONFLICT, why).into_response();
+    }
+    let Ok(challenge) = random_bytes(CHALLENGE_BYTES) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let reply = serde_json::json!({ "challenge": hex(&challenge), "id": passkey.id });
+    let mut unlocking = UNLOCKING.lock();
+    unlocking.retain(|_, (_, until)| *until > Instant::now());
+    unlocking.insert((node, base64url(&challenge)), (challenge, Instant::now() + LINK_FOR));
+    Json(reply).into_response()
+}
+
+/// What a passkey signed to open the page, as the browser hands it out,
+/// each field in hex.
+#[derive(Deserialize)]
+struct Signed {
+    /// The credential's id (rawId).
+    id: String,
+    client_data: String,
+    auth_data: String,
+    /// The ECDSA signature, DER encoded as WebAuthn gives it.
+    signature: String,
+}
+
+/// The device hands back the challenge of unlock_start, signed by its
+/// passkey, and gets a session key for SESSION_FOR. A challenge works
+/// once.
+async fn unlock(
+    State(s): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<Peer>,
+    headers: HeaderMap,
+    Json(signed): Json<Signed>,
+) -> Response {
+    let Some(node) = remote_node(&s, peer, &headers) else {
+        return StatusCode::FORBIDDEN.into_response();
+    };
+    let (Some(origin), Some(tailnet)) = (s.origin.as_deref(), s.tailnet.as_ref()) else {
+        return StatusCode::CONFLICT.into_response();
+    };
+    let asked = unhex(&signed.client_data).and_then(|c| serde_json::from_slice::<ClientData>(&c).ok()).map(|c| c.challenge);
+    let found = asked.and_then(|c| UNLOCKING.lock().remove(&(node.clone(), c)));
+    let Some((challenge, _)) = found.filter(|(_, until)| *until > Instant::now()) else {
+        return (StatusCode::GONE, "That took too long. Try again.").into_response();
+    };
+    let Some((device, passkey)) = passkey_of(&node) else {
+        return (StatusCode::UNAUTHORIZED, "link").into_response();
+    };
+    if let Err(why) = passkey_signed(&passkey, &signed, &challenge, origin, &tailnet.host) {
+        return (StatusCode::FORBIDDEN, why).into_response();
+    }
+    let Ok(key) = random_hex(32) else {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    add_session(&key, &device, &node);
+    Json(serde_json::json!({ "session": key })).into_response()
+}
+
+// The DER header of a P-256 public key's SubjectPublicKeyInfo, before its
+// 65-byte uncompressed point.
+const P256_SPKI: [u8; 26] = [
+    0x30, 0x59, 0x30, 0x13, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d,
+    0x03, 0x01, 0x07, 0x03, 0x42, 0x00,
+];
+
+/// Checks a passkey made while linking and returns it. With no attestation
+/// the browser's word is all there is about the key, as for the rest of
+/// the page: the check is that it was made just now, for this page, behind
+/// the phone's lock.
+fn passkey_made(new: &NewPasskey, challenge: &[u8], origin: &str, rp_id: &str) -> Result<Passkey, &'static str> {
+    let bad = "The passkey doesn't check out. Link again.";
+    let (Some(id), Some(client_data), Some(auth_data), Some(spki)) =
+        (unhex(&new.id), unhex(&new.client_data), unhex(&new.auth_data), unhex(&new.public_key))
+    else {
+        return Err(bad);
+    };
+    client_data_ok(&client_data, "webauthn.create", challenge, origin)?;
+    auth_data_ok(&auth_data, rp_id)?;
+    let point = spki
+        .strip_prefix(&P256_SPKI[..])
+        .filter(|p| p.len() == 65 && p[0] == 4)
+        .ok_or("thel takes P-256 passkeys only, which this phone didn't make.")?;
+    // WebAuthn caps a credential id at 1023 bytes.
+    if id.is_empty() || id.len() > 1023 {
+        return Err(bad);
+    }
+    Ok(Passkey { id: hex(&id), point: hex(point) })
+}
+
+/// Checks that `passkey` signed `challenge` for this page, behind the
+/// phone's lock.
+fn passkey_signed(passkey: &Passkey, signed: &Signed, challenge: &[u8], origin: &str, rp_id: &str) -> Result<(), &'static str> {
+    let bad = "The passkey's signature doesn't check out.";
+    let (Some(id), Some(client_data), Some(mut message), Some(signature), Some(point)) =
+        (unhex(&signed.id), unhex(&signed.client_data), unhex(&signed.auth_data), unhex(&signed.signature), unhex(&passkey.point))
+    else {
+        return Err(bad);
+    };
+    if unhex(&passkey.id).is_none_or(|ours| ours != id) {
+        return Err("That is another passkey than this device's.");
+    }
+    client_data_ok(&client_data, "webauthn.get", challenge, origin)?;
+    auth_data_ok(&message, rp_id)?;
+    // The signature covers the authenticator data, then the SHA-256 of the
+    // client data.
+    message.extend_from_slice(ring::digest::digest(&ring::digest::SHA256, &client_data).as_ref());
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ECDSA_P256_SHA256_ASN1, point)
+        .verify(&message, &signature)
+        .map_err(|_| bad)
+}
+
+/// A WebAuthn clientDataJSON: what the browser asked the passkey to sign.
+#[derive(Deserialize)]
+struct ClientData {
+    #[serde(rename = "type")]
+    kind: String,
+    challenge: String,
+    origin: String,
+    #[serde(default, rename = "crossOrigin")]
+    cross_origin: bool,
+}
+
+/// Checks that the browser asked for `kind` ("webauthn.create" or
+/// "webauthn.get") with our challenge, from the page itself, not from a
+/// frame in another site.
+fn client_data_ok(json: &[u8], kind: &str, challenge: &[u8], origin: &str) -> Result<(), &'static str> {
+    let c: ClientData = serde_json::from_slice(json).map_err(|_| "The passkey's answer doesn't read.")?;
+    let ok = c.kind == kind && same(c.challenge.as_bytes(), base64url(challenge).as_bytes()) && c.origin == origin && !c.cross_origin;
+    ok.then_some(()).ok_or("The passkey signed for something else.")
+}
+
+// Authenticator data flags: the user was there (a touch or a look), and the
+// phone checked who (its screen lock, face or fingerprint).
+const USER_PRESENT: u8 = 0x01;
+const USER_VERIFIED: u8 = 0x04;
+
+/// Checks WebAuthn authenticator data: for `rp_id`, this machine's name,
+/// with the user there and checked.
+fn auth_data_ok(data: &[u8], rp_id: &str) -> Result<(), &'static str> {
+    // The SHA-256 of the RP ID (32 bytes), flags, a 4-byte counter, then
+    // optional parts. thel ignores the counter: synced passkeys keep it at 0.
+    if data.len() < 37 || data[..32] != *ring::digest::digest(&ring::digest::SHA256, rp_id.as_bytes()).as_ref() {
+        return Err("The passkey is for another site.");
+    }
+    let both = USER_PRESENT | USER_VERIFIED;
+    if data[32] & both != both {
+        return Err("The phone didn't check it was you. Set a screen lock on it.");
+    }
+    Ok(())
 }
 
 /// Equal, in a time that doesn't depend on where they differ.
@@ -1765,6 +2131,7 @@ mod tests {
     fn shared() -> Arc<Shared> {
         Arc::new(Shared {
             tailnet: Some(tailnet()),
+            origin: None,
             assets: Box::new(|_| None),
             notify: Box::new(|_, _, _| {}),
             notes: PathBuf::from("/nonexistent"),
@@ -1849,6 +2216,7 @@ mod tests {
             linked: 0,
             node: node.into(),
             key_hash: sha256_hex(key),
+            passkey: None,
         };
         DEVICES.lock().extend([linked("dev-routes", "nROUTES", "routes-key"), linked("dev-here", HERE_NODE, "here-key")]);
         let routes = [
@@ -1913,7 +2281,8 @@ mod tests {
 
             let result = format!("/link/{id}");
             assert_eq!(call(&app, "GET", &result, &phone, None, "").await.0, StatusCode::ACCEPTED);
-            link_confirm().unwrap();
+            assert!(link_confirm("x").is_err(), "only the request the owner checked");
+            link_confirm(&status().link_request.unwrap().code).unwrap();
             assert_eq!(call(&app, "GET", &result, &other, None, "").await.0, StatusCode::GONE, "only the device that asked");
             let (st, body) = call(&app, "GET", &result, &phone, None, "").await;
             assert_eq!(st, StatusCode::OK);
@@ -1931,7 +2300,7 @@ mod tests {
             let again = link_start().unwrap();
             let (_, body) = call(&app, "POST", "/link", &phone, None, &format!(r#"{{"code":"{again}"}}"#)).await;
             let id2 = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string();
-            link_confirm().unwrap();
+            link_confirm(&status().link_request.unwrap().code).unwrap();
             let (_, body) = call(&app, "GET", &format!("/link/{id2}"), &phone, None, "").await;
             let key2 = serde_json::from_str::<serde_json::Value>(&body).unwrap()["key"].as_str().unwrap().to_string();
             assert_eq!(status().devices.iter().filter(|d| d.name == "nLINK").count(), 1);
@@ -1963,7 +2332,7 @@ mod tests {
                 assert_eq!(st, StatusCode::OK, "{body}");
                 let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string();
                 let name = status().link_request.unwrap().name;
-                link_confirm().unwrap();
+                link_confirm(&status().link_request.unwrap().code).unwrap();
                 let (_, body) = call(&app, "GET", &format!("/link/{id}"), &Peer::HERE, None, "").await;
                 let key = serde_json::from_str::<serde_json::Value>(&body).unwrap()["key"].as_str().unwrap().to_string();
                 (name, key)
@@ -2212,5 +2581,228 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
         ] {
             assert!(serde_json::from_str::<PageAction>(bad).is_err(), "{bad}");
         }
+    }
+
+    // A passkey Chromium's virtual authenticator made, then signed with, on
+    // http://localhost:38591: challenges 0..32 and 32..64.
+    const REAL_ORIGIN: &str = "http://localhost:38591";
+    fn real_passkey() -> NewPasskey {
+        NewPasskey {
+            id: "62dc9c86f979623d6141d555bd46a43ca08b9842ade819229e952870205f47bc".into(),
+            client_data: "7b2274797065223a22776562617574686e2e637265617465222c226368616c6c656e6765223a2241414543417751464267634943516f4c4441304f4478415245684d554652595847426b6147787764486838222c226f726967696e223a22687474703a2f2f6c6f63616c686f73743a3338353931222c2263726f73734f726967696e223a66616c73657d".into(),
+            auth_data: "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d9763450000000101020304050607080102030405060708002062dc9c86f979623d6141d555bd46a43ca08b9842ade819229e952870205f47bca5010203262001215820ff07af49ba75d4659e9f16f2675037fecb9efe0af38caa37c4a9af29920aa9fe2258206f1137fe5819c60b020b536b8b02f7a2fb61c1646f5ce6fa886015b8d9aba6aa".into(),
+            public_key: "3059301306072a8648ce3d020106082a8648ce3d03010703420004ff07af49ba75d4659e9f16f2675037fecb9efe0af38caa37c4a9af29920aa9fe6f1137fe5819c60b020b536b8b02f7a2fb61c1646f5ce6fa886015b8d9aba6aa".into(),
+        }
+    }
+    fn real_signed() -> Signed {
+        Signed {
+            id: "62dc9c86f979623d6141d555bd46a43ca08b9842ade819229e952870205f47bc".into(),
+            client_data: "7b2274797065223a22776562617574686e2e676574222c226368616c6c656e6765223a22494345694979516c4a69636f4b536f724c4330754c7a41784d6a4d304e5459334f446b364f7a7739506a38222c226f726967696e223a22687474703a2f2f6c6f63616c686f73743a3338353931222c2263726f73734f726967696e223a66616c73652c226f746865725f6b6579735f63616e5f62655f61646465645f68657265223a22646f206e6f7420636f6d7061726520636c69656e74446174614a534f4e20616761696e737420612074656d706c6174652e205365652068747470733a2f2f676f6f2e676c2f796162506578227d".into(),
+            auth_data: "49960de5880e8c687434170f6476605b8fe4aeb9a28632c7995cf3ba831d97630500000002".into(),
+            signature: "3046022100eed0472d7b1f7dce3baed05bf8d255546a2af119329c1dd779160a92c3d857b7022100c1b515b25a0d843d43b456aa8f3d6c6fb206adbfa7f43929de521845e7067d73".into(),
+        }
+    }
+
+    #[test]
+    fn a_real_passkey_checks_out_and_a_changed_one_does_not() {
+        let made: Vec<u8> = (0..32).collect();
+        let asked: Vec<u8> = (32..64).collect();
+        let passkey = passkey_made(&real_passkey(), &made, REAL_ORIGIN, "localhost").unwrap();
+        assert_eq!(passkey.point.len(), 130);
+        assert_eq!(passkey_signed(&passkey, &real_signed(), &asked, REAL_ORIGIN, "localhost"), Ok(()));
+
+        assert!(passkey_made(&real_passkey(), &asked, REAL_ORIGIN, "localhost").is_err(), "another challenge");
+        assert!(passkey_made(&real_passkey(), &made, "http://localhost:1", "localhost").is_err(), "another origin");
+        assert!(passkey_made(&real_passkey(), &made, REAL_ORIGIN, "evil.example").is_err(), "another site");
+        let mut rsa = real_passkey();
+        rsa.public_key = rsa.public_key.replacen("2a8648ce3d0201", "2a864886f70d01", 1);
+        assert!(passkey_made(&rsa, &made, REAL_ORIGIN, "localhost").is_err(), "not P-256");
+
+        let check = |change: &dyn Fn(&mut Signed)| {
+            let mut s = real_signed();
+            change(&mut s);
+            passkey_signed(&passkey, &s, &asked, REAL_ORIGIN, "localhost")
+        };
+        assert!(passkey_signed(&passkey, &real_signed(), &made, REAL_ORIGIN, "localhost").is_err(), "another challenge");
+        assert!(passkey_signed(&passkey, &real_signed(), &asked, "https://localhost:38591", "localhost").is_err(), "another origin");
+        assert!(check(&|s| s.signature = s.signature.replacen("ee", "ef", 1)).is_err(), "a changed signature");
+        assert!(check(&|s| s.auth_data = s.auth_data.replacen("6305", "6301", 1)).is_err(), "not verified");
+        assert!(check(&|s| s.auth_data = s.auth_data.replacen("00000002", "00000003", 1)).is_err(), "signed data changed");
+        assert!(check(&|s| s.id = "00".into()).is_err(), "another credential");
+    }
+
+    #[test]
+    fn base64url_matches_the_browser() {
+        let c: Vec<u8> = (0..32).collect();
+        assert_eq!(base64url(&c), "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8");
+        assert_eq!([base64url(b"f"), base64url(b"fo"), base64url(b"foo")], ["Zg", "Zm8", "Zm9v"]);
+        assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
+    }
+
+    /// A phone's authenticator, for the server's side of the passkey steps.
+    struct Phone {
+        key: ring::signature::EcdsaKeyPair,
+        rng: ring::rand::SystemRandom,
+    }
+
+    const PAGE_ORIGIN: &str = "https://box.tail1234.ts.net:7339";
+    const RP: &str = "box.tail1234.ts.net";
+
+    impl Phone {
+        fn new() -> Phone {
+            use ring::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+            let rng = ring::rand::SystemRandom::new();
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+            Phone { key: EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap(), rng }
+        }
+
+        fn client_data(kind: &str, challenge: &str) -> String {
+            let c = base64url(&unhex(challenge).unwrap());
+            hex(serde_json::json!({ "type": kind, "challenge": c, "origin": PAGE_ORIGIN, "crossOrigin": false }).to_string().as_bytes())
+        }
+
+        fn auth_data(flags: u8) -> Vec<u8> {
+            let mut d = ring::digest::digest(&ring::digest::SHA256, RP.as_bytes()).as_ref().to_vec();
+            d.push(flags);
+            d.extend([0, 0, 0, 0]);
+            d
+        }
+
+        fn make(&self, challenge: &str) -> String {
+            use ring::signature::KeyPair;
+            let mut spki = P256_SPKI.to_vec();
+            spki.extend_from_slice(self.key.public_key().as_ref());
+            serde_json::json!({
+                "id": "c0ffee",
+                "client_data": Phone::client_data("webauthn.create", challenge),
+                "auth_data": hex(&Phone::auth_data(0x45)),
+                "public_key": hex(&spki),
+            })
+            .to_string()
+        }
+
+        fn sign(&self, challenge: &str, flags: u8) -> String {
+            let client_data = Phone::client_data("webauthn.get", challenge);
+            let auth = Phone::auth_data(flags);
+            let mut message = auth.clone();
+            message.extend_from_slice(ring::digest::digest(&ring::digest::SHA256, &unhex(&client_data).unwrap()).as_ref());
+            let signature = self.key.sign(&self.rng, &message).unwrap();
+            serde_json::json!({ "id": "c0ffee", "client_data": client_data, "auth_data": hex(&auth), "signature": hex(signature.as_ref()) })
+                .to_string()
+        }
+    }
+
+    fn json(body: &str) -> serde_json::Value {
+        serde_json::from_str(body).unwrap_or_else(|_| panic!("{body}"))
+    }
+
+    #[test]
+    fn a_device_with_a_passkey_opens_the_page_with_session_keys_only() {
+        let _one = LINK_TESTS.lock();
+        let dir = temp_dir("thel-web-passkey");
+        let state = Arc::new(Shared { origin: Some(PAGE_ORIGIN.into()), ..Arc::into_inner(shared()).unwrap() });
+        let app = router(state.clone());
+        *RUNNING.lock() = Some(Running {
+            url: Some(format!("{PAGE_ORIGIN}/")),
+            https_until: Some(u64::MAX),
+            local_url: String::new(),
+            state,
+            dir: dir.clone(),
+            tasks: Vec::new(),
+        });
+        let (phone, other) = (device("nPASS"), device("nPASS-OTHER"));
+        let authenticator = Phone::new();
+        rt().block_on(async {
+            let code = link_start().unwrap();
+            let (st, body) = call(&app, "POST", "/link", &phone, None, &format!(r#"{{"code":"{code}","passkey":true}}"#)).await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+            let asked = json(&body);
+            let (id, challenge) = (asked["id"].as_str().unwrap().to_string(), asked["challenge"].as_str().unwrap().to_string());
+            assert!(status().link_request.is_none(), "the owner sees it once the passkey is made");
+            assert!(link_confirm("").is_err());
+            let made = authenticator.make(&challenge);
+            assert_eq!(call(&app, "POST", &format!("/link/{id}/passkey"), &other, None, &made).await.0, StatusCode::GONE, "another node");
+            assert_eq!(call(&app, "POST", &format!("/link/{id}/passkey"), &phone, None, &made).await.0, StatusCode::NO_CONTENT);
+            assert_eq!(call(&app, "POST", &format!("/link/{id}/passkey"), &phone, None, &made).await.0, StatusCode::GONE, "once");
+            assert!(status().link_request.unwrap().passkey);
+            link_confirm(&status().link_request.unwrap().code).unwrap();
+            let (_, body) = call(&app, "GET", &format!("/link/{id}"), &phone, None, "").await;
+            let first = json(&body)["session"].as_str().unwrap().to_string();
+            let saved = std::fs::read_to_string(dir.join(DEVICES_FILE)).unwrap();
+            assert!(saved.contains(r#""key_hash": """#) && saved.contains(r#""point""#), "{saved}");
+            assert!(status().devices.iter().any(|d| d.name == "nPASS" && d.passkey));
+
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&first), "").await.0, StatusCode::NOT_FOUND);
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &other, Some(&first), "").await.0, StatusCode::UNAUTHORIZED, "another node");
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, None, "").await, (StatusCode::UNAUTHORIZED, "passkey".into()));
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(""), "").await.0, StatusCode::UNAUTHORIZED, "no key of an empty hash");
+
+            let unlock = |flags: u8| {
+                let (app, phone) = (app.clone(), phone.clone());
+                let authenticator = &authenticator;
+                async move {
+                    let (st, body) = call(&app, "POST", "/unlock", &phone, None, "").await;
+                    assert_eq!(st, StatusCode::OK, "{body}");
+                    let asked = json(&body);
+                    assert_eq!(asked["id"], "c0ffee");
+                    let signed = authenticator.sign(asked["challenge"].as_str().unwrap(), flags);
+                    let answer = call(&app, "POST", "/unlock/session", &phone, None, &signed).await;
+                    (answer, signed)
+                }
+            };
+            let ((st, body), signed) = unlock(0x05).await;
+            assert_eq!(st, StatusCode::OK, "{body}");
+            let session = json(&body)["session"].as_str().unwrap().to_string();
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&session), "").await.0, StatusCode::NOT_FOUND);
+            assert_eq!(call(&app, "POST", "/unlock/session", &phone, None, &signed).await.0, StatusCode::GONE, "a challenge works once");
+            let ask = || async { json(&call(&app, "POST", "/unlock", &phone, None, "").await.1)["challenge"].as_str().unwrap().to_string() };
+            let (first_tab, second_tab) = (ask().await, ask().await);
+            for challenge in [first_tab, second_tab] {
+                let signed = authenticator.sign(&challenge, 0x05);
+                let st = call(&app, "POST", "/unlock/session", &phone, None, &signed).await.0;
+                assert_eq!(st, StatusCode::OK, "a second tab's challenge leaves the first one's working");
+            }
+            let ((st, _), _) = unlock(0x01).await;
+            assert_eq!(st, StatusCode::FORBIDDEN, "the phone must check who it is");
+            assert_eq!(call(&app, "POST", "/unlock", &other, None, "").await.0, StatusCode::UNAUTHORIZED, "no passkey there");
+            assert_eq!(call(&app, "POST", "/unlock", &Peer::HERE, None, "").await.0, StatusCode::FORBIDDEN);
+
+            for s in SESSIONS.lock().values_mut() {
+                s.until = Instant::now();
+            }
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&session), "").await, (StatusCode::UNAUTHORIZED, "passkey".into()), "expired");
+
+            let ((_, body), _) = unlock(0x05).await;
+            let session = json(&body)["session"].as_str().unwrap().to_string();
+            let linked = status().devices.into_iter().find(|d| d.name == "nPASS").unwrap();
+            unlink(&linked.id).unwrap();
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&session), "").await, (StatusCode::UNAUTHORIZED, "link".into()));
+        });
+        *RUNNING.lock() = None;
+        SESSIONS.lock().clear();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_passkey_needs_https_and_another_device() {
+        let _one = LINK_TESTS.lock();
+        let app = router(shared());
+        rt().block_on(async {
+            *LINKING.lock() = Some(Linking { code: Some("12345678".into()), misses: 0, until: Instant::now() + LINK_FOR, ask: None });
+            let asked = call(&app, "POST", "/link", &device("nHTTP"), None, r#"{"code":"12345678","passkey":true}"#).await;
+            assert_eq!(asked.0, StatusCode::BAD_REQUEST, "plain HTTP");
+            assert_eq!(call(&app, "POST", "/link", &Peer::HERE, None, r#"{"passkey":true}"#).await.0, StatusCode::BAD_REQUEST);
+            DEVICES.lock().push(Device {
+                id: "dev-http".into(),
+                name: "nHTTP".into(),
+                linked: 0,
+                node: "nHTTP".into(),
+                key_hash: String::new(),
+                passkey: Some(Passkey { id: "c0ffee".into(), point: "04".into() }),
+            });
+            assert_eq!(call(&app, "POST", "/unlock", &device("nHTTP"), None, "").await.0, StatusCode::CONFLICT);
+        });
+        *LINKING.lock() = None;
+        DEVICES.lock().retain(|d| d.id != "dev-http");
     }
 }

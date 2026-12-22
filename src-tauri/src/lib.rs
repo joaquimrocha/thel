@@ -383,13 +383,14 @@ fn web_link_start() -> Result<String, String> {
 
 /// Links the device that asked, after the user checked its code.
 #[tauri::command]
-fn web_link_confirm() -> Result<(), String> {
+fn web_link_confirm(code: String) -> Result<(), String> {
     #[cfg(unix)]
     {
-        web::link_confirm()
+        web::link_confirm(&code)
     }
     #[cfg(not(unix))]
     {
+        let _ = code;
         Err("browser access needs the thel daemon (Linux, macOS)".into())
     }
 }

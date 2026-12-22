@@ -77,6 +77,7 @@ export function DeviceList() {
                 role="img"
               />
               <span className="flex-1 truncate">{d.name}</span>
+              {d.passkey && <span className="text-xs text-muted-foreground">passkey</span>}
               <span className="text-xs text-muted-foreground">
                 {d.connected ? "connected" : `linked ${new Date(d.linked * 1000).toLocaleDateString()}`}
               </span>
@@ -228,9 +229,10 @@ function LinkDialog({ open, status, onClose }: { open: boolean; status: PhoneSta
     onClose();
   };
   const confirm = () => {
-    const name = ask?.name ?? "";
+    if (!ask) return;
+    const name = ask.name;
     setError(null);
-    confirmLink().then(
+    confirmLink(ask.code).then(
       () => setLinked(name),
       (e: unknown) => setError(message(e)),
     );
@@ -257,7 +259,7 @@ function LinkDialog({ open, status, onClose }: { open: boolean; status: PhoneSta
         ) : ask ? (
           <div className="space-y-1 text-center">
             <p>
-              <strong>{ask.name}</strong> asks to link.
+              <strong>{ask.name}</strong> asks to link{ask.passkey ? ", with a passkey" : ""}.
             </p>
             <p className="font-mono text-3xl tracking-widest" aria-label="Match code">
               {ask.code.slice(0, 3)} {ask.code.slice(3)}
