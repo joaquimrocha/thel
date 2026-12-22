@@ -353,6 +353,62 @@ export function NotesBody({
         openFind();
       }}
     >
+      <div className="flex min-h-11 flex-wrap items-center gap-2 border-b border-border px-4 py-1.5">
+        <div role="group" aria-label="Whose notes" className="flex shrink-0">
+          {(
+            [
+              ["profile", "Profile"],
+              ...(repoMain ? ([["repo", "Repo"]] as const) : []),
+              ["session", "Session"],
+            ] as const
+          ).map(([id, label]) => (
+            <Button
+              key={id}
+              variant="ghost"
+              size="sm"
+              aria-pressed={scope === id}
+              onClick={() => onScope(id)}
+              className={cn("h-7 px-2", scope === id && "bg-accent text-accent-foreground")}
+            >
+              {label}
+            </Button>
+          ))}
+        </div>
+        {!editing && (
+          <div className="ml-auto flex">
+            <ActionTooltip label="Find" shortcutId="terminal-find">
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Find in this note"
+                disabled={!text.trim()}
+                onClick={openFind}
+                className="size-8"
+              >
+                <Search className="size-4" />
+              </Button>
+            </ActionTooltip>
+            {MODES.map(({ id, label, Icon }) => (
+              <ActionTooltip key={id} label={label}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={label}
+                  aria-pressed={mode === id}
+                  onClick={() => {
+                    setFind(0);
+                    setMode(id);
+                  }}
+                  className={cn("size-8", mode === id && "bg-accent text-accent-foreground")}
+                >
+                  <Icon className="size-4" />
+                </Button>
+              </ActionTooltip>
+            ))}
+          </div>
+        )}
+      </div>
+
       {!ready ? (
         <div className="flex-1" />
       ) : editing ? (
@@ -445,63 +501,10 @@ export function NotesBody({
       )}
 
       <div className="flex flex-wrap items-center gap-2 border-t border-border px-4 py-2">
-        <div role="group" aria-label="Whose notes" className="flex shrink-0">
-          {(
-            [
-              ["session", "Session"],
-              ...(repoMain ? ([["repo", "Repo"]] as const) : []),
-              ["profile", "Profile"],
-            ] as const
-          ).map(([id, label]) => (
-            <Button
-              key={id}
-              variant="ghost"
-              size="sm"
-              aria-pressed={scope === id}
-              onClick={() => onScope(id)}
-              className={cn("h-7 px-2", scope === id && "bg-accent text-accent-foreground")}
-            >
-              {label}
-            </Button>
-          ))}
-        </div>
         <Backlinks noteId={noteId} />
-        {!editing && (
-          <div className="ml-auto flex">
-            <ActionTooltip label="Find" shortcutId="terminal-find">
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label="Find in this note"
-                disabled={!text.trim()}
-                onClick={openFind}
-                className="size-8"
-              >
-                <Search className="size-4" />
-              </Button>
-            </ActionTooltip>
-            {MODES.map(({ id, label, Icon }) => (
-              <ActionTooltip key={id} label={label}>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  aria-label={label}
-                  aria-pressed={mode === id}
-                  onClick={() => {
-                    setFind(0);
-                    setMode(id);
-                  }}
-                  className={cn("size-8", mode === id && "bg-accent text-accent-foreground")}
-                >
-                  <Icon className="size-4" />
-                </Button>
-              </ActionTooltip>
-            ))}
-          </div>
-        )}
         <ActionTooltip label={editing ? `Save (${SAVE_KEYS})` : `Edit (${EDIT_KEYS})`}>
           <Button
-            className={cn(editing && "ml-auto")}
+            className="ml-auto"
             variant={editing ? "default" : "ghost"}
             size="sm"
             onClick={() => (editing ? setEditing(false) : startEditing())}
