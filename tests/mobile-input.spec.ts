@@ -347,3 +347,22 @@ test("a session's Notes screen edits its notes through thel, and keeps an edit m
   await expect(page.getByText("Saved.")).toBeVisible();
   expect(note).toBe("mine");
 });
+
+test("Ctrl+W deletes a word in the terminal and never closes the page", async ({ page }) => {
+  await openTerminal(page);
+  await page.keyboard.press("Control+w");
+  await expect.poll(() => sent(page)).toContain("\x17");
+  const stopped = await page.evaluate(() => {
+    (document.activeElement as HTMLElement).blur();
+    const e = new KeyboardEvent("keydown", { key: "w", ctrlKey: true, bubbles: true, cancelable: true });
+    document.body.dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+  expect(stopped).toBe(true);
+  const asks = await page.evaluate(() => {
+    const e = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(e);
+    return e.defaultPrevented;
+  });
+  expect(asks).toBe(true);
+});
