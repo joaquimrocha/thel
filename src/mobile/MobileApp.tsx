@@ -79,6 +79,26 @@ function useWide(): boolean {
   return wide;
 }
 
+/** Keeps Ctrl+W, Delete word in a shell, from closing the page while `on`.
+ * A terminal takes the key itself; elsewhere on the page this stops it in an
+ * installed app's window. A browser tab keeps Ctrl+W for itself, so there
+ * the browser asks before it leaves the page. */
+function useStayOpen(on: boolean) {
+  useEffect(() => {
+    if (!on) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "w") e.preventDefault();
+    };
+    const onLeave = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("beforeunload", onLeave);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("beforeunload", onLeave);
+    };
+  }, [on]);
+}
+
 /** The page: links this browser first, then shows the sessions as thel's window lays them out on
  * a wide screen, or step by step on a phone: profile, repo group, session,
  * terminal. */
@@ -89,6 +109,7 @@ export function MobileApp() {
   const page = usePageSessions();
   const [, pickProfile] = useProfileChoice(page.profiles);
   const [alert, dismissAlert] = useTabAlert(wide ? null : page.profiles, where.t === "terminal" ? where.id : null);
+  useStayOpen(!linking && !page.need);
   useEffect(() => {
     const onHash = () => {
       const code = takeLinkCode();
