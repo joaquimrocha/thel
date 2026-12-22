@@ -9,6 +9,38 @@ The same single compiled binary serves both as the GUI and the daemon.
 - **Setsid & SIGHUP**: On launch, the daemon detaches from the controlling terminal via `setsid()` and ignores `SIGHUP` so it can run independently.
 - **Auto-Termination**: The daemon implements an idle-shutdown check. If there are no active GUI clients *and* no running terminal tabs left (i.e., all tabs are explicitly closed or exited), a 45-second grace window begins. If any terminal tabs are still running, the daemon stays alive indefinitely in the background (even if the GUI is closed), allowing you to reattach to them upon restarting the app. If no new connection or running tab remains during this window, the daemon clean-exits to conserve resources.
 
+## Updates
+
+The daemon has its own version, `DAEMON_VERSION` in `daemon.rs`, separate from the app's. A window and a daemon must have the same one.
+
+- **Minor**: raise it when a message changes so that both sides must match. Terminals survive the update.
+- **Major**: raise it only when the new daemon can't read the old one's saved state. Every terminal ends with the update, so convert the old state instead where possible.
+
+When a window starts, it compares itself with the running daemon:
+
+| Running daemon | What happens |
+| --- | --- |
+| Same daemon version, same or newer app release | Nothing |
+| Same daemon version, older app release | Handoff. If it fails, the window uses the old daemon |
+| Older minor version | Handoff. If it fails, the window offers a restart |
+| Newer version | The window asks the user to update this copy of thel |
+| Older major version, or from before 1.0 | The window offers a restart, which ends the terminals |
+
+Development builds share one daemon between checkouts, so they never hand off without asking, and only when the daemon versions differ. A daemon on another machine is never replaced (see [remote-machines.md](remote-machines.md)).
+
+### Handoff
+
+The daemon replaces itself with the new program through `exec` (`daemon/handoff.rs`). The process stays the same, so the shells remain its children and the PTYs and the socket stay open.
+
+1. The daemon picks the program: the path it was started from if that now holds the window's version, else the window's own program. The second one needs the user's consent in a dialog that names the file.
+2. It pauses all terminal reading, typing and spawning, and saves its state to an unlinked file: per terminal the screen, scrollback, size, waiting input and exit code, plus the sessions, permissions and settings it holds.
+3. It runs the new program with `__daemon --check <fd>`, which loads that state and reports back. An error, or no answer within 10 seconds, cancels the handoff and the terminals carry on.
+4. It `exec`s the new program with `__daemon --take-over <fd>`, which rebuilds the terminals. Full-screen programs get a `SIGWINCH` to redraw.
+
+Clients are disconnected by the switch, and windows reconnect. So does `thel attach`, if the new daemon has the same version as its own. A `thel session` call that is waiting fails and has to be run again. The daemon refuses a handoff while a window of another thel process is open, when the request comes from a sandboxed process, and when the daemon itself is confined, since it then can't tell. A handoff doesn't cover a daemon crash.
+
+A new field in the saved state needs `#[serde(default)]`, so that the state of an older daemon still loads.
+
 ## Terminal cgroups (Linux)
 
 With a systemd user manager, the daemon starts each shell through `systemd-run --user --scope`, so every terminal gets its own transient scope under `app-thel.slice` (see `systemd-cgls --user-unit app-thel.slice`). The shell keeps its pid, session, environment and working directory. The scope holds everything the terminal starts, including processes that `setsid` or double-fork away from the shell, so the resource dialog counts their CPU, memory and listening ports too. CPU comes from the scope's own counter; memory is still RSS summed over its processes, to match `ps` and `top`.
@@ -38,7 +70,7 @@ Communication over the Unix Domain Socket uses length-prefixed frames:
 ### Frame Types
 
 1. **`CONTROL` (0)**: Holds serialized JSON structures.
-   - **`Hello` / `HelloReply`**: Handshake verifying protocol compatibility.
+   - **`Hello` / `HelloReply`**: Handshake comparing the daemon versions (see [Updates](#updates)). Any two versions must be able to read these, so they only ever gain optional fields.
    - **`Command`**: Client actions (`Open`, `Resize`, `Detach`, `Kill`, `Status`, and for `thel attach`, `Attach` and `Terminals`).
    - **`Event`**: Daemon notifications sent to clients (`TabExited`, `TabBusy`, `Error`).
 2. **`OUTPUT` (1)**: Streamed output from a terminal to connected clients.
@@ -49,7 +81,7 @@ Communication over the Unix Domain Socket uses length-prefixed frames:
 ## State Management and Reattachment
 
 For each terminal tab, the daemon retains:
-- A `MasterPty` handle.
+- The master side of its PTY.
 - A `vt100::Parser` instance to track the authoritative state of the terminal.
 - A ring buffer of raw normal-screen output, sized at 512 bytes a line for the GUI's scrollback setting plus a screen (sent with each open and reattach), between 512 KB and 16 MB. It is trimmed by bytes, not newlines: a program that redraws in place sends many newlines that never become scrollback lines.
 

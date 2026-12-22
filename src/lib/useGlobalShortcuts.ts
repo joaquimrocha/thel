@@ -50,7 +50,7 @@ function isModalOpen(): boolean {
     ui.launchersOpen ||
     ui.notificationsOpen ||
     ui.sessionsOpen ||
-    ui.daemonSkew ||
+    ui.daemonUpdate !== null ||
     ui.paletteOpen ||
     ui.helpOpen ||
     ui.profileMenuOpen ||

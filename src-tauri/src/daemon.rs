@@ -15,7 +15,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::io::{AsRawFd, RawFd};
+use std::os::unix::io::{AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -23,8 +23,8 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, LazyLock, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
-use portable_pty::{Child, MasterPty, PtySize};
+use parking_lot::{Condvar, Mutex, RwLock};
+use portable_pty::{Child, MasterPty};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -32,7 +32,21 @@ use tauri::ipc::Channel;
 use crate::pty::{decode_utf8_stream, CreateOpts, TermMsg};
 use crate::session::{Adopt, Approval, Closing, DirSession, Directory, NoteChange, Place, Reply, Request};
 
-const PROTOCOL_VERSION: u32 = 6;
+mod handoff;
+
+pub use handoff::{check, hand_off, Health};
+use handoff::{Version, HELLO_FORMAT};
+
+/// The version of the daemon: of what it and its clients say to each other,
+/// and of the state it hands to the daemon that replaces it (see handoff.rs).
+///
+/// - Minor: raise it when a message changes so that the two sides must match.
+///   A window then has the running daemon hand its terminals over.
+/// - Major: raise it only when this daemon can't read the state of the one
+///   before. Every terminal then ends with the update, so convert the old
+///   state instead wherever that is possible.
+const DAEMON_VERSION: Version = Version { major: 1, minor: 0 };
+
 const EMPTY_GRACE: Duration = Duration::from_secs(45);
 // How often the daemon samples each tab's foreground state to push busy
 // transitions. Foreground-pgroup changes have no kernel event, so this is a
@@ -491,10 +505,25 @@ fn status_no_new_privs(status: &str) -> bool {
 
 // ---- wire protocol --------------------------------------------------------
 
+/// A client's first frame. Daemons and clients of any two versions must be
+/// able to read each other's, so Hello and HelloReply only ever gain fields
+/// the other side may ignore.
 #[derive(Serialize, Deserialize)]
 struct Hello {
+    /// HELLO_FORMAT. Daemons from before DAEMON_VERSION refuse any but theirs.
     protocol: u32,
     build: String,
+    #[serde(default)]
+    version: Option<Version>,
+    /// Asks the daemon to hand its terminals to the client's thel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<handoff::Ask>,
+}
+
+impl Hello {
+    fn new() -> Hello {
+        Hello { protocol: HELLO_FORMAT, build: build_version(), version: Some(DAEMON_VERSION), handoff: None }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -503,6 +532,26 @@ struct HelloReply {
     build: String,
     ok: bool,
     error: Option<String>,
+    /// The daemon's version, None before DAEMON_VERSION existed.
+    #[serde(default)]
+    version: Option<Version>,
+    /// To a handoff request: the client's program, which the user has to
+    /// confirm since the daemon was not started from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirm: Option<PathBuf>,
+}
+
+impl HelloReply {
+    fn new(error: Option<String>) -> HelloReply {
+        HelloReply {
+            protocol: HELLO_FORMAT,
+            build: build_version(),
+            ok: error.is_none(),
+            error,
+            version: Some(DAEMON_VERSION),
+            confirm: None,
+        }
+    }
 }
 
 /// What a client attaching to a running tab gets of its past output.
@@ -873,6 +922,9 @@ struct TabShared {
     // The client that last showed or typed into the tab, by its address. The
     // tab takes its size (see fit).
     latest: Option<usize>,
+    // The start of an escape sequence or character the program has not
+    // finished printing, which a parser that takes over needs.
+    tail: Vec<u8>,
 }
 
 /// A tab's screen parser.
@@ -999,6 +1051,8 @@ fn snapshot(sh: &TabShared, rows: u16, cols: u16) -> Vec<u8> {
     if cut || screen.alternate_screen() {
         out.extend_from_slice(screen.input_mode_formatted().as_bytes());
         out.extend_from_slice(sh.parser.callbacks().modes_formatted().as_bytes());
+        // The client gets the rest of it live.
+        out.extend_from_slice(&sh.tail);
     }
     out
 }
@@ -1142,21 +1196,72 @@ fn strip_queries(input: &[u8]) -> Vec<u8> {
     out
 }
 
-/// To a tab's own typing thread, so a program that reads nothing blocks only
-/// that thread, with how many bytes wait there.
+/// What waits to be typed into a tab, shared with the tab's own typing thread,
+/// so a program that reads nothing blocks only that thread.
+#[derive(Default)]
 struct Keys {
-    tx: std::sync::mpsc::Sender<Vec<u8>>,
-    queued: Arc<AtomicUsize>,
+    waiting: Mutex<VecDeque<u8>>,
+    changed: Condvar,
+    closed: AtomicBool,
+}
+
+/// The daemon's end of a tab's terminal.
+struct Pty(std::fs::File);
+
+impl Pty {
+    fn of(master: &(dyn MasterPty + Send)) -> io::Result<Pty> {
+        let fd = master.as_raw_fd().ok_or(io::ErrorKind::Unsupported)?;
+        // SAFETY: `master` keeps fd open during the call.
+        Ok(Pty(unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?.into()))
+    }
+
+    fn resize(&self, cols: u16, rows: u16) {
+        let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: TIOCSWINSZ only reads `ws`. It fails only on a terminal that
+        // is gone, which needs no size.
+        unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCSWINSZ as _, &ws) };
+    }
+
+    /// The process group in the terminal's foreground.
+    fn foreground(&self) -> Option<libc::pid_t> {
+        // SAFETY: tcgetpgrp only reads the terminal's state.
+        Some(unsafe { libc::tcgetpgrp(self.0.as_raw_fd()) }).filter(|&p| p > 0)
+    }
+
+    /// Has the program in the foreground draw its screen again.
+    fn redraw(&self) {
+        // kill(-1) would signal every process of the user.
+        if let Some(group) = self.foreground().filter(|&g| g > 1) {
+            // SAFETY: only sends a signal, to that process group.
+            unsafe { libc::kill(-group, libc::SIGWINCH) };
+        }
+    }
 }
 
 struct Tab {
-    master: Box<dyn MasterPty + Send>,
-    keys: Keys,
+    pty: Pty,
+    keys: Arc<Keys>,
     child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     shared: Arc<Mutex<TabShared>>,
 }
 
+impl Drop for Tab {
+    fn drop(&mut self) {
+        self.keys.closed.store(true, Ordering::SeqCst);
+        // Under the lock, so the typing thread can't miss it between its look
+        // and its wait.
+        let _waiting = self.keys.waiting.lock();
+        self.keys.changed.notify_all();
+    }
+}
+
 struct Daemon {
+    /// Held for reading by whoever moves a tab's bytes or starts a program,
+    /// and for writing by a handoff, which must see neither halfway. Taken
+    /// before `tabs`, never while holding it.
+    gate: RwLock<()>,
+    /// This daemon's own program and socket, once it listens.
+    own: OnceLock<handoff::Own>,
     tabs: Mutex<HashMap<String, Tab>>,
     clients: AtomicUsize,
     generation: AtomicU64,
@@ -1193,11 +1298,25 @@ struct Daemon {
 }
 
 pub fn run() {
+    let takeover = match handoff::mode() {
+        handoff::Mode::Check(fd) => return handoff::print_check(fd),
+        handoff::Mode::TakeOver(fd) => match handoff::load(fd) {
+            Ok(saved) => Some(saved),
+            Err(e) => {
+                eprintln!("[thel-daemon] cannot take over: {e}");
+                return;
+            }
+        },
+        handoff::Mode::Start => None,
+    };
     // Detach: own session (no controlling tty) + ignore SIGHUP. Safe: startup,
     // main thread, not a group leader, so setsid succeeds.
     unsafe {
         libc::setsid();
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
+    }
+    if let Some(lim) = takeover.as_ref().and_then(|(saved, _)| saved.fd_limit) {
+        let _ = STARTING_FD_LIMIT.set(libc::rlimit { rlim_cur: lim.0, rlim_max: lim.1 });
     }
     raise_fd_limit();
 
@@ -1215,7 +1334,7 @@ pub fn run() {
     }
 
     let sock = socket_path();
-    let listener = match bind_socket(&sock) {
+    let listener = match takeover.as_ref().map(|(saved, _)| saved.listener()).or_else(|| bind_socket(&sock)) {
         Some(l) => l,
         None => return,
     };
@@ -1230,6 +1349,10 @@ pub fn run() {
     );
 
     let daemon = Daemon::new();
+    let _ = daemon.own.set(handoff::Own::new(&listener));
+    if let Some((saved, bytes)) = takeover {
+        daemon.restore(saved, bytes);
+    }
     daemon.maybe_schedule_exit();
     if daemon_confined() {
         eprintln!(
@@ -1510,26 +1633,18 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
         },
         _ => return,
     };
-    if hello.protocol != PROTOCOL_VERSION {
-        let reply = control_json(&HelloReply {
-            protocol: PROTOCOL_VERSION,
-            build: build_version(),
-            ok: false,
-            error: Some(format!(
-                "protocol mismatch: daemon {PROTOCOL_VERSION}, client {}",
-                hello.protocol
-            )),
-        });
-        let _ = conn.write_all(&reply);
-        let _ = conn.flush();
+    if let Some(ask) = &hello.handoff {
+        let reply = daemon.answer_handoff(&hello, ask, peer, conn.as_raw_fd());
+        let _ = conn.write_all(&control_json(&reply)).and_then(|()| conn.flush());
         return;
     }
-    let reply = control_json(&HelloReply {
-        protocol: PROTOCOL_VERSION,
-        build: build_version(),
-        ok: true,
-        error: None,
-    });
+    if hello.version != Some(DAEMON_VERSION) {
+        let theirs = hello.version.map_or("an older version".into(), |v| v.to_string());
+        let reply = HelloReply::new(Some(format!("version mismatch: daemon {DAEMON_VERSION}, client {theirs}")));
+        let _ = conn.write_all(&control_json(&reply)).and_then(|()| conn.flush());
+        return;
+    }
+    let reply = control_json(&HelloReply::new(None));
     if conn.write_all(&reply).is_err() || conn.flush().is_err() || conn.set_read_timeout(None).is_err() {
         return;
     }
@@ -1577,7 +1692,7 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
         let before = sh.subscribers.len();
         sh.subscribers.retain(|s| !Arc::ptr_eq(&s.client, &client));
         if sh.subscribers.len() != before {
-            left(&*t.master, &mut sh, &client);
+            left(&t.pty, &mut sh, &client);
         }
     }
     daemon.watchers.lock().retain(|w| !Arc::ptr_eq(w, &client));
@@ -1787,13 +1902,13 @@ fn subscribed<'a>(sh: &'a mut TabShared, client: &Arc<Client>) -> Option<&'a mut
 /// client is used when it shows the tab or types into it; resizing doesn't
 /// count, so a layout change in one window can't take the tab from another.
 /// Once that client leaves, the smallest of the others, so each shows it whole.
-fn fit(master: &(dyn MasterPty + Send), sh: &mut TabShared) {
+fn fit(pty: &Pty, sh: &mut TabShared) {
     let latest = sh.subscribers.iter().find(|s| sh.latest == Some(Arc::as_ptr(&s.client) as usize)).and_then(|s| s.size);
     let smallest = || sh.subscribers.iter().filter_map(|s| s.size).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)));
     let Some(size) = latest.or_else(smallest) else {
         return;
     };
-    set_size(master, sh, size);
+    set_size(pty, sh, size);
 }
 
 /// Makes `client` the tab's latest, if it subscribes to it.
@@ -1803,43 +1918,39 @@ fn used(sh: &mut TabShared, client: &Arc<Client>) {
     }
 }
 
-fn set_size(master: &(dyn MasterPty + Send), sh: &mut TabShared, (cols, rows): (u16, u16)) {
+fn set_size(pty: &Pty, sh: &mut TabShared, (cols, rows): (u16, u16)) {
     if sh.parser.screen().size() == (nz(rows), nz(cols)) {
         return;
     }
-    let _ = master.resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 });
+    pty.resize(cols, rows);
     sh.parser.set_size(nz(rows), nz(cols));
 }
 
 /// Asks a program that drew images on the alternate screen to draw it again,
 /// for a client that just got the snapshot, which has none. It is told the
 /// terminal was resized, which full-screen programs redraw on.
-fn redraw_images(master: &(dyn MasterPty + Send), sh: &TabShared) {
-    if !sh.alt_image || sh.ended.is_some() {
-        return;
-    }
-    if let Some(group) = master.process_group_leader().filter(|&g| g > 1) {
-        // SAFETY: plain kill() of the terminal's foreground process group.
-        unsafe { libc::kill(-group, libc::SIGWINCH) };
+fn redraw_images(pty: &Pty, sh: &TabShared) {
+    if sh.alt_image && sh.ended.is_none() {
+        pty.redraw();
     }
 }
 
 /// Forgets what `client`, which no longer subscribes to the tab, left
 /// behind: the right to answer its queries, and its size.
-fn left(master: &(dyn MasterPty + Send), sh: &mut TabShared, client: &Arc<Client>) {
+fn left(pty: &Pty, sh: &mut TabShared, client: &Arc<Client>) {
     if sh.answerer.is_some_and(|(who, _)| who == Arc::as_ptr(client) as usize) {
         sh.answerer = None;
     }
     if sh.latest == Some(Arc::as_ptr(client) as usize) {
         sh.latest = None;
     }
-    fit(master, sh);
+    fit(pty, sh);
 }
 
 /// A foreground command is running when the tab's PTY foreground process group
 /// isn't the shell itself (mirrors the direct-PTY check in pty.rs).
 fn tab_busy(t: &Tab) -> bool {
-    match (t.master.process_group_leader(), t.child.lock().process_id()) {
+    match (t.pty.foreground(), t.child.lock().process_id()) {
         (Some(leader), Some(pid)) => leader as i64 != pid as i64,
         _ => false,
     }
@@ -1848,6 +1959,8 @@ fn tab_busy(t: &Tab) -> bool {
 impl Daemon {
     fn new() -> Arc<Daemon> {
         Arc::new(Daemon {
+            gate: RwLock::new(()),
+            own: OnceLock::new(),
             tabs: Mutex::new(HashMap::new()),
             clients: AtomicUsize::new(0),
             generation: AtomicU64::new(0),
@@ -1898,6 +2011,7 @@ impl Daemon {
         // New tab: spawn the PTY + child, wire the VTE, attach the opener. The
         // parser needs the floored size too, so compute it here.
         let (cols, rows) = (cols.max(1), rows.max(1));
+        let _pass = self.gate.read();
         let (master, child) = crate::pty::spawn_pty(
             &command,
             &args,
@@ -1907,8 +2021,8 @@ impl Daemon {
             rows,
             id,
         )?;
-        let reader = master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = master.take_writer().map_err(|e| e.to_string())?;
+        let pty = Pty::of(&*master).map_err(|e| e.to_string())?;
+        drop(master);
 
         let shared = Arc::new(Mutex::new(TabShared {
             parser: new_parser(rows, cols, PARSER_SCROLLBACK_LINES),
@@ -1922,6 +2036,7 @@ impl Daemon {
             last_output: Instant::now(),
             answerer: None,
             latest: None,
+            tail: Vec::new(),
         }));
         let child = Arc::new(Mutex::new(child));
 
@@ -1938,43 +2053,47 @@ impl Daemon {
             return Ok(shared);
         }
 
-        std::thread::spawn({
-            let (id, shared, child, daemon) =
-                (id.to_string(), shared.clone(), child.clone(), self.clone());
-            let fd = master.as_raw_fd();
-            move || tab_reader(id, reader, fd, shared, child, daemon)
-        });
-        let (tx, typed) = std::sync::mpsc::channel::<Vec<u8>>();
-        let keys = Keys { tx, queued: Arc::new(AtomicUsize::new(0)) };
-        std::thread::spawn({
-            let queued = keys.queued.clone();
-            move || {
-                let mut writer = writer;
-                for data in typed {
-                    if writer.write_all(&data).and_then(|()| writer.flush()).is_err() {
-                        break;
-                    }
-                    queued.fetch_sub(data.len(), Ordering::SeqCst);
-                }
+        let tab = match self.run_tab(id, pty, child.clone(), shared.clone(), VecDeque::new()) {
+            Ok(tab) => tab,
+            Err(e) => {
+                kill_session_and_reap(&child);
+                return Err(e);
             }
-        });
-
+        };
         if let Some((client, replay)) = client {
             reattach(&mut shared.lock(), id, client, replay, (rows, cols));
         }
-        tabs.insert(
-            id.to_string(),
-            Tab {
-                master,
-                keys,
-                child,
-                shared: shared.clone(),
-            },
-        );
+        tabs.insert(id.to_string(), tab);
         drop(tabs);
         self.generation.fetch_add(1, Ordering::SeqCst);
         eprintln!("[thel-daemon] spawned tab {id} ('{command}')");
         Ok(shared)
+    }
+
+    /// Starts the threads that read tab `id` and type into it, with `waiting`
+    /// typed first.
+    fn run_tab(
+        self: &Arc<Self>,
+        id: &str,
+        pty: Pty,
+        child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
+        shared: Arc<Mutex<TabShared>>,
+        waiting: VecDeque<u8>,
+    ) -> Result<Tab, String> {
+        // Neither thread may block while it holds the gate.
+        set_nonblocking(pty.0.as_raw_fd()).map_err(|e| e.to_string())?;
+        let dup = || pty.0.try_clone().map_err(|e| e.to_string());
+        let (reader, writer) = (dup()?, dup()?);
+        let keys = Arc::new(Keys { waiting: Mutex::new(waiting), ..Keys::default() });
+        std::thread::spawn({
+            let (id, shared, child, daemon) = (id.to_string(), shared.clone(), child.clone(), self.clone());
+            move || tab_reader(id, reader, shared, child, daemon)
+        });
+        std::thread::spawn({
+            let (keys, daemon) = (keys.clone(), self.clone());
+            move || tab_typist(writer, &keys, &daemon)
+        });
+        Ok(Tab { pty, keys, child, shared })
     }
 
     fn detach(&self, id: &str, client: &Arc<Client>) {
@@ -1984,7 +2103,7 @@ impl Daemon {
                 sh.subscribers[pos].count = sh.subscribers[pos].count.saturating_sub(1);
                 if sh.subscribers[pos].count == 0 {
                     sh.subscribers.swap_remove(pos);
-                    left(&*t.master, &mut sh, client);
+                    left(&t.pty, &mut sh, client);
                 }
             }
         }
@@ -2001,9 +2120,9 @@ impl Daemon {
             if size.is_some() {
                 used(&mut sh, client);
             }
-            fit(&*t.master, &mut sh);
+            fit(&t.pty, &mut sh);
             if size.is_some() {
-                redraw_images(&*t.master, &sh);
+                redraw_images(&t.pty, &sh);
             }
         }
     }
@@ -2014,7 +2133,7 @@ impl Daemon {
             let mut sh = t.shared.lock();
             if sh.latest != Some(Arc::as_ptr(client) as usize) {
                 used(&mut sh, client);
-                fit(&*t.master, &mut sh);
+                fit(&t.pty, &mut sh);
             }
         }
     }
@@ -2028,10 +2147,10 @@ impl Daemon {
         if sh.ended.is_none() {
             subscriber(&mut sh, client).size = Some((cols.max(1), rows.max(1)));
             used(&mut sh, client);
-            fit(&*t.master, &mut sh);
+            fit(&t.pty, &mut sh);
         }
         reattach(&mut sh, id, client, Replay::Screen, (rows.max(1), cols.max(1)));
-        redraw_images(&*t.master, &sh);
+        redraw_images(&t.pty, &sh);
         Ok(())
     }
 
@@ -2096,14 +2215,18 @@ impl Daemon {
     fn input(&self, id: &str, data: &[u8]) -> Result<(), String> {
         let tabs = self.tabs.lock();
         let keys = &tabs.get(id).ok_or_else(|| format!("no terminal {id}"))?.keys;
-        let before = keys.queued.fetch_add(data.len(), Ordering::SeqCst);
+        if keys.closed.load(Ordering::SeqCst) {
+            return Err(format!("no terminal {id}"));
+        }
+        let mut waiting = keys.waiting.lock();
         // Against what waits already, so a long paste still reaches a tab
         // that reads.
-        if before > 0 && before + data.len() > MAX_QUEUED_KEYS {
-            keys.queued.fetch_sub(data.len(), Ordering::SeqCst);
+        if !waiting.is_empty() && waiting.len() + data.len() > MAX_QUEUED_KEYS {
             return Err(format!("terminal {id} is not reading what is typed into it"));
         }
-        keys.tx.send(data.to_vec()).map_err(|_| format!("no terminal {id}"))
+        waiting.extend(data);
+        keys.changed.notify_all();
+        Ok(())
     }
 
     /// Records `client`'s size for tab `id` and fits the tab to its clients.
@@ -2115,9 +2238,9 @@ impl Daemon {
         let mut sh = t.shared.lock();
         if let Some(s) = subscribed(&mut sh, client) {
             s.size = Some(size);
-            fit(&*t.master, &mut sh);
+            fit(&t.pty, &mut sh);
         } else if sh.subscribers.is_empty() {
-            set_size(&*t.master, &mut sh, size);
+            set_size(&t.pty, &mut sh, size);
         }
     }
 
@@ -2864,24 +2987,76 @@ fn finish_tab(daemon: &Arc<Daemon>, id: &str, code: Option<i32>) {
     daemon.maybe_schedule_exit();
 }
 
+/// Types what waits in `keys` into the tab until the tab is gone.
+fn tab_typist(mut pty: std::fs::File, keys: &Keys, daemon: &Daemon) {
+    loop {
+        {
+            let mut waiting = keys.waiting.lock();
+            while waiting.is_empty() && !keys.closed.load(Ordering::SeqCst) {
+                keys.changed.wait(&mut waiting);
+            }
+        }
+        if keys.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        wait_ready(pty.as_raw_fd(), libc::POLLOUT);
+        let _pass = daemon.gate.read();
+        let mut waiting = keys.waiting.lock();
+        match pty.write(waiting.as_slices().0) {
+            Ok(n) => {
+                waiting.drain(..n);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // The terminal said it had room and took nothing: don't spin.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                drop((waiting, _pass));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                keys.closed.store(true, Ordering::SeqCst);
+                return;
+            }
+        }
+    }
+}
+
+fn set_nonblocking(fd: RawFd) -> io::Result<()> {
+    // SAFETY: fcntl with these commands touches only the fd's flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Blocks until `fd` is ready for `events`, or its other end is gone.
+fn wait_ready(fd: RawFd, events: libc::c_short) {
+    let mut p = libc::pollfd { fd, events, revents: 0 };
+    // SAFETY: p is one valid pollfd for the duration of the call.
+    unsafe { libc::poll(&mut p, 1, -1) };
+}
+
 fn tab_reader(
     id: String,
-    mut reader: Box<dyn Read + Send>,
-    fd: Option<RawFd>,
+    mut pty: std::fs::File,
     shared: Arc<Mutex<TabShared>>,
     child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     daemon: Arc<Daemon>,
 ) {
+    let fd = pty.as_raw_fd();
     let mut buf = [0u8; 8192];
     loop {
-        match reader.read(&mut buf) {
+        wait_ready(fd, libc::POLLIN);
+        let _pass = daemon.gate.read();
+        match pty.read(&mut buf) {
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
             Ok(0) | Err(_) => break,
             Ok(mut n) => {
                 // A busy program arrives as many tiny reads; whatever else is
                 // already readable joins this one, each costing a parse, a
                 // frame and a write to every client otherwise.
-                while n < buf.len() && fd.is_some_and(readable_now) {
-                    match reader.read(&mut buf[n..]) {
+                while n < buf.len() && readable_now(fd) {
+                    match pty.read(&mut buf[n..]) {
                         Ok(0) | Err(_) => break,
                         Ok(k) => n += k,
                     }
@@ -2896,6 +3071,7 @@ fn tab_reader(
                     let was_alt = sh.parser.screen().alternate_screen();
                     sh.parser.process(&buf[..n]);
                     sh.last_output = Instant::now();
+                    sh.tail = handoff::unfinished(&std::mem::take(&mut sh.tail), &buf[..n]);
                     let alt = sh.parser.screen().alternate_screen();
                     if !was_alt && !alt {
                         sh.scrollback.push(&buf[..n]);
@@ -3298,18 +3474,18 @@ const CLOSED: &str = "the connection to thel there closed without an answer. Che
 /// build, or why it refused, for the user. With `wait`, gives up when no
 /// answer starts within it.
 fn handshake<R: Read + AsRawFd>(r: &mut R, w: &mut impl Write, wait: Option<Duration>) -> Result<String, String> {
-    let hello = Hello { protocol: PROTOCOL_VERSION, build: build_version() };
-    write_frame(w, CONTROL, &serde_json::to_vec(&hello).unwrap_or_default()).map_err(|_| CLOSED.to_string())?;
+    write_frame(w, CONTROL, &serde_json::to_vec(&Hello::new()).unwrap_or_default()).map_err(|_| CLOSED.to_string())?;
     if wait.is_some_and(|wait| !readable_within(r.as_raw_fd(), wait)) {
         return Err(NO_ANSWER.into());
     }
     let (ty, p) = read_frame(r).map_err(|_| CLOSED.to_string())?;
     match (ty, parse_json::<HelloReply>(&p)) {
         (CONTROL, Some(reply)) if reply.ok => Ok(reply.build),
-        (CONTROL, Some(reply)) if reply.protocol != PROTOCOL_VERSION => Err(format!(
-            "thel there is version {} and speaks protocol {}, this window speaks {PROTOCOL_VERSION}; \
+        (CONTROL, Some(reply)) if reply.version != Some(DAEMON_VERSION) => Err(format!(
+            "thel there is {} with daemon version {}, this window needs {DAEMON_VERSION}; \
              update thel so both match",
-            reply.build, reply.protocol
+            reply.build,
+            reply.version.map_or("older than 1.0".into(), |v| v.to_string()),
         )),
         _ => Err("the thel daemon refused the connection".into()),
     }
@@ -3741,11 +3917,7 @@ fn query_send(cmd: &Command) -> Result<UnixStream, String> {
     let hung_up = |_| "the thel daemon hung up".to_string();
     let mut stream =
         UnixStream::connect(socket_path()).map_err(|_| "no thel daemon to talk to; is thel running?")?;
-    let hello = serde_json::to_vec(&Hello {
-        protocol: PROTOCOL_VERSION,
-        build: build_version(),
-    })
-    .unwrap_or_default();
+    let hello = serde_json::to_vec(&Hello::new()).unwrap_or_default();
     write_frame(&mut stream, CONTROL, &hello).map_err(hung_up)?;
     match read_frame(&mut stream) {
         // A daemon speaking another protocol rejects the hello, so this returns
@@ -4229,8 +4401,9 @@ fn client_read_loop(
 enum Probe {
     /// A compatible daemon accepted us; carries the live connection + its build.
     Ready(UnixStream, String),
-    /// A daemon is running but speaks a different protocol (incompatible version).
-    Skew,
+    /// A daemon of another version is running; None is one from before
+    /// DAEMON_VERSION.
+    Skew(Option<Version>),
     /// A daemon took the connection but did not answer within
     /// [`HELLO_TIMEOUT`]. It still holds the socket, so starting another
     /// would not help.
@@ -4243,20 +4416,14 @@ fn probe_existing() -> Probe {
     let Ok(mut stream) = UnixStream::connect(socket_path()) else {
         return Probe::None;
     };
-    let hello = serde_json::to_vec(&Hello {
-        protocol: PROTOCOL_VERSION,
-        build: build_version(),
-    })
-    .unwrap_or_default();
+    let hello = serde_json::to_vec(&Hello::new()).unwrap_or_default();
     if write_frame(&mut stream, CONTROL, &hello).is_err() || stream.set_read_timeout(Some(HELLO_TIMEOUT)).is_err() {
         return Probe::None;
     }
     match read_frame(&mut stream) {
         Ok((CONTROL, p)) => match parse_json::<HelloReply>(&p) {
             Some(reply) if reply.ok && stream.set_read_timeout(None).is_ok() => Probe::Ready(stream, reply.build),
-            // Reachable but rejected us with a different protocol: an older,
-            // incompatible daemon is still running.
-            Some(reply) if reply.protocol != PROTOCOL_VERSION => Probe::Skew,
+            Some(reply) if reply.version != Some(DAEMON_VERSION) => Probe::Skew(reply.version),
             _ => Probe::None,
         },
         Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Probe::Silent,
@@ -4272,7 +4439,7 @@ fn connect_or_spawn() -> Result<(UnixStream, String), String> {
         Probe::Ready(s, build) => return Ok((s, build)),
         // Don't spawn over an incompatible daemon (it holds the socket); the GUI
         // resolves this via the restart prompt.
-        Probe::Skew => return Err("thel daemon version mismatch".into()),
+        Probe::Skew(_) => return Err("thel daemon version mismatch".into()),
         Probe::Silent => return Err(SILENT_DAEMON.into()),
         Probe::None => {}
     }
@@ -4297,7 +4464,7 @@ pub fn bridge() -> i32 {
     let ready = match probe_existing() {
         Probe::None => connect_or_spawn().map(|_| ()),
         Probe::Silent => Err(SILENT_DAEMON.to_string()),
-        Probe::Ready(..) | Probe::Skew => Ok(()),
+        Probe::Ready(..) | Probe::Skew(_) => Ok(()),
     };
     if let Err(e) = ready {
         eprintln!("thel bridge: {e}");
@@ -4394,16 +4561,6 @@ fn copy_plain(r: &mut impl Read, w: &mut impl Write) -> io::Result<()> {
             Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
             Err(e) => return Err(e),
         }
-    }
-}
-
-/// Probe the running daemon for the GUI's startup check: "ok", "skew" (an
-/// incompatible version is running), or "none" (nothing to talk to yet).
-pub fn check() -> &'static str {
-    match probe_existing() {
-        Probe::Ready(..) => "ok",
-        Probe::Skew => "skew",
-        Probe::Silent | Probe::None => "none",
     }
 }
 
@@ -4817,6 +4974,7 @@ mod tests {
             last_output: Instant::now(),
             answerer: None,
             latest: None,
+            tail: Vec::new(),
         }
     }
 
@@ -4969,7 +5127,7 @@ mod tests {
         let d = d.clone();
         std::thread::spawn(move || handle_client(a, d));
         b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let hello = Hello { protocol: PROTOCOL_VERSION, build: build_version() };
+        let hello = Hello::new();
         write_frame(&mut b, CONTROL, &serde_json::to_vec(&hello).unwrap()).unwrap();
         let (_, p) = read_frame(&mut b).unwrap();
         assert!(parse_json::<HelloReply>(&p).unwrap().ok);
@@ -5073,7 +5231,7 @@ mod tests {
         let (stdin_r, mut stdin_w) = os_pipe();
         let (stdout_r, stdout_w) = os_pipe();
         std::thread::spawn(move || pipe(stdin_r, stdout_w, b));
-        let hello = Hello { protocol: PROTOCOL_VERSION, build: build_version() };
+        let hello = Hello::new();
         write_frame(&mut stdin_w, CONTROL, &serde_json::to_vec(&hello).unwrap()).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || tx.send(read_frame(&mut &stdout_r).map(|(_, p)| p)));
@@ -5087,7 +5245,7 @@ mod tests {
         let args = vec!["-c".to_string(), "read x; echo got-$x; sleep 30".to_string()];
         d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
         let (mut tx, mut rx) = bridged(&d);
-        let hello = Hello { protocol: PROTOCOL_VERSION, build: build_version() };
+        let hello = Hello::new();
         write_frame(&mut tx, CONTROL, &serde_json::to_vec(&hello).unwrap()).unwrap();
         let (_, p) = read_frame(&mut rx).unwrap();
         assert!(parse_json::<HelloReply>(&p).unwrap().ok);
@@ -6827,31 +6985,24 @@ mod tests {
 
     #[test]
     fn hello_round_trips_over_a_control_frame() {
-        let frame = control_json(&Hello {
-            protocol: PROTOCOL_VERSION,
-            build: "test-build".into(),
-        });
+        let frame = control_json(&Hello { build: "test-build".into(), ..Hello::new() });
         let (ty, payload) = read_frame(&mut Cursor::new(frame)).unwrap();
         assert_eq!(ty, CONTROL);
         let hello: Hello = parse_json(&payload).unwrap();
-        assert_eq!(hello.protocol, PROTOCOL_VERSION);
+        assert_eq!(hello.version, Some(DAEMON_VERSION));
         assert_eq!(hello.build, "test-build");
     }
 
+    /// Windows and daemons from before DAEMON_VERSION send and read these.
     #[test]
-    fn hello_reply_exposes_protocol_skew_for_the_client_check() {
-        // A daemon on a different protocol replies ok:false; the client's probe
-        // compares reply.protocol against its own PROTOCOL_VERSION to detect skew.
-        let frame = control_json(&HelloReply {
-            protocol: PROTOCOL_VERSION + 1,
-            build: "other".into(),
-            ok: false,
-            error: Some("protocol mismatch".into()),
-        });
-        let (_, payload) = read_frame(&mut Cursor::new(frame)).unwrap();
-        let reply: HelloReply = parse_json(&payload).unwrap();
-        assert_ne!(reply.protocol, PROTOCOL_VERSION);
-        assert!(!reply.ok);
+    fn hello_and_its_reply_read_across_versions() {
+        let old: Hello = parse_json(br#"{"protocol":6,"build":"0.8.0"}"#).unwrap();
+        assert!(old.version.is_none() && old.handoff.is_none());
+        let old: HelloReply =
+            parse_json(br#"{"protocol":6,"build":"0.8.0","ok":false,"error":"protocol mismatch"}"#).unwrap();
+        assert!(old.version.is_none() && !old.ok);
+        let new: serde_json::Value = serde_json::to_value(Hello::new()).unwrap();
+        assert_eq!(new["protocol"], 7, "an old daemon must read it and refuse it");
     }
 
     #[test]
