@@ -1,0 +1,23 @@
+/* The terminal's scrollbar in a desktop browser: thin, in the theme's colours,
+   without arrows. Firefox reads only the standard properties. Chrome would
+   prefer them over the pseudo-elements and keep its arrows, so it gets the
+   pseudo-elements alone. */
+@supports not selector(::-webkit-scrollbar) {
+  .xterm .xterm-viewport {
+    scrollbar-width: thin;
+    scrollbar-color: hsl(var(--muted-foreground) / 0.35) transparent;
+  }
+}
+.xterm .xterm-viewport::-webkit-scrollbar {
+  width: 6px;
+}
+.xterm .xterm-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+.xterm .xterm-viewport::-webkit-scrollbar-thumb {
+  background: hsl(var(--muted-foreground) / 0.35);
+  border-radius: 3px;
+}
+.xterm .xterm-viewport::-webkit-scrollbar-thumb:hover {
+  background: hsl(var(--muted-foreground) / 0.6);
+}
