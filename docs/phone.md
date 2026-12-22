@@ -93,8 +93,9 @@ link another device:
 A browser on this computer links with no code. Tab **This computer** of
 the same dialog opens the page, or open it yourself: it asks by itself and
 shows a match code, and thel's **Settings > Remote** shows its name, such
-as "Firefox on this computer", with the same code. Press **Link** there. Each browser links on its own, and one that links again replaces
-its old entry.
+as "Firefox on this computer", with the same code. Press **Link** there.
+Each browser links on its own, and one that links again with the key it
+had replaces its old entry.
 
 The device keeps its key in the page's storage, so it stays linked across
 thel restarts. The key works only from where it linked, the Tailscale
@@ -117,6 +118,14 @@ On [HTTPS](#https), a phone that can keep a passkey behind its screen lock
 offers **Link with a passkey** before step 3. It makes a passkey for this
 machine's name, and the request shows in thel only after that, marked
 "with a passkey".
+
+On HTTPS, the **Link a device** dialog has **Require a passkey** above the
+QR code, on by default. Its code then links a device only with a passkey,
+and the phone doesn't offer to link without one. Turn it off for a device
+whose browser can't make a passkey: thel makes a new code. thel trusts
+the browser to keep the passkey behind the screen lock: it asks for no
+proof of the hardware, so a program with the code can link a key of its
+own. The code and the owner's click are what keep others out.
 
 - The device gets no lasting key. Each time the page opens in a new tab,
   **Unlock** asks for the phone's face, fingerprint or PIN, signs a fresh
@@ -218,7 +227,7 @@ On macOS this is untested.
 | The phone can't find the site | Turn on "Use Tailscale DNS" in the phone's Tailscale app, or open `http://<this machine's Tailscale IP>:7339/` |
 | The connection closes with no page | The device is signed in as another Tailscale user |
 | The page says to link this device | [Link it](#linking-a-device). After **Remove** in Settings, or in another browser, link it again |
-| `This code was used or has expired` | **Link a device** again for a new code |
+| `This code is wrong, used or expired` | **Link a device** again for a new code |
 | On this computer, the page shows a match code | Confirm it in **Settings > Remote**. Each browser links once |
 | `Turn on HTTPS Certificates in the Tailscale admin console` | Do that (DNS page), then **Use HTTPS…** again |
 | `The HTTPS certificate expired` | **Renew** in Settings |

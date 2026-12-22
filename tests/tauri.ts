@@ -558,6 +558,7 @@ function install(config: MockConfig) {
       // Linking: a test stands in for the device by setting
       // phoneStatus.link_request.
       case "web_link_start":
+        (w.__MOCK__ as Record<string, unknown>).linkPasskey = args.passkey;
         return "48291736";
       case "web_link_confirm": {
         const store = w.__MOCK__ as Record<string, unknown>;
