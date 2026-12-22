@@ -329,7 +329,9 @@ test("a session's Notes screen edits its notes through thel, and keeps an edit m
     return r.fulfill({ json: { windows: [win], running: [{ id: "abc", title: "claude", busy: false }] } });
   });
   await page.goto("/mobile.html#/s/s1");
-  await page.getByRole("button", { name: "Notes" }).click();
+  await page.getByRole("button", { name: "Session menu" }).click();
+  await expect(page.getByRole("dialog").getByRole("button", { name: "New session" })).toBeVisible();
+  await page.getByRole("dialog").getByRole("button", { name: "Notes" }).click();
   const box = page.getByRole("textbox", { name: "Notes" });
   await expect(box).toHaveValue("plan:\n");
   await box.fill("plan:\n- ship it\n");
