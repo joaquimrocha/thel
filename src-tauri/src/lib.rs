@@ -442,18 +442,33 @@ fn web_status() -> serde_json::Value {
     serde_json::json!({ "url": null, "local_url": null, "error": null, "https_until": null, "devices": [], "link_request": null })
 }
 
-/// Probe the running session daemon at startup: "ok", "skew" (an incompatible
-/// version is still running), or "none".
+/// Look at the running session daemon at startup (see daemon::Health). An older
+/// one hands its terminals over to this build where it can.
+#[cfg(unix)]
 #[tauri::command]
-async fn check_daemon() -> &'static str {
-    blocking(|| {
+async fn check_daemon() -> daemon::Health {
+    blocking(daemon::check).await
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+fn check_daemon() -> serde_json::Value {
+    serde_json::json!({ "state": "none", "exe": null, "error": null, "usable": true, "build": version() })
+}
+
+/// Have the running daemon hand its terminals over to `exe`, this program, as
+/// check_daemon named it and the user confirmed.
+#[tauri::command]
+async fn hand_off_daemon(exe: std::path::PathBuf) -> Result<(), String> {
+    blocking(move || {
         #[cfg(unix)]
         {
-            daemon::check()
+            daemon::hand_off(exe)
         }
         #[cfg(not(unix))]
         {
-            "none"
+            let _ = exe;
+            Ok(())
         }
     })
     .await
@@ -1203,6 +1218,7 @@ pub fn run() {
             web_link_cancel,
             web_unlink,
             restart_daemon,
+            hand_off_daemon,
             default_shell,
             home_dir,
             dir_exists,

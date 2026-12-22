@@ -55,8 +55,10 @@ export interface MockConfig {
   pickedFolder?: string;
   // Directory completions returned by complete_dir.
   completeDir?: string[];
-  // check_daemon response (default "none": nothing running to talk to).
-  daemonHealth?: "ok" | "skew" | "none";
+  // check_daemon's answer (default "none": nothing running to talk to).
+  daemonHealth?: { state: "ok" | "none" | "confirm" | "skew" | "newer"; exe?: string; error?: string; usable?: boolean };
+  // hand_off_daemon: the error it fails with.
+  handOffError?: string;
   // web_start result: the phone page's address, or the error it fails with.
   phone?: { url: string | null } | { error: string };
   // web_get_cert: the error it fails with; unset, it gets a certificate.
@@ -512,7 +514,11 @@ function install(config: MockConfig) {
         return null;
       }
       case "check_daemon":
-        return m.daemonHealth ?? "none";
+        return { state: "none", exe: null, error: null, usable: false, build: "1.2.3", ...m.daemonHealth };
+      case "hand_off_daemon":
+        if (m.handOffError) throw m.handOffError;
+        (w.__MOCK__ as Record<string, unknown>).handedOffTo = args.exe;
+        return null;
       case "web_start": {
         const store = w.__MOCK__ as Record<string, unknown>;
         const until = store.certUntil as number | undefined;

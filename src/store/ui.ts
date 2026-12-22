@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { DaemonHealth } from "@/lib/pty";
 import type { NoteScope } from "./notes";
 
 export interface ConfirmRequest {
@@ -72,9 +73,10 @@ interface UIState {
   setSessionsOpen: (open: boolean) => void;
   openSessions: () => void;
 
-  // An incompatible session daemon (older version) is running; prompt to restart.
-  daemonSkew: boolean;
-  setDaemonSkew: (open: boolean) => void;
+  // The running session daemon is of another version, which the user decides
+  // about before this window opens its sessions.
+  daemonUpdate: DaemonHealth | null;
+  setDaemonUpdate: (health: DaemonHealth | null) => void;
 
   paletteOpen: boolean;
   // Initial query for the palette (e.g. a section prefix like "l:"), consumed
@@ -268,8 +270,8 @@ export const useUI = create<UIState>((set) => ({
   setSessionsOpen: (open) => set({ sessionsOpen: open }),
   openSessions: () => set({ sessionsOpen: true }),
 
-  daemonSkew: false,
-  setDaemonSkew: (open) => set({ daemonSkew: open }),
+  daemonUpdate: null,
+  setDaemonUpdate: (daemonUpdate) => set({ daemonUpdate }),
 
   paletteOpen: false,
   paletteSeed: "",

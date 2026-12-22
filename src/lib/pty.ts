@@ -251,10 +251,26 @@ export interface TailnetMachine {
  * Rejects when Tailscale is missing or not connected. */
 export const tailnetMachines = () => invoke<TailnetMachine[]>("tailnet_machines");
 
-/** Probe the session daemon at startup: "ok" | "skew" (incompatible version
- * running) | "none". */
-export const checkDaemon = () =>
-  invoke<"ok" | "skew" | "none">("check_daemon");
+/** What a window finds out about the session daemon when it starts. */
+export interface DaemonHealth {
+  /** "none": nothing runs yet. "confirm": it hands its terminals over to `exe`
+   * once the user agrees. "skew": it can only be restarted. "newer": the same,
+   * but updating this thel would keep the terminals. */
+  state: "ok" | "none" | "confirm" | "skew" | "newer";
+  exe: string | null;
+  /** Why it did not hand over. */
+  error: string | null;
+  /** The daemon works with this build as it is. */
+  usable: boolean;
+  build: string;
+}
+
+/** Look at the session daemon at startup. An older one hands its terminals over
+ * to this build where it can do so without asking. */
+export const checkDaemon = () => invoke<DaemonHealth>("check_daemon");
+
+/** Have the daemon hand its terminals over to `exe`, as checkDaemon named it. */
+export const handOffDaemon = (exe: string) => invoke<void>("hand_off_daemon", { exe });
 
 /** Kill an incompatible daemon so the current build starts a fresh one. Ends the
  * sessions the old daemon was hosting. */

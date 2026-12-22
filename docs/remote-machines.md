@@ -10,7 +10,8 @@ host `ssh` can log in to.
 
 1. On the other computer, allow SSH logins. On a Mac: System Settings >
    General > Sharing > **Remote Login**.
-2. Install thel there, built from the same version as this one. It must be
+2. Install thel there, with the same daemon version as this one (the same
+   release always has it). It must be
    in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` or
    `/Applications/thel.app/Contents/MacOS`, or on the PATH of a
    non-interactive SSH shell.
@@ -160,8 +161,9 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
 - thel never installs, updates or restarts the remote daemon on its own.
   A missing `thel` shows "Install thel on <host>".
   Copying the local binary across does not work between Linux and macOS.
-- The handshake sends `Hello { protocol, build }` and the daemon rejects a
-  different protocol number. Locally that triggers the restart prompt.
+- The handshake sends the daemon version in `Hello` and the daemon rejects a
+  different one. Locally that triggers a handoff or the restart prompt (see
+  [daemon.md](daemon.md#updates)).
   Remotely it must not: restarting the remote daemon kills its sessions,
   and the two machines upgrade at different times. First version: on a
   mismatch the machine shows "thel on <host> is version X, this window
@@ -328,7 +330,7 @@ Gaps left by step 5, to close in later steps:
 
 - Launchers follow the session: they run on the machine of the session
   they start in, and their folder is a path on that machine.
-- Versions: same protocol number, as locally. No capability list until
+- Versions: same daemon version, as locally. No capability list until
   mismatches turn out common.
 - The Mac's own thel window and another machine's window may show the
   same Mac sessions at once. The daemon already supports several clients

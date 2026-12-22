@@ -16,7 +16,7 @@ import { LaunchersDialog } from "@/components/LaunchersDialog";
 import { NotificationsDialog } from "@/components/NotificationsDialog";
 import { RemoteDialogs } from "@/components/RemoteDevices";
 import { SessionsDialog } from "@/components/SessionsDialog";
-import { DaemonSkewDialog } from "@/components/DaemonSkewDialog";
+import { DaemonUpdateDialog, putOff } from "@/components/DaemonUpdateDialog";
 import { QuitSessionsDialog } from "@/components/QuitSessionsDialog";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { SessionSettingsDialog } from "@/components/SessionSettingsDialog";
@@ -181,9 +181,9 @@ export default function App() {
 
   // Restore the saved layout, then start persisting changes. Subscribing only
   // after hydration avoids overwriting the saved file with empty state. First
-  // make sure we're not about to talk to an incompatible daemon left by a
-  // previous version: if so, prompt to restart it and defer hydration (which
-  // would auto-start terminals against it) until the user resolves it.
+  // look at the daemon a previous version may have left. When the user has to
+  // decide about it, defer hydration (which would auto-start terminals against
+  // it): the dialog reloads the window after that.
   useEffect(() => {
     let stopped = false;
     let unsubscribe = () => {};
@@ -191,9 +191,9 @@ export default function App() {
       // A main window that's only here to reopen other profiles is about to go,
       // so it must not start this profile's terminals on the way out.
       if (!(await windowStays())) return;
-      const health = await checkDaemon().catch(() => "none" as const);
-      if (health === "skew") {
-        useUI.getState().setDaemonSkew(true);
+      const health = await checkDaemon().catch(() => null);
+      if (health?.state === "skew" || health?.state === "newer" || (health?.state === "confirm" && !putOff(health))) {
+        useUI.getState().setDaemonUpdate(health);
         return;
       }
       // Errors show on the Phone settings tab.
@@ -329,7 +329,7 @@ export default function App() {
       <NotificationsDialog />
       <RemoteDialogs />
       <SessionsDialog />
-      <DaemonSkewDialog />
+      <DaemonUpdateDialog />
       <QuitSessionsDialog />
       <ShortcutsDialog />
       <SessionSettingsDialog />
