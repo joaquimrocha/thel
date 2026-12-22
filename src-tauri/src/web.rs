@@ -157,8 +157,8 @@ struct Device {
     /// Its Tailscale node (StableID), or HERE_NODE for a browser on this
     /// computer: the key works only from there.
     node: String,
-    /// SHA-256 of its key, in hex. Empty for a device with a passkey, so
-    /// an older thel reading the file lets it in with no key.
+    /// SHA-256 of its key, in hex. Empty for a device with a passkey: no
+    /// key hashes to it, so an older thel reading the file refuses it.
     key_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     passkey: Option<Passkey>,
@@ -1164,9 +1164,10 @@ fn router(state: Arc<Shared>) -> Router {
         .with_state(state)
 }
 
-/// The linked device an API call came from.
+/// The linked device an API call came from, and when its session key
+/// expires, for a device with a passkey.
 #[derive(Clone)]
-struct Caller(String);
+struct Caller(String, Option<Instant>);
 
 /// Lets an API call through only by one of this machine's names, so a site
 /// whose DNS name was pointed at this machine can't read it from the owner's
@@ -1184,8 +1185,12 @@ async fn needs_key(
         return StatusCode::FORBIDDEN.into_response();
     }
     let node = if peer.local { Some(HERE_NODE) } else { peer.device.as_ref().map(|d| d.node.as_str()) };
-    let Some(id) = credential(req.headers(), req.uri()).and_then(|g| session_device(g, node).or_else(|| linked_device(g, node)))
-    else {
+    let caller = credential(req.headers(), req.uri()).and_then(|g| {
+        session_device(g, node)
+            .map(|(id, until)| Caller(id, Some(until)))
+            .or_else(|| linked_device(g, node).map(|id| Caller(id, None)))
+    });
+    let Some(caller) = caller else {
         let need = if peer.local {
             "here"
         } else if node.and_then(passkey_of).is_some() {
@@ -1195,8 +1200,8 @@ async fn needs_key(
         };
         return (StatusCode::UNAUTHORIZED, need).into_response();
     };
-    SEEN.lock().get_or_insert_with(Default::default).insert(id.clone(), Instant::now());
-    req.extensions_mut().insert(Caller(id));
+    SEEN.lock().get_or_insert_with(Default::default).insert(caller.0.clone(), Instant::now());
+    req.extensions_mut().insert(caller);
     next.run(req).await
 }
 
@@ -1231,8 +1236,9 @@ struct Session {
 /// browser access asks each phone for its passkey again.
 static SESSIONS: Mutex<std::collections::BTreeMap<String, Session>> = Mutex::new(std::collections::BTreeMap::new());
 
-// How long a session key works: a working day, so the phone asks for its
-// passkey about once a day, and a copied session key soon stops working.
+// How long a session key works at most: a working day, so a copied
+// session key soon stops working. The page keeps it per tab, so each new
+// tab or app launch asks for the passkey anyway.
 const SESSION_FOR: Duration = Duration::from_secs(12 * 3600);
 
 fn add_session(key: &str, device: &str, node: &str) {
@@ -1241,13 +1247,13 @@ fn add_session(key: &str, device: &str, node: &str) {
     sessions.insert(sha256_hex(key), Session { device: device.into(), node: node.into(), until: Instant::now() + SESSION_FOR });
 }
 
-/// The id of the device whose session key `key` is, if it is still good
-/// and comes from that device's node. Unlinking or linking the device
-/// again ends its sessions: its id changes.
-fn session_device(key: &str, node: Option<&str>) -> Option<String> {
+/// The id of the device whose session key `key` is, and when the key
+/// expires, if it is still good and comes from that device's node.
+/// Unlinking or linking the device again ends its sessions: its id changes.
+fn session_device(key: &str, node: Option<&str>) -> Option<(String, Instant)> {
     let sessions = SESSIONS.lock();
     let s = sessions.get(&sha256_hex(key)).filter(|s| s.until > Instant::now() && Some(s.node.as_str()) == node)?;
-    DEVICES.lock().iter().any(|d| d.id == s.device && d.passkey.is_some()).then(|| s.device.clone())
+    DEVICES.lock().iter().any(|d| d.id == s.device && d.passkey.is_some()).then(|| (s.device.clone(), s.until))
 }
 
 /// The device linked from `node` with a passkey, if there is one: its id
@@ -1930,12 +1936,14 @@ async fn attach(
 }
 
 /// Why the page's terminal for `caller` must end, if it must: the server
-/// stopped, or its device was unlinked.
+/// stopped, its device was unlinked, or its session key expired.
 fn cut_off(stop: &watch::Receiver<bool>, caller: &Caller) -> Option<&'static str> {
     if *stop.borrow() {
         Some("thel turned off browser access.")
     } else if !is_linked(&caller.0) {
         Some("This device was unlinked in thel.")
+    } else if caller.1.is_some_and(|until| until <= Instant::now()) {
+        Some("The passkey's session ended. Reload the page to unlock it again.")
     } else {
         None
     }
@@ -1971,6 +1979,9 @@ async fn bridge(mut socket: WebSocket, id: String, size: Size, mut stop: watch::
     loop {
         tokio::select! {
             _ = ping.tick() => {
+                if let Some(why) = cut_off(&stop, &caller) {
+                    return end(socket, End::Error(why.into())).await;
+                }
                 if heard.elapsed() > PONG_WITHIN || socket.send(Message::Ping(Default::default())).await.is_err() {
                     break;
                 }
@@ -2310,7 +2321,7 @@ mod tests {
             let mut stop = RUNNING.lock().as_ref().unwrap().state.stop.subscribe();
             unlink(&linked.id).unwrap();
             assert!(stop.has_changed().unwrap(), "open terminals check whether they're still linked");
-            assert_eq!(cut_off(&stop, &Caller(linked.id.clone())), Some("This device was unlinked in thel."));
+            assert_eq!(cut_off(&stop, &Caller(linked.id.clone(), None)), Some("This device was unlinked in thel."));
             stop.mark_unchanged();
             assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&key), "").await.0, StatusCode::UNAUTHORIZED);
         });
@@ -2767,6 +2778,10 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
             assert_eq!(call(&app, "POST", "/unlock", &other, None, "").await.0, StatusCode::UNAUTHORIZED, "no passkey there");
             assert_eq!(call(&app, "POST", "/unlock", &Peer::HERE, None, "").await.0, StatusCode::FORBIDDEN);
 
+            let id = status().devices.into_iter().find(|d| d.name == "nPASS").unwrap().id;
+            let stop = watch::channel(false).1;
+            assert_eq!(cut_off(&stop, &Caller(id.clone(), Some(Instant::now() + SESSION_FOR))), None);
+            assert!(cut_off(&stop, &Caller(id, Some(Instant::now()))).is_some(), "a terminal ends with its session");
             for s in SESSIONS.lock().values_mut() {
                 s.until = Instant::now();
             }
