@@ -84,6 +84,58 @@ test("a device links with a passkey, then unlocks with it in a new tab", async (
   expect(sent.unlock.id).toBe(sent.passkey.id);
   // Flags: the user was there and the phone checked who.
   expect(fromHex(sent.unlock.auth_data)[32] & 0x05).toBe(0x05);
+
+  const locked: string[] = [];
+  await page.route("**/api/lock", (r) => {
+    locked.push(r.request().headers()["authorization"]);
+    return r.fulfill({ status: 204 });
+  });
+  // Back after 16 minutes in the background.
+  await page.evaluate(() => {
+    sessionStorage.setItem("thel.hiddenAt", String(Date.now() - 16 * 60_000));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(page.getByRole("button", { name: "Unlock" })).toBeVisible();
+  expect(locked).toEqual(["Bearer s2"]);
+  expect(await page.evaluate(() => sessionStorage.getItem("thel.session"))).toBeNull();
+});
+
+test("a tab reloaded while hidden keeps the time it was first hidden", async ({ page }) => {
+  await page.route("**/api/**", (r) =>
+    r.request().headers()["authorization"] === "Bearer s1"
+      ? r.fulfill({ json: { windows: [], running: [] } })
+      : r.fulfill({ status: 401, body: "passkey" }),
+  );
+  await page.route("**/api/lock", (r) => r.fulfill({ status: 204 }));
+  await page.addInitScript(() => sessionStorage.setItem("thel.session", "s1"));
+  await page.goto("/mobile.html");
+  await expect(listed(page)).toBeVisible();
+  await page.evaluate(() => {
+    sessionStorage.setItem("thel.hiddenAt", String(Date.now() - 16 * 60_000));
+    Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await expect(page.getByRole("button", { name: "Unlock" })).toBeVisible();
+});
+
+test("a tab back from a short time in the background stays unlocked", async ({ page }) => {
+  await page.route("**/api/**", (r) =>
+    r.request().headers()["authorization"] === "Bearer s1"
+      ? r.fulfill({ json: { windows: [], running: [] } })
+      : r.fulfill({ status: 401, body: "passkey" }),
+  );
+  await page.addInitScript(() => sessionStorage.setItem("thel.session", "s1"));
+  await page.goto("/mobile.html");
+  await expect(listed(page)).toBeVisible();
+  await page.evaluate(() => {
+    sessionStorage.setItem("thel.hiddenAt", String(Date.now() - 60_000));
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await page.waitForTimeout(300);
+  await expect(listed(page)).toBeVisible();
+  expect(await page.evaluate(() => sessionStorage.getItem("thel.session"))).toBe("s1");
 });
 
 test("a browser that can't make a passkey links with a key as before", async ({ page }) => {
