@@ -25,7 +25,8 @@ function setDeviceKey(value: string) {
 }
 
 // A device that links with a passkey gets a session key instead, which
-// lasts as long as the tab, at most a day (web.rs SESSION_FOR).
+// lasts as long as the tab, at most 12 hours (web.rs SESSION_FOR), and
+// less after a long time hidden (RELOCK_AFTER_MS).
 const SESSION = "thel.session";
 
 function sessionKey(): string | null {
@@ -48,6 +49,41 @@ function setSessionKey(value: string | null) {
 /** What the page sends thel with each call: the session key its passkey
  * got, or the key this browser got when it linked. */
 const credential = () => sessionKey() ?? deviceKey();
+
+// A tab hidden this long locks when it shows again, so someone who picks
+// up the unlocked phone finds Unlock and not a shell. Kept in
+// sessionStorage, as a restored tab keeps its session key there too.
+const RELOCK_AFTER_MS = 15 * 60_000;
+const HIDDEN_AT = "thel.hiddenAt";
+
+/** Drops this tab's session key and tells thel to end it (web.rs lock). */
+function relock() {
+  const key = sessionKey();
+  if (!key) return;
+  setSessionKey(null);
+  void fetch("/api/lock", { method: "POST", headers: { Authorization: `Bearer ${key}` }, keepalive: true }).catch(() => {});
+}
+
+function relockIfLongHidden() {
+  try {
+    // A tab the browser reloads while hidden keeps the time it was first hidden.
+    if (document.visibilityState === "hidden") {
+      if (!sessionStorage.getItem(HIDDEN_AT)) sessionStorage.setItem(HIDDEN_AT, String(Date.now()));
+      return;
+    }
+    const at = Number(sessionStorage.getItem(HIDDEN_AT));
+    sessionStorage.removeItem(HIDDEN_AT);
+    if (at && Date.now() - at > RELOCK_AFTER_MS) relock();
+  } catch {
+    // Without storage there is no session key to lock.
+  }
+}
+
+// Added on import, before usePageSessions lists again on the same event.
+if (typeof document !== "undefined") {
+  relockIfLongHidden();
+  document.addEventListener("visibilitychange", relockIfLongHidden);
+}
 
 /** The one-time code of a link QR in the address (`#link=<code>`), taken
  * off it so it isn't kept in history. */

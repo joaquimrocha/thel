@@ -1147,6 +1147,7 @@ fn router(state: Arc<Shared>) -> Router {
         .route("/action", axum::routing::post(page_action))
         .route("/attach/{id}", get(attach))
         .route("/notes/{session}", get(session_note))
+        .route("/lock", axum::routing::post(lock))
         .route(
             "/upload/{session}/{terminal}",
             axum::routing::post(upload).layer(axum::extract::DefaultBodyLimit::max(UPLOAD_MAX)),
@@ -1164,10 +1165,10 @@ fn router(state: Arc<Shared>) -> Router {
         .with_state(state)
 }
 
-/// The linked device an API call came from, and when its session key
-/// expires, for a device with a passkey.
+/// The linked device an API call came from, and for a device with a
+/// passkey, the SHA-256 in hex of the session key it used (SESSIONS).
 #[derive(Clone)]
-struct Caller(String, Option<Instant>);
+struct Caller(String, Option<String>);
 
 /// Lets an API call through only by one of this machine's names, so a site
 /// whose DNS name was pointed at this machine can't read it from the owner's
@@ -1187,7 +1188,7 @@ async fn needs_key(
     let node = if peer.local { Some(HERE_NODE) } else { peer.device.as_ref().map(|d| d.node.as_str()) };
     let caller = credential(req.headers(), req.uri()).and_then(|g| {
         session_device(g, node)
-            .map(|(id, until)| Caller(id, Some(until)))
+            .map(|id| Caller(id, Some(sha256_hex(g))))
             .or_else(|| linked_device(g, node).map(|id| Caller(id, None)))
     });
     let Some(caller) = caller else {
@@ -1247,13 +1248,28 @@ fn add_session(key: &str, device: &str, node: &str) {
     sessions.insert(sha256_hex(key), Session { device: device.into(), node: node.into(), until: Instant::now() + SESSION_FOR });
 }
 
-/// The id of the device whose session key `key` is, and when the key
-/// expires, if it is still good and comes from that device's node.
-/// Unlinking or linking the device again ends its sessions: its id changes.
-fn session_device(key: &str, node: Option<&str>) -> Option<(String, Instant)> {
+/// The id of the device whose session key `key` is, if it is still good
+/// and comes from that device's node. Unlinking or linking the device
+/// again ends its sessions: its id changes.
+fn session_device(key: &str, node: Option<&str>) -> Option<String> {
+    session_alive(&sha256_hex(key), node)
+}
+
+/// session_device by the key's hash.
+fn session_alive(hash: &str, node: Option<&str>) -> Option<String> {
     let sessions = SESSIONS.lock();
-    let s = sessions.get(&sha256_hex(key)).filter(|s| s.until > Instant::now() && Some(s.node.as_str()) == node)?;
-    DEVICES.lock().iter().any(|d| d.id == s.device && d.passkey.is_some()).then(|| (s.device.clone(), s.until))
+    let s = sessions.get(hash).filter(|s| s.until > Instant::now() && node.is_none_or(|n| s.node == n))?;
+    DEVICES.lock().iter().any(|d| d.id == s.device && d.passkey.is_some()).then(|| s.device.clone())
+}
+
+/// The page locked itself (src/mobile/api.ts): the session key it called
+/// with stops working, and terminals open with it end.
+async fn lock(State(s): State<Arc<Shared>>, axum::Extension(caller): axum::Extension<Caller>) -> StatusCode {
+    if let Some(hash) = &caller.1 {
+        SESSIONS.lock().remove(hash);
+        s.stop.send_modify(|_| {});
+    }
+    StatusCode::NO_CONTENT
 }
 
 /// The device linked from `node` with a passkey, if there is one: its id
@@ -1936,13 +1952,14 @@ async fn attach(
 }
 
 /// Why the page's terminal for `caller` must end, if it must: the server
-/// stopped, its device was unlinked, or its session key expired.
+/// stopped, its device was unlinked, or its session key expired or was
+/// locked.
 fn cut_off(stop: &watch::Receiver<bool>, caller: &Caller) -> Option<&'static str> {
     if *stop.borrow() {
         Some("thel turned off browser access.")
     } else if !is_linked(&caller.0) {
         Some("This device was unlinked in thel.")
-    } else if caller.1.is_some_and(|until| until <= Instant::now()) {
+    } else if caller.1.as_ref().is_some_and(|h| session_alive(h, None).is_none()) {
         Some("The passkey's session ended. Reload the page to unlock it again.")
     } else {
         None
@@ -2780,15 +2797,21 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
 
             let id = status().devices.into_iter().find(|d| d.name == "nPASS").unwrap().id;
             let stop = watch::channel(false).1;
-            assert_eq!(cut_off(&stop, &Caller(id.clone(), Some(Instant::now() + SESSION_FOR))), None);
-            assert!(cut_off(&stop, &Caller(id, Some(Instant::now()))).is_some(), "a terminal ends with its session");
+            let open = Caller(id, Some(sha256_hex(&session)));
+            assert_eq!(cut_off(&stop, &open), None);
             for s in SESSIONS.lock().values_mut() {
                 s.until = Instant::now();
             }
+            assert!(cut_off(&stop, &open).is_some(), "a terminal ends with its session");
             assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&session), "").await, (StatusCode::UNAUTHORIZED, "passkey".into()), "expired");
 
             let ((_, body), _) = unlock(0x05).await;
+            let locked = json(&body)["session"].as_str().unwrap().to_string();
+            let ((_, body), _) = unlock(0x05).await;
             let session = json(&body)["session"].as_str().unwrap().to_string();
+            assert_eq!(call(&app, "POST", "/api/lock", &phone, Some(&locked), "").await.0, StatusCode::NO_CONTENT);
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&locked), "").await, (StatusCode::UNAUTHORIZED, "passkey".into()), "locked");
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&session), "").await.0, StatusCode::NOT_FOUND, "another tab's");
             let linked = status().devices.into_iter().find(|d| d.name == "nPASS").unwrap();
             unlink(&linked.id).unwrap();
             assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&session), "").await, (StatusCode::UNAUTHORIZED, "link".into()));
