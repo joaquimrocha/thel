@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, GitBranch, GitMerge, MoreHorizontal, NotebookPen, Plus } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, GitBranch, GitMerge, MoreHorizontal, MoreVertical, NotebookPen, Plus } from "lucide-react";
 import { NotesScreen } from "./Notes";
 import { ago } from "@/lib/ago";
 import { Logo } from "@/components/Logo";
@@ -524,6 +524,7 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
   const session = where.t === "session" ? sessions.find((s) => s.id === where.id) : undefined;
   const title = session?.name ?? group[0]?.group?.name ?? "";
   const [creating, setCreating] = useState(false);
+  const [menu, setMenu] = useState(false);
   const place = where.t === "group" ? where.id : session ? (session.group?.key ?? `s:${session.id}`) : undefined;
 
   return (
@@ -553,11 +554,16 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
               Show inactive
             </button>
           )}
-          {current?.open && (
-            <button aria-label="New session" className="-mr-2 shrink-0 rounded p-2 active:bg-muted" onClick={() => setCreating(true)}>
-              <Plus className="h-5 w-5" />
-            </button>
-          )}
+          {current?.open &&
+            (session ? (
+              <button aria-label="Session menu" className="-mr-2 shrink-0 rounded p-2 active:bg-muted" onClick={() => setMenu(true)}>
+                <MoreVertical className="h-5 w-5" />
+              </button>
+            ) : (
+              <button aria-label="New session" className="-mr-2 shrink-0 rounded p-2 active:bg-muted" onClick={() => setCreating(true)}>
+                <Plus className="h-5 w-5" />
+              </button>
+            ))}
         </div>
         {where.t === "top" && (
           <>
@@ -589,6 +595,29 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
       ) : (
         profiles && <TopLevel sessions={sessions} showInactive={showInactive} />
       )}
+      <Dialog open={menu && !!session} onOpenChange={setMenu}>
+        <DialogContent className="max-w-sm gap-3 rounded-lg">
+          <DialogTitle className="truncate">{session?.name}</DialogTitle>
+          <div className="-mx-2 flex flex-col">
+            {[
+              { label: "New session", icon: Plus, run: () => setCreating(true) },
+              ...(session && session.id !== LOOSE ? [{ label: "Notes", icon: NotebookPen, run: () => go("n", session.id) }] : []),
+            ].map(({ label, icon: Icon, run }) => (
+              <button
+                key={label}
+                className="flex items-center gap-4 rounded px-3 py-4 text-left text-lg active:bg-muted"
+                onClick={() => {
+                  setMenu(false);
+                  run();
+                }}
+              >
+                <Icon className="h-6 w-6 shrink-0" />
+                {label}
+              </button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
       <NewSessionSheet
         open={creating}
         onOpenChange={setCreating}
@@ -790,17 +819,6 @@ function SessionTabs({
           </ul>
         </section>
       ))}
-      {canAdd && (
-        <ul className="mt-4 divide-y divide-border border-y border-border">
-          <li>
-            <button onClick={() => go("n", session.id)} className="flex w-full items-center gap-3 px-4 py-3 text-left text-sm active:bg-muted">
-              <NotebookPen className="h-4 w-4 shrink-0" />
-              <span className="flex-1">Notes</span>
-              <ChevronRight className="h-4 w-4 text-muted-foreground" />
-            </button>
-          </li>
-        </ul>
-      )}
       <TabOptions
         tab={editing}
         onClose={() => setEditing(null)}
