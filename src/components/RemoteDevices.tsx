@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { ExternalLink, MonitorSmartphone, Plus, Settings } from "lucide-react";
 import { encode } from "uqr";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Dialog,
@@ -187,17 +188,24 @@ const LINK_FOR_MS = 120_000;
  * device shows. Closing it refuses the device. */
 function LinkDialog({ open, status, onClose }: { open: boolean; status: PhoneStatus; onClose: () => void }) {
   const [tab, setTab] = useState<"device" | "here">("device");
-  const [code, setCode] = useState<string | null>(null);
+  const [code, setCode] = useState<{ code: string; passkey: boolean } | null>(null);
+  // Kept between openings: the owner's last choice for this window.
+  const [noPasskey, setNoPasskey] = useState(false);
   const [expired, setExpired] = useState(false);
   const [linked, setLinked] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const ask = status.link_request;
   const url = status.url;
+  const https = status.https_until !== null;
 
-  const newCode = () => {
+  const newCode = (passkey = https && !noPasskey) => {
     setError(null);
     setExpired(false);
-    startLink().then(setCode, (e: unknown) => setError(message(e)));
+    startLink(passkey).then((c) => setCode({ code: c, passkey }), (e: unknown) => setError(message(e)));
+  };
+  const setPasskey = (on: boolean) => {
+    setNoPasskey(!on);
+    newCode(on);
   };
 
   // Each opening starts on the device tab when other devices can reach thel.
@@ -281,23 +289,41 @@ function LinkDialog({ open, status, onClose }: { open: boolean; status: PhoneSta
                   Other devices reach thel over Tailscale. Connect it on this computer, then turn
                   browser access off and on.
                 </p>
-              ) : expired ? (
-                <p className="text-center text-muted-foreground">The code expired.</p>
               ) : (
-                code && (
-                  <div className="flex flex-col items-center gap-2 text-center">
-                    <p className="text-muted-foreground">
-                      Scan the code with the device's camera, or open the address on it and type the
-                      code.
-                    </p>
-                    <QrCode text={`${url}#link=${code}`} label="QR code to link a device" />
-                    <p className="font-mono text-2xl tracking-widest" aria-label="Link code">
-                      {code.slice(0, 4)} {code.slice(4)}
-                    </p>
-                    <UrlLink url={url} />
-                    <p className="text-xs text-muted-foreground">It works once, for two minutes.</p>
-                  </div>
-                )
+                <div className="flex flex-col gap-3">
+                  {https && (
+                    <div className="space-y-1">
+                      <label className="flex items-center gap-2">
+                        <Switch checked={!noPasskey} onCheckedChange={setPasskey} />
+                        Require a passkey
+                      </label>
+                      <p className="pl-9 text-xs text-muted-foreground">
+                        The device then opens thel with its screen lock: face, fingerprint or PIN.
+                      </p>
+                    </div>
+                  )}
+                  {expired ? (
+                    <p className="text-center text-muted-foreground">The code expired.</p>
+                  ) : (
+                    code && (
+                      <div className="flex flex-col items-center gap-2 text-center">
+                        <p className="text-muted-foreground">
+                          Scan the code with the device's camera, or open the address on it and type the
+                          code.
+                        </p>
+                        <QrCode
+                          text={`${url}#link=${code.code}${code.passkey ? "&passkey" : ""}`}
+                          label="QR code to link a device"
+                        />
+                        <p className="font-mono text-2xl tracking-widest" aria-label="Link code">
+                          {code.code.slice(0, 4)} {code.code.slice(4)}
+                        </p>
+                        <UrlLink url={url} />
+                        <p className="text-xs text-muted-foreground">It works once, for two minutes.</p>
+                      </div>
+                    )
+                  )}
+                </div>
               )}
             </TabsContent>
             <TabsContent value="here" className="flex flex-col items-center gap-3 pt-3 text-center">
@@ -331,7 +357,7 @@ function LinkDialog({ open, status, onClose }: { open: boolean; status: PhoneSta
           ) : (
             <>
               {expired && tab === "device" && (
-                <Button variant="outline" size="sm" onClick={newCode}>
+                <Button variant="outline" size="sm" onClick={() => newCode()}>
                   New code
                 </Button>
               )}

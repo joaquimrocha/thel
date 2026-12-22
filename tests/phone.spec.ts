@@ -373,6 +373,32 @@ test("the title bar counts connected devices and opens their dialog, which links
   await expect(phoneSwitch(page)).toBeChecked();
 });
 
+test("on HTTPS, a link code requires a passkey unless the switch is off", async ({ page }) => {
+  await gotoApp(page);
+  await openPhoneTab(page);
+  await phoneSwitch(page).click();
+  const linkPasskey = () => page.evaluate(() => (window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__.linkPasskey);
+  await page.getByRole("button", { name: "Link a device" }).click();
+  const dialog = page.getByRole("dialog", { name: "Link a device" });
+  await expect(dialog.getByLabel("Link code")).toBeVisible();
+  await expect(dialog.getByRole("switch", { name: "Require a passkey" })).toHaveCount(0);
+  expect(await linkPasskey()).toBe(false);
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: "Use HTTPS…" }).click();
+  await expect(page.getByText(/^HTTPS until/)).toBeVisible();
+  await page.getByRole("button", { name: "Link a device" }).click();
+  const require = dialog.getByRole("switch", { name: "Require a passkey" });
+  await expect(require).toBeChecked();
+  await expect(dialog.getByLabel("Link code")).toBeVisible();
+  expect(await linkPasskey()).toBe(true);
+  await require.click();
+  await expect.poll(linkPasskey).toBe(false);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Link a device" }).click();
+  await expect(require).not.toBeChecked();
+});
+
 test("a browser that asks to link opens the dialog without Settings", async ({ page }) => {
   await gotoApp(page);
   await openPhoneTab(page);

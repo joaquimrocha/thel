@@ -63,7 +63,8 @@ test("a device links with a passkey, then unlocks with it in a new tab", async (
     return r.fulfill({ json: { session: "s2" } });
   });
 
-  await page.goto("/mobile.html#link=12345678");
+  await page.goto("/mobile.html#link=12345678&passkey");
+  await expect(page.getByRole("button", { name: "Link without" })).toHaveCount(0);
   await page.getByRole("button", { name: "Link with a passkey" }).click();
   await expect(page.getByLabel("Match code")).toHaveText("123 456");
   expect(sent.link).toEqual({ code: "12345678", passkey: true });
@@ -152,4 +153,52 @@ test("a browser that can't make a passkey links with a key as before", async ({ 
   await page.goto("/mobile.html#link=12345678");
   await expect(page.getByLabel("Match code")).toHaveText("654 321");
   expect(body).toEqual({ code: "12345678", passkey: false });
+});
+
+test("a browser here that links again sends the key it had", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.key", "k-old"));
+  let body: unknown;
+  await page.route("**/api/**", (r) => r.fulfill({ status: 401, body: "here" }));
+  await page.route("**/link", (r) => {
+    body = r.request().postDataJSON();
+    return r.fulfill({ json: { id: "L3", code: "111222" } });
+  });
+  await page.route("**/link/L3", (r) => r.fulfill({ status: 202 }));
+  await page.goto("/mobile.html");
+  await expect(page.getByLabel("Match code")).toHaveText("111 222");
+  expect(body).toEqual({ code: "", passkey: false, old: "k-old" });
+});
+
+test("a code that takes a passkey only tells a browser that can't make one", async ({ page }) => {
+  await page.addInitScript(() => {
+    (window as unknown as { PublicKeyCredential?: unknown }).PublicKeyCredential = undefined;
+  });
+  let asked = false;
+  await page.route("**/api/**", (r) => r.fulfill({ status: 401, body: "link" }));
+  await page.route("**/link", (r) => {
+    asked = true;
+    return r.fulfill({ status: 400 });
+  });
+  await page.goto("/mobile.html#link=12345678&passkey");
+  await expect(page.getByText("thel asks this device for a passkey, which this browser can't make.", { exact: false })).toBeVisible();
+  expect(asked).toBe(false);
+});
+
+test("a typed code refused for want of a passkey offers to make one", async ({ page }) => {
+  await withAuthenticator(page);
+  await page.route("**/api/**", (r) => r.fulfill({ status: 401, body: "link" }));
+  await page.route("**/link", (r) =>
+    r.request().postDataJSON().passkey
+      ? r.fulfill({ json: { id: "L4", code: "333444", challenge: CHALLENGE } })
+      : r.fulfill({ status: 400, body: "thel asks this device for a passkey." }),
+  );
+  await page.route("**/link/L4/passkey", (r) => r.fulfill({ status: 204 }));
+  await page.route("**/link/L4", (r) => r.fulfill({ status: 202 }));
+  await page.goto("/mobile.html");
+  await page.getByLabel("Link code").fill("12345678");
+  await page.getByLabel("Link code").press("Enter");
+  await page.getByRole("button", { name: "Link without" }).click();
+  await expect(page.getByText("thel asks this device for a passkey.")).toBeVisible();
+  await page.getByRole("button", { name: "Link with a passkey" }).click();
+  await expect(page.getByLabel("Match code")).toHaveText("333 444");
 });

@@ -368,15 +368,17 @@ async fn web_stop() {
     web::stop_and_wait().await;
 }
 
-/// Starts linking a device: a one-time code for the QR (web::link_start).
+/// Starts linking a device: a one-time code for the QR, which with
+/// `passkey` takes a device with a passkey only (web::link_start).
 #[tauri::command]
-fn web_link_start() -> Result<String, String> {
+fn web_link_start(passkey: bool) -> Result<String, String> {
     #[cfg(unix)]
     {
-        web::link_start()
+        web::link_start(passkey)
     }
     #[cfg(not(unix))]
     {
+        let _ = passkey;
         Err("browser access needs the thel daemon (Linux, macOS)".into())
     }
 }

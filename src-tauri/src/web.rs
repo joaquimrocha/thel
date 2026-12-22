@@ -16,8 +16,8 @@
 //! in the phone's secure hardware, behind its screen lock (passkey_made).
 //! Such a device gets no lasting key. Each time the page opens, the phone
 //! signs a fresh challenge (passkey_signed), and thel hands it a session
-//! key good for SESSION_FOR, from that node only. The owner can require
-//! passkeys of every other device (set_require_passkey).
+//! key good for SESSION_FOR, from that node only. The owner can make a
+//! link code that takes a device with a passkey only (link_start).
 //!
 //! A connection from this computer, by loopback or by this machine's own
 //! Tailscale address, could be any local program, including a sandboxed one,
@@ -218,6 +218,8 @@ struct Linking {
     misses: u8,
     until: Instant,
     ask: Option<Ask>,
+    /// The code links a device with a passkey only.
+    passkey: bool,
 }
 
 // The code is short enough to type on a device without a camera. A device
@@ -240,6 +242,9 @@ struct Ask {
     /// owner sees the request only after.
     challenge: Option<Vec<u8>>,
     passkey: Option<Passkey>,
+    /// For a browser here that had a key: its hash, so linking replaces
+    /// that browser's own entry.
+    replaces: Option<String>,
 }
 
 // How long the QR's code works, and then how long the owner has to confirm.
@@ -497,14 +502,18 @@ fn base64url(data: &[u8]) -> String {
 /// Starts linking a device: returns a one-time code of LINK_CODE_DIGITS
 /// digits, for the page's address (`#link=<code>`, as Settings' QR shows
 /// it) or to type on the device. It works for LINK_FOR, and replaces any
-/// link in progress.
-pub fn link_start() -> Result<String, String> {
+/// link in progress. With `passkey`, the device must make a passkey, which
+/// needs HTTPS.
+pub fn link_start(passkey: bool) -> Result<String, String> {
     let running = RUNNING.lock();
-    if running.as_ref().is_none_or(|r| r.url.is_none()) {
+    let Some(r) = running.as_ref().filter(|r| r.url.is_some()) else {
         return Err("Other devices can't reach thel: turn on browser access with Tailscale connected.".into());
+    };
+    if passkey && r.https_until.is_none() {
+        return Err("A passkey needs HTTPS.".into());
     }
     let code = random_digits(LINK_CODE_DIGITS)?;
-    *LINKING.lock() = Some(Linking { code: Some(code.clone()), misses: 0, until: Instant::now() + LINK_FOR, ask: None });
+    *LINKING.lock() = Some(Linking { code: Some(code.clone()), misses: 0, until: Instant::now() + LINK_FOR, ask: None, passkey });
     Ok(code)
 }
 
@@ -517,7 +526,8 @@ fn random_digits(n: usize) -> Result<String, String> {
 /// Links the device that asked (WebStatus.link_request) if its match code
 /// is still `code`, the one the owner checked: saves its key's hash, and
 /// hands the key to the device when it next asks. A device that links
-/// again, e.g. from a new address of the page, replaces its old entry.
+/// again, e.g. from a new address of the page, replaces its old entry; a
+/// browser here only when it sent its old key.
 pub fn link_confirm(code: &str) -> Result<(), String> {
     let running = RUNNING.lock();
     let r = running.as_ref().ok_or("Browser access is off.")?;
@@ -545,8 +555,9 @@ pub fn link_confirm(code: &str) -> Result<(), String> {
         add_session(&key, &device.id, &device.node);
     }
     let mut devices = DEVICES.lock();
-    // Each browser here is a device of its own; another node is one device.
-    let replaced = |d: &Device| d.node == device.node && (d.node != HERE_NODE || d.name == device.name);
+    // Each browser here is a device of its own, and Chrome and Brave both
+    // say Chrome; another node is one device.
+    let replaced = |d: &Device| d.node == device.node && (d.node != HERE_NODE || ask.replaces.as_ref() == Some(&d.key_hash));
     let mut next: Vec<Device> = devices.iter().filter(|d| !replaced(d)).cloned().collect();
     next.push(device);
     save_devices(&r.dir, &next)?;
@@ -1313,6 +1324,9 @@ struct LinkRequest {
     /// Whether the device makes a passkey to open the page with.
     #[serde(default)]
     passkey: bool,
+    /// The key a browser here had, when it links again.
+    #[serde(default)]
+    old: String,
 }
 
 /// Who asks to link: another device by its Tailscale node, or a browser on
@@ -1352,11 +1366,15 @@ async fn link(
     if !local {
         let Some(l) = linking.as_mut().filter(|l| l.until > Instant::now()) else { return gone };
         if !l.code.as_ref().is_some_and(|c| same(c.as_bytes(), req.code.as_bytes())) {
-            l.misses += 1;
+            l.misses = l.misses.saturating_add(1);
             if l.misses >= LINK_MISSES {
                 l.code = None;
             }
             return gone;
+        }
+        if l.passkey && !req.passkey {
+            let why = "thel asks this device for a passkey. Link with a passkey, or turn off Require a passkey in thel and use the new code.";
+            return (StatusCode::BAD_REQUEST, why).into_response();
         }
     }
     let (Ok(id), Ok(code), Ok(challenge)) = (random_hex(16), match_code(), random_bytes(CHALLENGE_BYTES)) else {
@@ -1367,8 +1385,9 @@ async fn link(
     if let Some(c) = &challenge {
         reply["challenge"] = hex(c).into();
     }
-    let ask = Ask { id: id.clone(), name: who.name, node: who.node, code: code.clone(), key: None, challenge, passkey: None };
-    *linking = Some(Linking { code: None, misses: 0, until: Instant::now() + LINK_FOR, ask: Some(ask) });
+    let replaces = (local && !req.old.is_empty()).then(|| sha256_hex(&req.old));
+    let ask = Ask { id: id.clone(), name: who.name, node: who.node, code: code.clone(), key: None, challenge, passkey: None, replaces };
+    *linking = Some(Linking { code: None, misses: 0, until: Instant::now() + LINK_FOR, ask: Some(ask), passkey: req.passkey });
     Json(reply).into_response()
 }
 
@@ -1448,8 +1467,12 @@ async fn link_passkey(
     };
     match passkey_made(&new, &challenge, origin, &tailnet.host) {
         Ok(passkey) => {
-            if let Some(ask) = linking.as_mut().and_then(|l| l.ask.as_mut()) {
-                ask.passkey = Some(passkey);
+            if let Some(l) = linking.as_mut() {
+                // The owner gets the full time to confirm from when it shows.
+                l.until = Instant::now() + LINK_FOR;
+                if let Some(ask) = l.ask.as_mut() {
+                    ask.passkey = Some(passkey);
+                }
             }
             StatusCode::NO_CONTENT.into_response()
         }
@@ -2319,7 +2342,8 @@ mod tests {
         });
         let (phone, other) = (device("nLINK"), device("nLINK-OTHER"));
         rt().block_on(async {
-            let code = link_start().unwrap();
+            assert!(link_start(true).is_err(), "a passkey needs HTTPS");
+            let code = link_start(false).unwrap();
             assert_eq!(code.len(), LINK_CODE_DIGITS);
             assert!(code.bytes().all(|b| b.is_ascii_digit()), "{code}");
             assert_eq!(call(&app, "POST", "/link", &phone, None, r#"{"code":"wrong"}"#).await.0, StatusCode::GONE);
@@ -2349,7 +2373,7 @@ mod tests {
             assert_eq!(std::fs::metadata(dir.join(DEVICES_FILE)).unwrap().permissions().mode() & 0o777, 0o600);
 
             // Linking again from the same device replaces its entry.
-            let again = link_start().unwrap();
+            let again = link_start(false).unwrap();
             let (_, body) = call(&app, "POST", "/link", &phone, None, &format!(r#"{{"code":"{again}"}}"#)).await;
             let id2 = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string();
             link_confirm(&status().link_request.unwrap().code).unwrap();
@@ -2377,10 +2401,10 @@ mod tests {
         let state = shared();
         let app = router(state.clone());
         *RUNNING.lock() = Some(Running { url: None, https_until: None, local_url: String::new(), state, dir: dir.clone(), tasks: Vec::new() });
-        let link = |agent: &'static str| {
+        let link = |agent: &'static str, req: String| {
             let app = app.clone();
             async move {
-                let (st, body) = call_from(&app, agent, "POST", "/link", &Peer::HERE, None, "{}").await;
+                let (st, body) = call_from(&app, agent, "POST", "/link", &Peer::HERE, None, &req).await;
                 assert_eq!(st, StatusCode::OK, "{body}");
                 let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string();
                 let name = status().link_request.unwrap().name;
@@ -2396,7 +2420,7 @@ mod tests {
             n
         };
         rt().block_on(async {
-            let (name, firefox) = link("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0").await;
+            let (name, firefox) = link("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", "{}".into()).await;
             assert_eq!(name, "Firefox on this computer");
             let is_connected = || status().devices.iter().any(|d| d.name == "Firefox on this computer" && d.connected);
             assert!(!is_connected(), "linked but not using the page yet");
@@ -2409,12 +2433,19 @@ mod tests {
             drop(open);
             assert!(!is_connected());
             assert_eq!(call(&app, "GET", "/api/not-a-route", &device("nHERE"), Some(&firefox), "").await.0, StatusCode::UNAUTHORIZED);
-            let (_, _edge) = link("Mozilla/5.0 Chrome/140.0 Safari/537.36 Edg/140.0").await;
+            let (_, _edge) = link("Mozilla/5.0 Chrome/140.0 Safari/537.36 Edg/140.0", "{}".into()).await;
             assert_eq!(names(), ["Edge on this computer", "Firefox on this computer"]);
-            let (_, again) = link("Mozilla/5.0 Firefox/141.0").await;
-            assert_eq!(names(), ["Edge on this computer", "Firefox on this computer"], "the same browser replaces its entry");
-            assert_eq!(call(&app, "GET", "/api/not-a-route", &Peer::HERE, Some(&firefox), "").await.0, StatusCode::UNAUTHORIZED);
-            assert_ne!(call(&app, "GET", "/api/not-a-route", &Peer::HERE, Some(&again), "").await.0, StatusCode::UNAUTHORIZED);
+            let works = |key: String| {
+                let app = app.clone();
+                async move { call(&app, "GET", "/api/not-a-route", &Peer::HERE, Some(&key), "").await.0 != StatusCode::UNAUTHORIZED }
+            };
+            let (_, other) = link("Mozilla/5.0 Firefox/141.0", "{}".into()).await;
+            let firefoxes = ["Edge on this computer", "Firefox on this computer", "Firefox on this computer"];
+            assert_eq!(names(), firefoxes, "another profile of the same browser is a device of its own");
+            assert!(works(firefox.clone()).await && works(other.clone()).await);
+            let (_, again) = link("Mozilla/5.0 Firefox/141.0", format!(r#"{{"old":"{firefox}"}}"#)).await;
+            assert_eq!(names(), firefoxes, "a browser that links again replaces its own entry");
+            assert!(!works(firefox).await && works(again).await && works(other).await);
         });
         DEVICES.lock().clear();
         *RUNNING.lock() = None;
@@ -2426,7 +2457,7 @@ mod tests {
         let _one = LINK_TESTS.lock();
         let state = shared();
         let app = router(state.clone());
-        *LINKING.lock() = Some(Linking { code: Some("12345678".into()), misses: 0, until: Instant::now() + LINK_FOR, ask: None });
+        *LINKING.lock() = Some(Linking { code: Some("12345678".into()), misses: 0, until: Instant::now() + LINK_FOR, ask: None, passkey: false });
         rt().block_on(async {
             for _ in 0..LINK_MISSES {
                 assert_eq!(call(&app, "POST", "/link", &device("nGUESS"), None, r#"{"code":"00000000"}"#).await.0, StatusCode::GONE);
@@ -2765,7 +2796,9 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
         let (phone, other) = (device("nPASS"), device("nPASS-OTHER"));
         let authenticator = Phone::new();
         rt().block_on(async {
-            let code = link_start().unwrap();
+            let code = link_start(true).unwrap();
+            let without = call(&app, "POST", "/link", &phone, None, &format!(r#"{{"code":"{code}"}}"#)).await;
+            assert_eq!(without.0, StatusCode::BAD_REQUEST, "this code takes a passkey only");
             let (st, body) = call(&app, "POST", "/link", &phone, None, &format!(r#"{{"code":"{code}","passkey":true}}"#)).await;
             assert_eq!(st, StatusCode::OK, "{body}");
             let asked = json(&body);
@@ -2865,7 +2898,7 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
         let _one = LINK_TESTS.lock();
         let app = router(shared());
         rt().block_on(async {
-            *LINKING.lock() = Some(Linking { code: Some("12345678".into()), misses: 0, until: Instant::now() + LINK_FOR, ask: None });
+            *LINKING.lock() = Some(Linking { code: Some("12345678".into()), misses: 0, until: Instant::now() + LINK_FOR, ask: None, passkey: false });
             let asked = call(&app, "POST", "/link", &device("nHTTP"), None, r#"{"code":"12345678","passkey":true}"#).await;
             assert_eq!(asked.0, StatusCode::BAD_REQUEST, "plain HTTP");
             assert_eq!(call(&app, "POST", "/link", &Peer::HERE, None, r#"{"passkey":true}"#).await.0, StatusCode::BAD_REQUEST);

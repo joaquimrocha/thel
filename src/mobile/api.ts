@@ -85,13 +85,22 @@ if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", relockIfLongHidden);
 }
 
-/** The one-time code of a link QR in the address (`#link=<code>`), taken
- * off it so it isn't kept in history. */
-export function takeLinkCode(): string | null {
-  const m = location.hash.match(/^#link=(\d+)$/);
+/** A one-time code to link with, and whether thel made it for a device
+ * with a passkey only, as a link QR says. thel checks that itself: this
+ * only spares the page a choice it would refuse. */
+export interface LinkCode {
+  code: string;
+  passkey: boolean;
+}
+
+/** The link code of a link QR in the address (`#link=<code>`, then
+ * `&passkey` when it takes a passkey only), taken off it so it isn't kept
+ * in history. */
+export function takeLinkCode(): LinkCode | null {
+  const m = location.hash.match(/^#link=(\d+)(&passkey)?$/);
   if (!m) return null;
   history.replaceState(null, "", location.pathname + location.search);
-  return m[1];
+  return { code: m[1], passkey: !!m[2] };
 }
 
 // Taken before the page's first render reads the hash as a route.
@@ -308,7 +317,8 @@ export function linkDevice(code: string, passkey = false): Linking {
     const r = await fetch("/link", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ code, passkey }),
+      // A browser here that links again replaces its own entry only.
+      body: JSON.stringify({ code, passkey, old: code ? undefined : (deviceKey() ?? undefined) }),
     });
     if (r.status === 403) throw new Error("Link this device from the device itself, not from thel's computer.");
     if (!r.ok) throw new Error(await r.text());

@@ -101,7 +101,8 @@ export function MobileApp() {
   if (linking)
     return (
       <LinkScreen
-        code={linking}
+        code={linking.code}
+        passkeyOnly={linking.passkey}
         onDone={() => {
           setLinking(null);
           page.retry();
@@ -109,7 +110,7 @@ export function MobileApp() {
       />
     );
   if (page.need === "here") return <LinkScreen code="" onDone={page.retry} />;
-  if (page.need === "link") return <NotLinked onCode={setLinking} />;
+  if (page.need === "link") return <NotLinked onCode={(code) => setLinking({ code, passkey: false })} />;
   if (page.need === "passkey") return <UnlockScreen onDone={page.retry} />;
   if (wide) return <DesktopApp page={page} />;
   if (where.t === "notes") {
@@ -174,15 +175,24 @@ const SCREEN = "mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-3 bg
  * computer with none (""): shows the match code to check in thel's window,
  * and waits for the user to confirm there. On HTTPS, a device may link
  * with a passkey instead of a lasting key. */
-function LinkScreen({ code, onDone }: { code: string; onDone: () => void }) {
+function LinkScreen({ code, passkeyOnly = false, onDone }: { code: string; passkeyOnly?: boolean; onDone: () => void }) {
   // null while it checks whether this device can make a passkey.
   const [mode, setMode] = useState<"choose" | "key" | "passkey" | null>(code ? null : "key");
+  const [canPasskey, setCanPasskey] = useState(false);
   const [match, setMatch] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState<(() => void) | null>(null);
   const fail = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
   useEffect(() => {
-    if (mode === null) void passkeysWork().then((ok) => setMode(ok ? "choose" : "key"));
+    if (mode === null)
+      void passkeysWork().then((ok) => {
+        setCanPasskey(ok);
+        if (ok || !passkeyOnly) setMode(ok ? "choose" : "key");
+        else
+          setError(
+            "thel asks this device for a passkey, which this browser can't make. In thel, turn off Require a passkey and use the new code.",
+          );
+      });
     // eslint-disable-next-line react-hooks/exhaustive-deps -- once
   }, []);
   useEffect(() => {
@@ -225,6 +235,17 @@ function LinkScreen({ code, onDone }: { code: string; onDone: () => void }) {
               Make the passkey
             </button>
           )}
+          {canPasskey && mode === "key" && (
+            <button
+              className="rounded bg-primary px-3 py-2 text-primary-foreground"
+              onClick={() => {
+                setError(null);
+                withPasskey();
+              }}
+            >
+              Link with a passkey
+            </button>
+          )}
           {!code && (
             <button className="rounded bg-primary px-3 py-2 text-primary-foreground" onClick={() => location.reload()}>
               Ask again
@@ -247,9 +268,11 @@ function LinkScreen({ code, onDone }: { code: string; onDone: () => void }) {
           <button className="rounded bg-primary px-3 py-2 text-primary-foreground" onClick={withPasskey}>
             Link with a passkey
           </button>
-          <button className="rounded border border-border px-3 py-2" onClick={() => setMode("key")}>
-            Link without
-          </button>
+          {!passkeyOnly && (
+            <button className="rounded border border-border px-3 py-2" onClick={() => setMode("key")}>
+              Link without
+            </button>
+          )}
         </>
       ) : (
         <p className="text-muted-foreground">{mode === "passkey" ? "Making the passkey…" : "Asking thel…"}</p>
