@@ -652,6 +652,11 @@ enum Command {
     SessionCli {
         enabled: bool,
     },
+    /// The client's user is back at tab `id`: the tab takes the client's size,
+    /// as when it types there.
+    Use {
+        id: String,
+    },
     /// `thel attach`: subscribe to a running tab at the client's size. Unlike
     /// Open, an unknown id is an Error, never a new tab.
     Attach {
@@ -685,6 +690,9 @@ enum Event {
     // The tab became idle (nothing but its shell for IDLE_AFTER) or stopped
     // being idle. Also sent on attach when the tab is idle.
     TabIdle { id: String, idle: bool },
+    // Whether the tab has this client's size, or another client's. Sent to
+    // each client that told a size, when that changes.
+    TabFit { id: String, fits: bool },
     Error { id: String, message: String },
     // A terminal started for `thel session`, for a GUI window to show.
     Adopt { adopt: Adopt },
@@ -893,6 +901,8 @@ struct Subscriber {
     /// The client's terminal size as (cols, rows), once it told one. The tab
     /// takes the size of the subscriber used last (see fit).
     size: Option<(u16, u16)>,
+    /// Whether the client was last told the tab has its size (see fit).
+    fits: Option<bool>,
 }
 
 struct TabShared {
@@ -1687,12 +1697,12 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
         }
     }
 
-    for t in daemon.tabs.lock().values() {
+    for (id, t) in daemon.tabs.lock().iter() {
         let mut sh = t.shared.lock();
         let before = sh.subscribers.len();
         sh.subscribers.retain(|s| !Arc::ptr_eq(&s.client, &client));
         if sh.subscribers.len() != before {
-            left(&t.pty, &mut sh, &client);
+            left(id, &t.pty, &mut sh, &client);
         }
     }
     daemon.watchers.lock().retain(|w| !Arc::ptr_eq(w, &client));
@@ -1726,6 +1736,7 @@ fn refuse(cmd: Command, client: &Arc<Client>) {
         Command::Attach { id, .. } => control_json(&Event::Error { id, message }),
         Command::Terminals => control_json(&TerminalsReply { terminals: Vec::new(), error: Some(message) }),
         Command::Resize { .. }
+        | Command::Use { .. }
         | Command::Detach { .. }
         | Command::Kill { .. }
         | Command::Notify { .. }
@@ -1791,6 +1802,7 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
             daemon.note_size(&id, size, client);
         }
         Command::Resize { id, cols, rows } => daemon.resize(&id, cols, rows, client),
+        Command::Use { id } => daemon.typed(&id, client),
         Command::Detach { id } => daemon.detach(&id, client),
         Command::Kill { id } => daemon.kill(&id),
         Command::Notify { id, message, turn } => daemon.notify_tab(&id, message, turn),
@@ -1886,7 +1898,7 @@ fn subscriber<'a>(sh: &'a mut TabShared, client: &Arc<Client>) -> &'a mut Subscr
     match sh.subscribers.iter().position(|s| Arc::ptr_eq(&s.client, client)) {
         Some(i) => &mut sh.subscribers[i],
         None => {
-            sh.subscribers.push(Subscriber { client: client.clone(), count: 0, size: None });
+            sh.subscribers.push(Subscriber { client: client.clone(), count: 0, size: None, fits: None });
             sh.subscribers.last_mut().expect("just pushed")
         }
     }
@@ -1902,13 +1914,22 @@ fn subscribed<'a>(sh: &'a mut TabShared, client: &Arc<Client>) -> Option<&'a mut
 /// client is used when it shows the tab or types into it; resizing doesn't
 /// count, so a layout change in one window can't take the tab from another.
 /// Once that client leaves, the smallest of the others, so each shows it whole.
-fn fit(pty: &Pty, sh: &mut TabShared) {
+/// Each client that told a size then learns whether the tab has it.
+fn fit(id: &str, pty: &Pty, sh: &mut TabShared) {
     let latest = sh.subscribers.iter().find(|s| sh.latest == Some(Arc::as_ptr(&s.client) as usize)).and_then(|s| s.size);
     let smallest = || sh.subscribers.iter().filter_map(|s| s.size).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)));
-    let Some(size) = latest.or_else(smallest) else {
-        return;
-    };
-    set_size(pty, sh, size);
+    if let Some(size) = latest.or_else(smallest) {
+        set_size(pty, sh, size);
+    }
+    let now = sh.parser.screen().size();
+    for s in &mut sh.subscribers {
+        let Some((cols, rows)) = s.size else { continue };
+        let fits = (nz(rows), nz(cols)) == now;
+        if s.fits != Some(fits) {
+            s.fits = Some(fits);
+            s.client.enqueue(Arc::new(control_json(&Event::TabFit { id: id.to_string(), fits })));
+        }
+    }
 }
 
 /// Makes `client` the tab's latest, if it subscribes to it.
@@ -1937,14 +1958,14 @@ fn redraw_images(pty: &Pty, sh: &TabShared) {
 
 /// Forgets what `client`, which no longer subscribes to the tab, left
 /// behind: the right to answer its queries, and its size.
-fn left(pty: &Pty, sh: &mut TabShared, client: &Arc<Client>) {
+fn left(id: &str, pty: &Pty, sh: &mut TabShared, client: &Arc<Client>) {
     if sh.answerer.is_some_and(|(who, _)| who == Arc::as_ptr(client) as usize) {
         sh.answerer = None;
     }
     if sh.latest == Some(Arc::as_ptr(client) as usize) {
         sh.latest = None;
     }
-    fit(pty, sh);
+    fit(id, pty, sh);
 }
 
 /// A foreground command is running when the tab's PTY foreground process group
@@ -2103,7 +2124,7 @@ impl Daemon {
                 sh.subscribers[pos].count = sh.subscribers[pos].count.saturating_sub(1);
                 if sh.subscribers[pos].count == 0 {
                     sh.subscribers.swap_remove(pos);
-                    left(&t.pty, &mut sh, client);
+                    left(id, &t.pty, &mut sh, client);
                 }
             }
         }
@@ -2120,7 +2141,7 @@ impl Daemon {
             if size.is_some() {
                 used(&mut sh, client);
             }
-            fit(&t.pty, &mut sh);
+            fit(id, &t.pty, &mut sh);
             if size.is_some() {
                 redraw_images(&t.pty, &sh);
             }
@@ -2133,7 +2154,7 @@ impl Daemon {
             let mut sh = t.shared.lock();
             if sh.latest != Some(Arc::as_ptr(client) as usize) {
                 used(&mut sh, client);
-                fit(&t.pty, &mut sh);
+                fit(id, &t.pty, &mut sh);
             }
         }
     }
@@ -2147,7 +2168,7 @@ impl Daemon {
         if sh.ended.is_none() {
             subscriber(&mut sh, client).size = Some((cols.max(1), rows.max(1)));
             used(&mut sh, client);
-            fit(&t.pty, &mut sh);
+            fit(id, &t.pty, &mut sh);
         }
         reattach(&mut sh, id, client, Replay::Screen, (rows.max(1), cols.max(1)));
         redraw_images(&t.pty, &sh);
@@ -2238,7 +2259,7 @@ impl Daemon {
         let mut sh = t.shared.lock();
         if let Some(s) = subscribed(&mut sh, client) {
             s.size = Some(size);
-            fit(&t.pty, &mut sh);
+            fit(id, &t.pty, &mut sh);
         } else if sh.subscribers.is_empty() {
             set_size(&t.pty, &mut sh, size);
         }
@@ -3823,11 +3844,16 @@ fn bridge_over(mut cmd: std::process::Command, wait: Duration) -> Result<Bridged
     }
 }
 
-/// On a write/connection error, drop the machine's client so the next call
-/// reconnects (and locally, respawns the daemon if it died).
-fn on_client_error(machine: Machine, res: Result<(), String>) -> Result<(), String> {
+/// On a write/connection error, drop the machine's client `c` so the next
+/// call reconnects (and locally, respawns the daemon if it died). A newer
+/// client that already took its place stays.
+fn on_client_error(machine: Machine, c: &Arc<DaemonClient>, res: Result<(), String>) -> Result<(), String> {
     if res.is_err() {
-        *client_cell(machine).lock() = None;
+        let cell = client_cell(machine);
+        let mut g = cell.lock();
+        if g.as_ref().is_some_and(|now| Arc::ptr_eq(now, c)) {
+            *g = None;
+        }
     }
     res
 }
@@ -3859,12 +3885,12 @@ pub fn open(opts: &CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> 
     if res.is_err() {
         c.routes.lock().remove(&opts.id);
     }
-    on_client_error(machine, res)
+    on_client_error(machine, &c, res)
 }
 
 pub fn input(machine: Machine, id: &str, data: &[u8]) -> Result<(), String> {
     let c = client_in_use(machine)?;
-    on_client_error(machine, c.send_frame(INPUT, &id_payload(id, data)))
+    on_client_error(machine, &c, c.send_frame(INPUT, &id_payload(id, data)))
 }
 
 pub fn resize(machine: Machine, id: &str, cols: u16, rows: u16) -> Result<(), String> {
@@ -3874,7 +3900,15 @@ pub fn resize(machine: Machine, id: &str, cols: u16, rows: u16) -> Result<(), St
         cols,
         rows,
     };
-    on_client_error(machine, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
+    on_client_error(machine, &c, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
+}
+
+/// The user is back at tab `id` in this window, which gives the tab the
+/// window's size again.
+pub fn use_size(machine: Machine, id: &str) -> Result<(), String> {
+    let c = client_in_use(machine)?;
+    let cmd = Command::Use { id: id.to_string() };
+    on_client_error(machine, &c, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
 }
 
 /// Stop receiving a tab's output but leave it running (pane unmount / app quit).
@@ -3882,7 +3916,7 @@ pub fn detach(machine: Machine, id: &str) -> Result<(), String> {
     let c = client_in_use(machine)?;
     c.routes.lock().remove(id);
     let cmd = Command::Detach { id: id.to_string() };
-    on_client_error(machine, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
+    on_client_error(machine, &c, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
 }
 
 /// Terminate a tab's process and forget it (the user closed the tab, or the
@@ -3906,7 +3940,7 @@ pub fn kill(machine: Machine, id: &str) -> Result<(), String> {
         (Ok(()), Some(m)) => kill_sent(m, id),
         _ => {}
     }
-    on_client_error(machine, sent)
+    on_client_error(machine, &c, sent)
 }
 
 /// Connect, handshake, send one command. A short-lived connection of its own
@@ -4049,7 +4083,7 @@ fn session_event(name: &'static str, payload: impl Serialize) {
 /// Sends `cmd` on the GUI's connection.
 fn send_command(cmd: &Command) -> Result<(), String> {
     let c = client(None)?;
-    on_client_error(None, c.send_frame(CONTROL, &serde_json::to_vec(cmd).unwrap_or_default()))
+    on_client_error(None, &c, c.send_frame(CONTROL, &serde_json::to_vec(cmd).unwrap_or_default()))
 }
 
 /// Has the daemon send this GUI `thel session` events: every terminal started
@@ -4078,7 +4112,7 @@ pub fn report_sessions(window: String, sessions: Vec<DirSession>) -> Result<(), 
     replay.directory.insert(window.clone(), sessions.clone());
     let res = c.send_frame(CONTROL, &serde_json::to_vec(&Command::Directory { window, sessions }).unwrap_or_default());
     drop(replay);
-    on_client_error(None, res)
+    on_client_error(None, &c, res)
 }
 
 /// Tells the daemon whether programs in the tabs may use `thel session`.
@@ -4091,7 +4125,7 @@ pub fn allow_session_cli(enabled: bool) -> Result<(), String> {
     drop(replay);
     // It says what programs may do, so a failed send reconnects now, which
     // sends it again, rather than with whatever the GUI sends next.
-    on_client_error(None, res).or_else(|e| client(None).map(drop).map_err(|_| e))
+    on_client_error(None, &c, res).or_else(|e| client(None).map(drop).map_err(|_| e))
 }
 
 /// Send a `thel session` request and wait for the daemon's answer.
@@ -4145,6 +4179,8 @@ pub enum AttachEvent {
     Exited(Option<i32>),
     /// The daemon refused the attach, e.g. for an id it doesn't run.
     Error(String),
+    /// Whether the tab has this client's size, or another client's.
+    Fit(bool),
 }
 
 /// Subscribes to running tab `id` at `cols` x `rows`. Never starts a daemon.
@@ -4162,6 +4198,12 @@ impl Attached {
     /// Tells the daemon this client's new size; see fit for how it counts.
     pub fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
         let cmd = Command::Resize { id: self.id.clone(), cols, rows };
+        write_frame(&mut self.stream, CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default())
+    }
+
+    /// Gives the tab this client's size again, as typing would.
+    pub fn use_size(&mut self) -> io::Result<()> {
+        let cmd = Command::Use { id: self.id.clone() };
         write_frame(&mut self.stream, CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default())
     }
 
@@ -4203,6 +4245,7 @@ impl AttachReader {
                 (CONTROL, p) => match parse_json::<Event>(&p) {
                     Some(Event::TabExited { id, code }) if id == self.id => return Ok(AttachEvent::Exited(code)),
                     Some(Event::Error { id, message }) if id == self.id => return Ok(AttachEvent::Error(message)),
+                    Some(Event::TabFit { id, fits }) if id == self.id => return Ok(AttachEvent::Fit(fits)),
                     _ => {}
                 },
                 _ => {}
@@ -4366,6 +4409,11 @@ fn client_read_loop(
                 Some(Event::TabIdle { id, idle }) => {
                     if let Some(ch) = routes.lock().get(&id) {
                         let _ = ch.send(TermMsg::Idle { idle });
+                    }
+                }
+                Some(Event::TabFit { id, fits }) => {
+                    if let Some(ch) = routes.lock().get(&id) {
+                        let _ = ch.send(TermMsg::Fit { fits });
                     }
                 }
                 Some(Event::Error { id, message }) => {
@@ -5526,6 +5574,47 @@ mod tests {
         d.kill("t");
     }
 
+    /// The next TabFit `c` hears for tab `id`, skipping output and other events.
+    fn next_fit(c: &mut UnixStream, id: &str) -> bool {
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        loop {
+            let (ty, p) = read_frame(c).expect("a TabFit in time");
+            if ty != CONTROL {
+                continue;
+            }
+            if let Some(Event::TabFit { id: tab, fits }) = parse_json::<Event>(&p) {
+                if tab == id {
+                    return fits;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_client_hears_whether_the_tab_has_its_size_and_can_take_it_back() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
+        let mut pane = connect(&d);
+        open_pane(&mut pane, "t", 120, 40);
+        assert!(next_fit(&mut pane, "t"));
+        let mut phone = connect(&d);
+        send(&mut phone, &Command::Attach { id: "t".into(), cols: 50, rows: 20 });
+        assert!(next_fit(&mut phone, "t"));
+        assert!(!next_fit(&mut pane, "t"));
+        // Coming back to the window takes the size without a key.
+        send(&mut pane, &Command::Use { id: "t".into() });
+        assert!(next_fit(&mut pane, "t"));
+        assert!(!next_fit(&mut phone, "t"));
+        assert_eq!(size_of(&d, "t"), (40, 120));
+        send(&mut phone, &Command::Use { id: "t".into() });
+        assert!(next_fit(&mut phone, "t"));
+        assert!(!next_fit(&mut pane, "t"));
+        phone.shutdown(Shutdown::Both).unwrap();
+        assert!(next_fit(&mut pane, "t"));
+        d.kill("t");
+    }
+
     #[test]
     fn a_window_that_stops_showing_a_tab_stops_sizing_it() {
         let d = Daemon::new();
@@ -5692,6 +5781,7 @@ mod tests {
             client: client.clone(),
             count: 1,
             size: None,
+            fits: None,
         });
         assert_eq!(sh.subscribers.len(), 1);
         assert_eq!(sh.subscribers[0].count, 1);

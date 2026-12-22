@@ -69,7 +69,6 @@ pub struct WebStatus {
     pub url: Option<String>,
     /// The address for a browser on this computer, while it is on.
     pub local_url: Option<String>,
-    /// What a browser on this computer must enter, while it is on.
     /// Why the last start failed, or why other devices can't reach it.
     pub error: Option<String>,
     /// When the HTTPS certificate expires, in seconds since the epoch, while
@@ -1687,7 +1686,6 @@ fn from_this_page(headers: &HeaderMap, tailnet: Option<&Tailnet>, local: bool) -
         && (origin == format!("http://{authority}") || origin == format!("https://{authority}"))
 }
 
-
 /// What the page shows: each open window's report, and the terminals the
 /// daemon runs, with their titles and busy states. The page puts the two
 /// together.
@@ -1957,17 +1955,25 @@ async fn asset(State(s): State<Arc<Shared>>, uri: Uri) -> Response {
         .into_response()
 }
 
+/// The page's terminal size: in the query that opens the socket, then as
+/// text whenever it changes.
 #[derive(Deserialize)]
 struct Size {
     cols: u16,
     rows: u16,
 }
 
-/// What the page sends as text: its new size.
+/// What the page sends as text to give the terminal its size again.
 #[derive(Deserialize)]
-struct Resize {
-    cols: u16,
-    rows: u16,
+struct Claim {
+    r#use: bool,
+}
+
+/// What the server sends as text while the terminal runs: whether it has
+/// the page's size, or another screen's.
+#[derive(Serialize)]
+struct Fit {
+    fits: bool,
 }
 
 /// What the server sends as text, after which it closes the socket.
@@ -2033,7 +2039,7 @@ async fn bridge(mut socket: WebSocket, id: String, size: Size, mut stop: watch::
     let (tx, mut rx) = mpsc::channel(QUEUE);
     tokio::task::spawn_blocking(move || loop {
         let ev = reader.next();
-        let more = matches!(ev, Ok(AttachEvent::Output(_)));
+        let more = matches!(ev, Ok(AttachEvent::Output(_) | AttachEvent::Fit(_)));
         if tx.blocking_send(ev).is_err() || !more {
             return;
         }
@@ -2053,6 +2059,12 @@ async fn bridge(mut socket: WebSocket, id: String, size: Size, mut stop: watch::
             ev = rx.recv() => match ev {
                 Some(Ok(AttachEvent::Output(b))) => {
                     if socket.send(Message::Binary(b.into())).await.is_err() {
+                        break;
+                    }
+                }
+                Some(Ok(AttachEvent::Fit(fits))) => {
+                    let text = serde_json::to_string(&Fit { fits }).unwrap_or_default();
+                    if socket.send(Message::Text(text.into())).await.is_err() {
                         break;
                     }
                 }
@@ -2083,8 +2095,10 @@ async fn forward(msg: Option<Result<Message, axum::Error>>, attached: &Arc<Mutex
     match msg {
         Some(Ok(Message::Binary(b))) => blocking(move || a.lock().input(&b).map_err(|e| e.to_string())).await.is_ok(),
         Some(Ok(Message::Text(t))) => {
-            if let Ok(r) = serde_json::from_str::<Resize>(&t) {
+            if let Ok(r) = serde_json::from_str::<Size>(&t) {
                 let _ = blocking(move || a.lock().resize(r.cols, r.rows).map_err(|e| e.to_string())).await;
+            } else if serde_json::from_str::<Claim>(&t).is_ok_and(|c| c.r#use) {
+                let _ = blocking(move || a.lock().use_size().map_err(|e| e.to_string())).await;
             }
             true
         }
@@ -2121,6 +2135,13 @@ mod tests {
             h.insert(*k, v.parse().unwrap());
         }
         h
+    }
+
+    #[test]
+    fn the_page_hears_whose_size_a_terminal_has_and_can_take_it() {
+        assert_eq!(serde_json::to_string(&Fit { fits: false }).unwrap(), r#"{"fits":false}"#);
+        assert!(serde_json::from_str::<Claim>(r#"{"use":true}"#).unwrap().r#use);
+        assert!(serde_json::from_str::<Size>(r#"{"use":true}"#).is_err());
     }
 
     #[test]

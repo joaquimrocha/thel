@@ -35,6 +35,9 @@ pub enum TermMsg {
     Ports { ports: Vec<ListenPort> },
     // The tab has run nothing but its shell for a while, or stopped doing so.
     Idle { idle: bool },
+    // Whether the tab has this window's size, or another client's, such as
+    // the browser page's.
+    Fit { fits: bool },
     Exit { code: Option<i32> },
     // The link to the tab's machine broke. The tab may still run there; a
     // new open reattaches it once the machine is back.
@@ -195,6 +198,18 @@ pub fn resize(machine: Option<&str>, id: &str, cols: u16, rows: u16) -> Result<(
     #[cfg(not(unix))]
     let res = {
         let _ = (machine, id, cols, rows);
+        Err(UNSUPPORTED.to_string())
+    };
+    res
+}
+
+/// Gives terminal `id` this window's size again, as typing in it would.
+pub fn use_size(machine: Option<&str>, id: &str) -> Result<(), String> {
+    #[cfg(unix)]
+    let res = crate::daemon::use_size(machine, id);
+    #[cfg(not(unix))]
+    let res = {
+        let _ = (machine, id);
         Err(UNSUPPORTED.to_string())
     };
     res

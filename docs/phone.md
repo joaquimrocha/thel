@@ -202,7 +202,9 @@ for HTTPS, gets a certificate.
 In the page, a terminal follows the same rules as
 [`thel attach`](attach.md): it takes the size of where you opened it or
 typed last, the page or the window, and one client at a time answers the
-program's terminal queries.
+program's terminal queries. A terminal sized for the other one says
+"Sized for another screen", with **Use this size**. Coming back to thel's
+window, or to the page, takes the size back on its own.
 
 ## What does not work from the page
 

@@ -15,6 +15,7 @@ import {
   createSession,
   writeSession,
   resizeSession,
+  claimSize,
   closeSession,
   openUrl,
 } from "@/lib/pty";
@@ -411,6 +412,24 @@ export const TerminalPane = memo(function TerminalPane({
   const [copyModeOn, setCopyModeOn] = useState(false);
   // The link under the pointer and where its target badge goes.
   const [link, setLink] = useState<LinkBadge | null>(null);
+  // False while another screen, such as the browser page, gave the terminal
+  // its size. Coming back to the window takes it back.
+  const [fits, setFits] = useState(true);
+  const fitsRef = useRef(fits);
+  fitsRef.current = fits;
+  useEffect(() => {
+    if (visible && !fitsRef.current) void claimSize(tab.id);
+  }, [visible, tab.id]);
+  useEffect(() => {
+    if (fits || !visible) return;
+    const back = () => void claimSize(tab.id);
+    const offFocus = onFocusGained(back);
+    window.addEventListener("pointerdown", back, { capture: true });
+    return () => {
+      offFocus();
+      window.removeEventListener("pointerdown", back, { capture: true });
+    };
+  }, [fits, visible, tab.id]);
   const linkUrl = link?.url ?? null;
   const showLink = (url: string | null, e?: MouseEvent, markdown = false) =>
     setLink(
@@ -1072,6 +1091,8 @@ export const TerminalPane = memo(function TerminalPane({
           useSessions.getState().setPorts(tab.id, msg.ports);
         } else if (msg.kind === "idle") {
           useSessions.getState().setIdle(tab.id, msg.idle);
+        } else if (msg.kind === "fit") {
+          setFits(msg.fits);
         } else if (msg.kind === "lost") {
           linkLost = true;
           activity.dispose();
@@ -1610,6 +1631,18 @@ export const TerminalPane = memo(function TerminalPane({
             data-bell-flash
             className="pointer-events-none absolute inset-0 z-10 bg-foreground opacity-0"
           />
+          {!fits && visible && !tab.exited && (
+            <div className="absolute bottom-2 right-3 z-10 flex items-center gap-2 rounded-md border border-border bg-popover/95 px-2 py-1 text-xs text-muted-foreground shadow-md">
+              Sized for another screen
+              <button
+                type="button"
+                className="rounded px-1.5 py-0.5 font-medium text-foreground hover:bg-secondary"
+                onClick={() => void claimSize(tab.id)}
+              >
+                Use this size
+              </button>
+            </div>
+          )}
           {!attached && !tab.exited && (
             <div className="pointer-events-none absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-background/80 text-muted-foreground backdrop-blur-sm">
               <Loader2 className="size-6 animate-spin text-muted-foreground/80" />

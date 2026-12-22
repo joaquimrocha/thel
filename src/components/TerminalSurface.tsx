@@ -543,6 +543,8 @@ const DaemonTerminalListener = memo(function DaemonTerminalListener({
           setPorts(terminal.id, msg.ports);
         } else if (msg.kind === "idle") {
           setIdle(terminal.id, msg.idle);
+        } else if (msg.kind === "fit") {
+          // Only a pane on screen shows whose size it has.
         } else if (msg.kind === "lost") {
           // A broken link goes quiet like an agent waiting for input.
           closed = true;

@@ -191,6 +191,10 @@ export function MobileTerminal({
   const [switching, setSwitching] = useState(false);
   const [fn, setFn] = useState(false);
   const [down, setDown] = useState<string | null>(null);
+  // False while another screen, such as thel's window, gave the terminal its
+  // size. Coming back to the page takes it back.
+  const [fits, setFits] = useState(true);
+  const claim = useRef(() => {});
   const [copied, setCopied] = useState<boolean | null>(null);
   const [fontSize, setFontSize] = useState(storedFontSize);
   // What a terminal made again, after Retry, starts with.
@@ -249,9 +253,14 @@ export function MobileTerminal({
         sock.send(JSON.stringify({ cols: t.cols, rows: t.rows }));
       };
       let end: End | null = null;
+      setFits(true);
       sock.onmessage = (e) => {
-        if (typeof e.data === "string") end = JSON.parse(e.data) as End;
-        else t.write(new Uint8Array(e.data as ArrayBuffer));
+        if (typeof e.data !== "string") t.write(new Uint8Array(e.data as ArrayBuffer));
+        else {
+          const m = JSON.parse(e.data) as End | { fits: boolean };
+          if ("fits" in m) setFits(m.fits);
+          else end = m;
+        }
       };
       sock.onclose = () => {
         if (done || ws !== sock) return;
@@ -276,6 +285,9 @@ export function MobileTerminal({
     // terminal query's reply from typed keys one message at a time.
     const raw = (data: string) => {
       if (ws?.readyState === WebSocket.OPEN) ws.send(encoder.encode(data));
+    };
+    claim.current = () => {
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ use: true }));
     };
     const ctrled = (d: string) => {
       // Focus reports come from xterm on a refocus, not from the user.
@@ -453,6 +465,24 @@ export function MobileTerminal({
   }, [selecting]);
   const appCursor = () => term.current?.modes.applicationCursorKeysMode ?? false;
 
+  useEffect(() => {
+    if (fits) return;
+    const back = () => document.visibilityState === "visible" && claim.current();
+    window.addEventListener("focus", back);
+    document.addEventListener("visibilitychange", back);
+    return () => {
+      window.removeEventListener("focus", back);
+      document.removeEventListener("visibilitychange", back);
+    };
+  }, [fits]);
+  const fitNote = !fits && !ended && (
+    <p role="status" className="absolute left-2 top-2 z-10 flex items-center gap-2 rounded bg-background/90 px-2 py-1 text-xs text-muted-foreground">
+      Sized for another screen
+      <button className="rounded border border-border px-2 py-0.5 text-foreground active:bg-muted" onClick={() => claim.current()}>
+        Use this size
+      </button>
+    </p>
+  );
   const note = down ?? uploadNote;
   const downNote = note && !ended && (
     <p role="status" className="absolute right-2 top-2 rounded bg-background/90 px-2 py-1 text-xs text-muted-foreground" onClick={() => setUploadNote(null)}>
@@ -496,6 +526,7 @@ export function MobileTerminal({
       >
         <div ref={box} className="absolute inset-0 p-1" />
         {downNote}
+        {fitNote}
         {endedBox}
       </div>
     );
@@ -585,6 +616,7 @@ export function MobileTerminal({
           </pre>
         )}
         {downNote}
+        {fitNote}
         {endedBox}
         {scrolledUp && !selecting && (
           <button

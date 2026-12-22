@@ -5,6 +5,8 @@ export interface MockConfig {
   writes?: string[];
   // The same, by terminal id.
   writesTo?: Record<string, string>;
+  // Terminals whose size the window took back (use_session_size).
+  claims?: string[];
   // Text on the mock clipboard.
   clipboard?: string;
   // navigator.platform this page reports, e.g. "MacIntel" for the macOS UI
@@ -241,6 +243,9 @@ function install(config: MockConfig) {
         return m.tailnet;
       case "clipboard_files":
         return [];
+      case "use_session_size":
+        (m.claims ??= []).push(args.id as string);
+        return null;
       case "write_session":
         (m.writes ??= []).push(args.data as string);
         (m.writesTo ??= {})[args.id as string] =
@@ -734,6 +739,12 @@ function install(config: MockConfig) {
     __agentNotifyById: (id: string, event: string, message: string) => {
       const send = termChannels.get(id);
       send?.({ kind: "notify", message, event });
+      return !!send;
+    },
+    // Whether a terminal has this window's size, as the daemon tells it.
+    __fitTerminalById: (id: string, fits: boolean) => {
+      const send = termChannels.get(id);
+      send?.({ kind: "fit", fits });
       return !!send;
     },
     // The daemon's pushed idle state for one terminal.
