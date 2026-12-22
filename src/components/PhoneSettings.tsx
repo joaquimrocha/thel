@@ -46,10 +46,10 @@ export function PhoneSettings() {
       <div className="space-y-1">
         <label className="flex items-center gap-2">
           <Switch checked={on} onCheckedChange={(v) => void toggle(v)} />
-          Open thel in a web browser
+          Allow remote access to this thel
         </label>
         <p className="pl-9 text-xs text-muted-foreground">
-          Your sessions in a browser, on your devices over Tailscale and on this computer.{" "}
+          Linked devices on your Tailscale network, and browsers on this computer, can open your sessions.{" "}
           <button
             className="underline underline-offset-2 hover:text-foreground"
             onClick={() => void openUrl("https://github.com/joaquimrocha/thel/blob/main/docs/phone.md")}

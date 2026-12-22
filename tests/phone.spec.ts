@@ -8,7 +8,7 @@ async function openPhoneTab(page: Page) {
 }
 
 const phoneSwitch = (page: Page) =>
-  page.getByRole("switch", { name: "Open thel in a web browser" });
+  page.getByRole("switch", { name: "Allow remote access to this thel" });
 
 test("turning phone access on shows its settings, and off hides them", async ({ page }) => {
   await gotoApp(page, { phone: { url: "http://box.tail.ts.net:7339/" } });
