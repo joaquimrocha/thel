@@ -124,7 +124,9 @@ machine's name, and the request shows in thel only after that, marked
   hours, from that Tailscale device only, while the tab lives. Turning
   browser access off ends them all.
 - A tab that comes back after 15 minutes in the background locks: thel
-  ends its session key, and the page asks to unlock again.
+  ends its session key, and the page asks to unlock again. thel also ends
+  any session key unused for 15 minutes, so it stops working even if the
+  page never comes back to say so.
 - A copy of the browser's data is no use after that, and someone holding
   the unlocked phone still needs its lock.
 - iCloud Keychain and Google Password Manager sync passkeys to your other

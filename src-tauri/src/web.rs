@@ -34,7 +34,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as FsPath, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, Path, Query, State};
@@ -1186,7 +1186,7 @@ async fn needs_key(
         return StatusCode::FORBIDDEN.into_response();
     }
     let node = if peer.local { Some(HERE_NODE) } else { peer.device.as_ref().map(|d| d.node.as_str()) };
-    let caller = credential(req.headers(), req.uri()).and_then(|g| {
+    let caller = node.zip(credential(req.headers(), req.uri())).and_then(|(node, g)| {
         session_device(g, node)
             .map(|id| Caller(id, Some(sha256_hex(g))))
             .or_else(|| linked_device(g, node).map(|id| Caller(id, None)))
@@ -1216,12 +1216,12 @@ fn credential<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> {
 
 /// The id of the linked device with `key`, if it linked from `node`. A
 /// device with a passkey has no such key: it uses session keys.
-fn linked_device(key: &str, node: Option<&str>) -> Option<String> {
+fn linked_device(key: &str, node: &str) -> Option<String> {
     let hash = sha256_hex(key);
     DEVICES
         .lock()
         .iter()
-        .find(|d| d.passkey.is_none() && same(d.key_hash.as_bytes(), hash.as_bytes()) && Some(d.node.as_str()) == node)
+        .find(|d| d.passkey.is_none() && same(d.key_hash.as_bytes(), hash.as_bytes()) && d.node == node)
         .map(|d| d.id.clone())
 }
 
@@ -1230,7 +1230,10 @@ fn linked_device(key: &str, node: Option<&str>) -> Option<String> {
 struct Session {
     device: String,
     node: String,
-    until: Instant,
+    /// Wall clock, unlike Instant, so time the machine sleeps counts.
+    until: SystemTime,
+    /// When the page last called with it.
+    used: SystemTime,
 }
 
 /// The session keys, by their SHA-256 in hex. In memory only: a restart of
@@ -1242,24 +1245,45 @@ static SESSIONS: Mutex<std::collections::BTreeMap<String, Session>> = Mutex::new
 // tab or app launch asks for the passkey anyway.
 const SESSION_FOR: Duration = Duration::from_secs(12 * 3600);
 
+// A session key unused this long stops working. A visible page lists the
+// sessions every few seconds and a hidden one stops, so this ends the key
+// of a tab left in the background, as the page's own relock does, even
+// when the page can't tell thel.
+const SESSION_IDLE: Duration = Duration::from_secs(15 * 60);
+
 fn add_session(key: &str, device: &str, node: &str) {
     let mut sessions = SESSIONS.lock();
-    sessions.retain(|_, s| s.until > Instant::now());
-    sessions.insert(sha256_hex(key), Session { device: device.into(), node: node.into(), until: Instant::now() + SESSION_FOR });
+    let now = SystemTime::now();
+    sessions.retain(|_, s| s.until > now);
+    sessions.insert(sha256_hex(key), Session { device: device.into(), node: node.into(), until: now + SESSION_FOR, used: now });
 }
 
 /// The id of the device whose session key `key` is, if it is still good
-/// and comes from that device's node. Unlinking or linking the device
-/// again ends its sessions: its id changes.
-fn session_device(key: &str, node: Option<&str>) -> Option<String> {
-    session_alive(&sha256_hex(key), node)
+/// and comes from that device's node, and marks the key used. Unlinking
+/// or linking the device again ends its sessions: its id changes.
+fn session_device(key: &str, node: &str) -> Option<String> {
+    let hash = sha256_hex(key);
+    let (id, from) = session_alive(&hash)?;
+    if from != node {
+        return None;
+    }
+    if let Some(s) = SESSIONS.lock().get_mut(&hash) {
+        s.used = SystemTime::now();
+    }
+    Some(id)
 }
 
-/// session_device by the key's hash.
-fn session_alive(hash: &str, node: Option<&str>) -> Option<String> {
+/// The device and node of the session key with hash `hash`, while it is
+/// good. Its node is the caller's to check.
+fn session_alive(hash: &str) -> Option<(String, String)> {
     let sessions = SESSIONS.lock();
-    let s = sessions.get(hash).filter(|s| s.until > Instant::now() && node.is_none_or(|n| s.node == n))?;
-    DEVICES.lock().iter().any(|d| d.id == s.device && d.passkey.is_some()).then(|| s.device.clone())
+    let now = SystemTime::now();
+    // A clock set back before the last use counts as expired.
+    let s = sessions
+        .get(hash)
+        .filter(|s| s.until > now && now.duration_since(s.used).is_ok_and(|idle| idle < SESSION_IDLE))?;
+    let linked = DEVICES.lock().iter().any(|d| d.id == s.device && d.passkey.is_some());
+    linked.then(|| (s.device.clone(), s.node.clone()))
 }
 
 /// The page locked itself (src/mobile/api.ts): the session key it called
@@ -1959,7 +1983,7 @@ fn cut_off(stop: &watch::Receiver<bool>, caller: &Caller) -> Option<&'static str
         Some("thel turned off browser access.")
     } else if !is_linked(&caller.0) {
         Some("This device was unlinked in thel.")
-    } else if caller.1.as_ref().is_some_and(|h| session_alive(h, None).is_none()) {
+    } else if caller.1.as_ref().is_some_and(|h| session_alive(h).is_none()) {
         Some("The passkey's session ended. Reload the page to unlock it again.")
     } else {
         None
@@ -2800,10 +2824,25 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
             let open = Caller(id, Some(sha256_hex(&session)));
             assert_eq!(cut_off(&stop, &open), None);
             for s in SESSIONS.lock().values_mut() {
-                s.until = Instant::now();
+                s.until = SystemTime::now();
             }
             assert!(cut_off(&stop, &open).is_some(), "a terminal ends with its session");
             assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&session), "").await, (StatusCode::UNAUTHORIZED, "passkey".into()), "expired");
+
+            let ((_, body), _) = unlock(0x05).await;
+            let idle = json(&body)["session"].as_str().unwrap().to_string();
+            let back = |by: Duration| {
+                for s in SESSIONS.lock().values_mut() {
+                    s.used = SystemTime::now() - by;
+                }
+            };
+            back(SESSION_IDLE - Duration::from_secs(5));
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&idle), "").await.0, StatusCode::NOT_FOUND, "used just in time");
+            back(SESSION_IDLE - Duration::from_secs(5));
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&idle), "").await.0, StatusCode::NOT_FOUND, "each call counts");
+            back(SESSION_IDLE);
+            assert!(cut_off(&stop, &Caller(open.0.clone(), Some(sha256_hex(&idle)))).is_some(), "an idle key's terminal ends");
+            assert_eq!(call(&app, "GET", "/api/not-a-route", &phone, Some(&idle), "").await, (StatusCode::UNAUTHORIZED, "passkey".into()), "idle");
 
             let ((_, body), _) = unlock(0x05).await;
             let locked = json(&body)["session"].as_str().unwrap().to_string();
