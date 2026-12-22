@@ -247,6 +247,7 @@ fn session(id: &str) -> End {
                     }
                     Ok(AttachEvent::Exited(code)) => break End::Exited(code),
                     Ok(AttachEvent::Error(e)) => break End::Failed(e),
+                    Ok(AttachEvent::Fit(_)) => {}
                     Err(_) if shown => break End::Lost,
                     Err(e) => break End::Failed(e),
                 }

@@ -30,10 +30,12 @@ async function openTerminal(page: Page) {
           const lines = Array.from({ length: 200 }, (_, i) => `line ${i}\r\n`).join("");
           this.onmessage?.({ data: encoder.encode(lines).buffer });
           (w as unknown as { __out: (s: string) => void }).__out = (s) => this.onmessage?.({ data: encoder.encode(s).buffer });
+          (w as unknown as { __text: (s: string) => void }).__text = (s) => this.onmessage?.({ data: s });
         }, 0);
       }
       send(d: unknown) {
         if (d instanceof Uint8Array) w.__sent.push(decoder.decode(d));
+        else ((w as unknown as { __texts?: string[] }).__texts ??= []).push(d as string);
       }
       close() {}
     };
@@ -367,4 +369,17 @@ test("Ctrl+W deletes a word in the terminal and never closes the page", async ({
     return e.defaultPrevented;
   });
   expect(asks).toBe(true);
+});
+
+test("a terminal sized for another screen says so, and the page takes it back", async ({ page }) => {
+  await openTerminal(page);
+  const texts = () => page.evaluate(() => ((window as unknown as { __texts?: string[] }).__texts ?? []).filter((t) => t.includes("use")));
+  await page.evaluate(() => (window as unknown as { __text: (s: string) => void }).__text('{"fits":false}'));
+  await expect(page.getByText("Sized for another screen")).toBeVisible();
+  await page.getByRole("button", { name: "Use this size" }).click();
+  await expect.poll(texts).toEqual(['{"use":true}']);
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await expect.poll(texts).toHaveLength(2);
+  await page.evaluate(() => (window as unknown as { __text: (s: string) => void }).__text('{"fits":true}'));
+  await expect(page.getByText("Sized for another screen")).toHaveCount(0);
 });

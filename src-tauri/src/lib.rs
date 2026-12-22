@@ -81,6 +81,11 @@ async fn resize_session(machine: Option<String>, id: String, cols: u16, rows: u1
 }
 
 #[tauri::command]
+async fn use_session_size(machine: Option<String>, id: String) -> Result<(), String> {
+    blocking(move || pty::use_size(machine.as_deref(), &id)).await
+}
+
+#[tauri::command]
 async fn close_session(machine: Option<String>, id: String) -> Result<(), String> {
     blocking(move || pty::close(machine.as_deref(), &id)).await
 }
@@ -1190,6 +1195,7 @@ pub fn run() {
             create_session,
             write_session,
             resize_session,
+            use_session_size,
             close_session,
             terminal_status,
             live_terminals,

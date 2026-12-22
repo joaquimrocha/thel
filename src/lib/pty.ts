@@ -9,6 +9,9 @@ export type TermMsg =
   | { kind: "ports"; ports: ListenPort[] }
   // The terminal has run nothing but its shell for a while, or stopped doing so.
   | { kind: "idle"; idle: boolean }
+  // Whether the terminal has this window's size, or another screen's, such
+  // as the browser page's.
+  | { kind: "fit"; fits: boolean }
   | { kind: "exit"; code: number | null }
   // The link to the terminal's machine broke; it may still run there.
   | { kind: "lost" };
@@ -78,6 +81,12 @@ export function createSession(opts: CreateOpts, onMsg: (m: TermMsg) => void) {
 export function writeSession(id: string, data: string) {
   const machine = machineOf(id);
   return inOrder(id, () => invoke<void>("write_session", { id, data, machine }));
+}
+
+/** Gives terminal `id` this window's size again, as typing in it would. */
+export function claimSize(id: string) {
+  const machine = machineOf(id);
+  return inOrder(id, () => invoke<void>("use_session_size", { id, machine }));
 }
 
 export function resizeSession(id: string, cols: number, rows: number) {
