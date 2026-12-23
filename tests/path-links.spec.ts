@@ -1,6 +1,12 @@
 import { test, gotoApp, expect, createSession } from "./app";
 import type { Page } from "@playwright/test";
 
+// On a Mac host Chromium turns Ctrl+click into a right click and sends no
+// click, so there these run as macOS, where the app opens on Cmd+click.
+const HOST_MAC = process.platform === "darwin";
+const PLATFORM = HOST_MAC ? { platform: "MacIntel" } : {};
+const MOD = HOST_MAC ? "Meta" : "Control";
+
 function emit(page: Page, id: string, data: string) {
   return page.evaluate(
     ([id, d]) =>
@@ -15,22 +21,22 @@ const mock = (page: Page, key: string) =>
     key,
   );
 
-// Ctrl+click the start of the first row, where a cleared screen prints.
+// Ctrl+click (Cmd+click on a Mac) the start of the first row, where a cleared screen prints.
 async function ctrlClickFirstCell(page: Page, label = /^src|^~/) {
   const box = (await page.locator(".xterm-screen").first().boundingBox())!;
   await page.mouse.move(box.x + 4, box.y + 4);
   // The hover label says the link is there, so the click can't land early.
   await expect(page.getByText(label).last()).toBeVisible();
-  await page.keyboard.down("Control");
+  await page.keyboard.down(MOD);
   await page.mouse.down();
   await page.mouse.up();
-  await page.keyboard.up("Control");
+  await page.keyboard.up(MOD);
 }
 
 test("a path in output opens in the default app, from the terminal's folder", async ({
   page,
 }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   const id = await createSession(page);
   await page.evaluate(
     (id) =>
@@ -49,7 +55,7 @@ test("with an editor set, a path opens there at its line", async ({ page }) => {
   await page.addInitScript(() =>
     localStorage.setItem("thel.editorCommand", "code -g {file}:{line}:{col}"),
   );
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   const id = await createSession(page);
   await emit(page, id, "\x1b[H\x1b[2J~/notes/todo.md:4 here\r\n");
 
@@ -61,7 +67,7 @@ test("with an editor set, a path opens there at its line", async ({ page }) => {
 });
 
 test("a path that wraps over several rows opens in full", async ({ page }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   const id = await createSession(page);
   const path = `/${"dir/".repeat(150)}file.ts`;
   await emit(page, id, `\x1b[H\x1b[2J${path}\r\n`);
@@ -73,7 +79,7 @@ test("a path that wraps over several rows opens in full", async ({ page }) => {
 test("a file the backend says would run is not opened, and the toast says why", async ({
   page,
 }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   const id = await createSession(page);
   await page.evaluate(() => {
     (window as unknown as { __MOCK__: Record<string, unknown> }).__MOCK__.openUrlFails =
@@ -88,7 +94,7 @@ test("a file the backend says would run is not opened, and the toast says why", 
 test("a path resolves against the terminal's own folder when the daemon has none", async ({
   page,
 }) => {
-  await gotoApp(page);
+  await gotoApp(page, PLATFORM);
   const id = await createSession(page);
   await page.evaluate(
     (id) =>
