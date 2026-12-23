@@ -2230,7 +2230,6 @@ impl Daemon {
         }
     }
 
-    /// Types `data` into tab `id`.
     /// Queues `data` for tab `id` to read. Fails, without waiting, when the
     /// tab already holds MAX_QUEUED_KEYS it hasn't read.
     fn input(&self, id: &str, data: &[u8]) -> Result<(), String> {
@@ -3083,8 +3082,7 @@ fn tab_reader(
                     }
                 }
                 // Update authoritative state and snapshot the subscriber list
-                // under one lock; broadcast outside it. ponytail: unbounded
-                // per-client; add bounded buffers / drop policy (spec §9) later.
+                // under one lock; broadcast outside it.
                 let subs = {
                     let mut sh = shared.lock();
                     // Capture normal-screen output for scrollback; skip while on
