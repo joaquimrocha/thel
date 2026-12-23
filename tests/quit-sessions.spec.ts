@@ -146,13 +146,17 @@ test.describe("close all windows", () => {
     emitted?: { target: string; event: string; payload: unknown }[];
   };
 
+  // Close takes either key. On a Mac host Chromium turns Ctrl+click into a
+  // right click and sends no click.
+  const CLOSE_ALL = process.platform === "darwin" ? "Meta" : "Control";
+
   test("Ctrl+click on Close closes every checked window with one answer", async ({ page }) => {
     await seedOnClose(page, "ask");
     await gotoApp(page, { windows: ["profile-work", "profile-play"] });
     const id = await createSession(page);
     await closeRequestedReady(page);
 
-    await page.getByRole("button", { name: "Close", exact: true }).click({ modifiers: ["Control"] });
+    await page.getByRole("button", { name: "Close", exact: true }).click({ modifiers: [CLOSE_ALL] });
     const dialog = page.getByRole("dialog", { name: "Close all windows?" });
     const boxes = dialog.getByRole("checkbox");
     await expect(boxes).toHaveCount(3);
@@ -183,7 +187,7 @@ test.describe("close all windows", () => {
     });
     await closeRequestedReady(page);
 
-    await page.getByRole("button", { name: "Close", exact: true }).click({ modifiers: ["Control"] });
+    await page.getByRole("button", { name: "Close", exact: true }).click({ modifiers: [CLOSE_ALL] });
     const dialog = page.getByRole("dialog", { name: "Close all windows?" });
     await dialog.getByRole("listitem").filter({ hasText: "play" }).getByRole("checkbox").click();
     await dialog.getByRole("button", { name: "Keep running" }).click();
