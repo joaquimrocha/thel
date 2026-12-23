@@ -1,18 +1,15 @@
-import { test, gotoApp, expect } from "./app";
+import { test, gotoApp, createSession, expect } from "./app";
 import type { Page } from "@playwright/test";
 
 interface MockWindow {
   __TAURI_INTERNALS__: { __emitTerminal(index: number, data: string): void };
   __MOCK__: { writes?: string[] };
+  __AUTOMATION__: { terminals(): Record<string, string> };
 }
 
 async function openTerminal(page: Page, clipboard: string) {
   await gotoApp(page, { clipboard });
-  await page.keyboard.press("Control+Shift+N");
-  const create = page.getByRole("button", { name: "Create session" });
-  await expect(create).toBeEnabled();
-  await create.click();
-  await expect(page.locator(".xterm-helper-textarea")).toBeFocused();
+  await createSession(page);
 }
 
 const written = (page: Page) =>
@@ -55,8 +52,12 @@ test("a single line pastes without asking", async ({ page }) => {
 test("bracketed paste mode skips the prompt", async ({ page }) => {
   await openTerminal(page, "one\ntwo\n");
   await page.evaluate(() =>
-    (window as never as MockWindow).__TAURI_INTERNALS__.__emitTerminal(0, "\x1b[?2004h"),
+    (window as never as MockWindow).__TAURI_INTERNALS__.__emitTerminal(0, "\x1b[?2004hready"),
   );
+  // xterm parses output a beat later; the text says the mode is on.
+  await expect
+    .poll(() => page.evaluate(() => Object.values((window as never as MockWindow).__AUTOMATION__.terminals())[0]))
+    .toContain("ready");
   await page.keyboard.press("Control+Shift+V");
   await expect.poll(() => written(page)).toContain("\x1b[200~one");
   await expect(prompt(page)).toBeHidden();
