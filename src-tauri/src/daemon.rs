@@ -1575,20 +1575,32 @@ fn bind_socket(sock: &Path) -> Option<UnixListener> {
 }
 
 fn handle_client(stream: UnixStream, daemon: Arc<Daemon>) {
-    // Count the client (and bump the generation) immediately, before the
-    // handshake, so a connection cancels any pending idle-exit grace right away.
-    // Otherwise the 45s grace could fire mid-handshake and drop the client. The
-    // matching decrement + reschedule run here regardless of how serve_client
-    // returns, so the count stays balanced.
-    daemon.generation.fetch_add(1, Ordering::SeqCst);
-    let n = daemon.clients.fetch_add(1, Ordering::SeqCst) + 1;
-    eprintln!("[thel-daemon] client connected ({n} now)");
-
+    // Counted before the handshake, so a connection cancels any pending
+    // idle-exit grace right away. Otherwise the 45s grace could fire
+    // mid-handshake and drop the client.
+    let _counted = Counted::new(daemon.clone());
     serve_client(stream, &daemon);
+}
 
-    let left = daemon.clients.fetch_sub(1, Ordering::SeqCst) - 1;
-    eprintln!("[thel-daemon] client disconnected ({left} left)");
-    daemon.maybe_schedule_exit();
+/// A connected client in the daemon's count, until dropped: when serving it
+/// ends, however it ends, a panic included.
+struct Counted(Arc<Daemon>);
+
+impl Counted {
+    fn new(daemon: Arc<Daemon>) -> Self {
+        daemon.generation.fetch_add(1, Ordering::SeqCst);
+        let n = daemon.clients.fetch_add(1, Ordering::SeqCst) + 1;
+        eprintln!("[thel-daemon] client connected ({n} now)");
+        Counted(daemon)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let left = self.0.clients.fetch_sub(1, Ordering::SeqCst) - 1;
+        eprintln!("[thel-daemon] client disconnected ({left} left)");
+        self.0.maybe_schedule_exit();
+    }
 }
 
 /// Checks the peer, then serves it (see serve_peer). May return on any
@@ -1665,6 +1677,7 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
         Some(c) => c,
         None => return,
     };
+    let _leaving = Leaving { daemon, client: client.clone() };
 
     loop {
         match read_frame_max(&mut conn, max) {
@@ -1696,16 +1709,28 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
             _ => break,
         }
     }
+}
 
-    for (id, t) in daemon.tabs.lock().iter() {
-        let mut sh = t.shared.lock();
-        let before = sh.subscribers.len();
-        sh.subscribers.retain(|s| !Arc::ptr_eq(&s.client, &client));
-        if sh.subscribers.len() != before {
-            left(id, &t.pty, &mut sh, &client);
+/// A served client, taken out of the tabs it watches and of the watchers
+/// when dropped: when its connection ends, or a request panics.
+struct Leaving<'a> {
+    daemon: &'a Arc<Daemon>,
+    client: Arc<Client>,
+}
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        let client = &self.client;
+        for (id, t) in self.daemon.tabs.lock().iter() {
+            let mut sh = t.shared.lock();
+            let before = sh.subscribers.len();
+            sh.subscribers.retain(|s| !Arc::ptr_eq(&s.client, client));
+            if sh.subscribers.len() != before {
+                left(id, &t.pty, &mut sh, client);
+            }
         }
+        self.daemon.watchers.lock().retain(|w| !Arc::ptr_eq(w, client));
     }
-    daemon.watchers.lock().retain(|w| !Arc::ptr_eq(w, &client));
 }
 
 impl Command {
@@ -5385,6 +5410,23 @@ mod tests {
         client_read_loop(r, routes, BURST_WINDOW, Some("test-silent".into()), Some(Duration::from_millis(200)));
         assert!(started.elapsed() >= Duration::from_millis(200));
         assert!(got.lock().contains(r#"{"kind":"lost"}"#));
+    }
+
+    #[test]
+    fn a_panic_while_serving_a_client_still_lets_it_go() {
+        let d = Daemon::new();
+        let (a, _b) = UnixStream::pair().unwrap();
+        let client = Client::spawn(&a).unwrap();
+        d.watchers.lock().push(client.clone());
+        let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _counted = Counted::new(d.clone());
+            let _leaving = Leaving { daemon: &d, client };
+            assert_eq!(d.clients.load(Ordering::SeqCst), 1);
+            panic!("a request panics");
+        }));
+        assert!(served.is_err());
+        assert_eq!(d.clients.load(Ordering::SeqCst), 0, "counted out, so the daemon can still exit when idle");
+        assert!(d.watchers.lock().is_empty(), "no longer sent events");
     }
 
     #[test]
