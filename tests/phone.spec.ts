@@ -69,8 +69,10 @@ test("without Tailscale, the dialog links a browser on this computer", async ({ 
   await page.getByRole("button", { name: "Link a device" }).click();
   const dialog = page.getByRole("dialog", { name: "Link a device" });
   await expect(dialog.getByRole("tab", { name: "This computer" })).toHaveAttribute("aria-selected", "true");
-  await expect(dialog.getByRole("button", { name: "Open in browser" })).toBeVisible();
-  await expect(dialog.getByText("http://127.0.0.1:7339/")).toBeVisible();
+  await dialog.getByRole("button", { name: "Open in browser" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __MOCK__: { lastOpenedUrl?: string } }).__MOCK__.lastOpenedUrl))
+    .toBe("http://127.0.0.1:7339/#link=48291736&here");
   await dialog.getByRole("tab", { name: "Another device" }).click();
   await expect(dialog.getByText("Other devices reach thel over Tailscale.", { exact: false })).toBeVisible();
   await askToLink(page, "Firefox on this computer", "305118");

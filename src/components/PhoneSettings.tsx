@@ -14,7 +14,7 @@ import {
   usePhoneStatus,
   type PhoneStatus,
 } from "@/lib/phone";
-import { DeviceList } from "./RemoteDevices";
+import { DeviceList, openHere } from "./RemoteDevices";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -74,7 +74,7 @@ export function PhoneSettings() {
             <Button variant="outline" size="sm" onClick={() => setLinkOpen(true)}>
               <Plus className="size-4" /> Link a device
             </Button>
-            <Button variant="outline" size="sm" onClick={() => void openUrl(status.local_url ?? "")}>
+            <Button variant="outline" size="sm" onClick={openHere}>
               <ExternalLink className="size-4" /> Open in this computer's browser
             </Button>
           </Row>

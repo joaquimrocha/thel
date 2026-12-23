@@ -15,10 +15,12 @@ import {
 import { ActionTooltip } from "@/components/ActionTooltip";
 import { usePrefs } from "@/store/prefs";
 import { useUI } from "@/store/ui";
+import { toast } from "sonner";
 import { openUrl } from "@/lib/pty";
 import {
   cancelLink,
   confirmLink,
+  linkHere,
   phoneStatus,
   startLink,
   unlinkDevice,
@@ -27,6 +29,12 @@ import {
 } from "@/lib/phone";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Opens thel's page in this computer's browser, with the code that lets
+ * it ask to link. */
+export function openHere() {
+  linkHere().then(openUrl).catch((e: unknown) => toast.error(message(e)));
+}
 
 const STATUS_POLL_MS = 2000;
 // Faster while a device links, so its request shows soon after the scan.
@@ -331,10 +339,9 @@ function LinkDialog({ open, status, onClose }: { open: boolean; status: PhoneSta
                 Open thel's page in a browser on this computer. It shows a code, and thel asks you
                 here to confirm it.
               </p>
-              <Button variant="outline" size="sm" onClick={() => void openUrl(status.local_url ?? "")}>
+              <Button variant="outline" size="sm" onClick={openHere}>
                 <ExternalLink className="size-4" /> Open in browser
               </Button>
-              {status.local_url && <UrlLink url={status.local_url} />}
             </TabsContent>
           </Tabs>
         )}
