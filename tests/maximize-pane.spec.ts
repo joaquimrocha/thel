@@ -43,7 +43,16 @@ test("maximizing a pane hides the other panes until restored", async ({ page }) 
   await expect(groups).toHaveCount(2);
   expect(await animated()).toEqual(["group", "pane"]);
 
-  // The + menu maximizes the pane it belongs to; a split restores.
+  // The + menu maximizes the pane it belongs to; a split restores. Hover once
+  // the restore has settled, or the button slides out from under the mouse.
+  await expect
+    .poll(() =>
+      page.evaluate(
+        () =>
+          document.getAnimations().filter((a) => a.effect?.getTiming().iterations !== Infinity).length,
+      ),
+    )
+    .toBe(0);
   await page
     .getByRole("button", { name: "New terminal in this pane" })
     .first()
