@@ -665,13 +665,34 @@ const TAILSCALE_AT: &[&str] = &["/usr/bin/tailscale", "/usr/sbin/tailscale", "/u
 /// The first of `paths` that is a file root owns, in a folder root owns,
 /// neither writable by anyone else.
 fn root_owned(paths: &[&str]) -> Option<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let only_root = |p: &FsPath| std::fs::metadata(p).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0);
-    paths
-        .iter()
-        .map(PathBuf::from)
-        .find(|p| p.is_file() && only_root(p) && p.parent().is_some_and(only_root))
+    owned_by(paths, &[0])
 }
+
+/// The first of `paths` that is a file root or this user owns, in such a
+/// folder, neither writable by anyone else.
+fn installed(paths: &[&str]) -> Option<PathBuf> {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    owned_by(paths, &[0, unsafe { libc::getuid() }])
+}
+
+fn owned_by(paths: &[&str], owners: &[u32]) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let safe = |p: &FsPath| std::fs::metadata(p).is_ok_and(|m| owners.contains(&m.uid()) && m.mode() & 0o022 == 0);
+    paths.iter().map(PathBuf::from).find(|p| p.is_file() && safe(p) && p.parent().is_some_and(safe))
+}
+
+// Where tailscale is installed, for its status and whois, which decide who
+// gets in: never from PATH, where a program could put its own first.
+// ponytail: a tailscale installed anywhere else reads as not installed.
+const TAILSCALE_INSTALLED: &[&str] = &[
+    "/usr/bin/tailscale",
+    "/usr/sbin/tailscale",
+    "/usr/local/bin/tailscale",
+    "/run/current-system/sw/bin/tailscale",
+    "/snap/bin/tailscale",
+    "/opt/homebrew/bin/tailscale",
+    "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+];
 
 async fn get_cert_with(dir: PathBuf, pkexec: PathBuf, tailscale_bin: PathBuf, on_authorized: impl Fn() + Send + 'static) -> Result<(), String> {
     blocking(move || {
@@ -808,7 +829,8 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Sen
 const NO_TAILSCALE: &str = "Tailscale is not installed";
 
 fn tailscale(args: &[&str]) -> Result<String, String> {
-    let out = Command::new("tailscale").args(args).output().map_err(|e| match e.kind() {
+    let bin = installed(TAILSCALE_INSTALLED).ok_or(NO_TAILSCALE)?;
+    let out = Command::new(bin).args(args).output().map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => NO_TAILSCALE.to_string(),
         _ => format!("can't run tailscale: {e}"),
     })?;
@@ -1037,7 +1059,8 @@ impl Shared {
 /// Runs `tailscale whois` for `ip`, killed after WHOIS_WITHIN.
 async fn whois(ip: IpAddr) -> Option<Who> {
     blocking(move || {
-        let mut child = Command::new("tailscale")
+        let bin = installed(TAILSCALE_INSTALLED).ok_or_else(|| NO_TAILSCALE.to_string())?;
+        let mut child = Command::new(bin)
             .args(["whois", "--json", &ip.to_string()])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -2621,6 +2644,24 @@ mod tests {
         assert_eq!((out.stdout.as_slice(), seen), (&b"cert\n"[..], 1));
         let (out, seen) = run(&refused);
         assert_eq!((out.status.code(), seen), (Some(126), 0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn runs_a_tailscale_only_root_or_this_user_can_change() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("thel-web-own-bin");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = dir.join("tailscale");
+        std::fs::write(&bin, "").unwrap();
+        let path = bin.to_str().unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(installed(&["/nonexistent/tailscale", path]), Some(bin.clone()));
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(installed(&[path]), None, "anyone can change it");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert_eq!(installed(&[path]), None, "anyone can replace it");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
