@@ -293,3 +293,13 @@ export function newSessionPlaces(sessions: PageSession[]): Place[] {
   }
   return [...repos.values(), ...folders];
 }
+
+/** `s` URI-decoded, or null when it isn't valid, as in a hand-typed
+ * address. */
+export function decoded(s: string): string | null {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return null;
+  }
+}

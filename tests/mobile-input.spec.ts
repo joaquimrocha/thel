@@ -310,6 +310,18 @@ test("the top of the page lists the tabs that need you, with what they ask", asy
   await expect(page).toHaveURL(/#\/t\/a$/);
 });
 
+test("a broken address shows the page's top instead of failing", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.key", "k"));
+  const win = {
+    profile: { id: "p", name: "Default" },
+    profiles: [{ id: "p", name: "Default" }],
+    sessions: [{ id: "s1", name: "api", group: null, layout: { type: "leaf", groupId: "g" }, groups: [{ id: "g", active: "a", tabs: [{ id: "a", name: "claude", state: "live" }] }] }],
+  };
+  await page.route("**/api/**", (r) => r.fulfill({ json: { windows: [win], running: [{ id: "a", title: "claude", busy: false }] } }));
+  await page.goto("/mobile.html#/s/%E0");
+  await expect(page.getByText("api", { exact: true })).toBeVisible();
+});
+
 test("a session's Notes screen edits its notes through thel, and keeps an edit made there", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("thel.key", "k"));
   let note = "plan:\n";

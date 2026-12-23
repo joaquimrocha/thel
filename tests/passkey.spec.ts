@@ -215,3 +215,15 @@ test("a typed code refused for want of a passkey offers to make one", async ({ p
   await page.getByRole("button", { name: "Link with a passkey" }).click();
   await expect(page.getByLabel("Match code")).toHaveText("333 444");
 });
+
+test("a broken address shows the wide page instead of failing", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.key", "k"));
+  const win = {
+    profile: { id: "p", name: "Default" },
+    profiles: [{ id: "p", name: "Default" }],
+    sessions: [{ id: "s1", name: "api", group: null, layout: { type: "leaf", groupId: "g" }, groups: [{ id: "g", active: "a", tabs: [{ id: "a", name: "claude", state: "live" }] }] }],
+  };
+  await page.route("**/api/**", (r) => r.fulfill({ json: { windows: [win], running: [{ id: "a", title: "claude", busy: false }] } }));
+  await page.goto("/mobile.html#/s/%E0");
+  await expect(page.getByText("api", { exact: true }).first()).toBeVisible();
+});

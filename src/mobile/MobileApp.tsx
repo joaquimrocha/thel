@@ -38,6 +38,7 @@ import { Dot } from "./Dot";
 import { InstallHint } from "./Install";
 import { NewSessionSheet } from "./NewSession";
 import {
+  decoded,
   groupDot,
   isActive,
   LOOSE,
@@ -59,7 +60,8 @@ function route(): Route {
   const m = location.hash.match(/^#\/([tsgn])\/(.+)$/);
   if (!m) return { t: "top" };
   const t = ({ t: "terminal", s: "session", g: "group", n: "notes" } as const)[m[1] as "t" | "s" | "g" | "n"];
-  return { t, id: decodeURIComponent(m[2]) };
+  const id = decoded(m[2]);
+  return id === null ? { t: "top" } : { t, id };
 }
 
 const go = (prefix: string, id: string) => (location.hash = `#/${prefix}/${encodeURIComponent(id)}`);
