@@ -9,6 +9,7 @@ import { InstallHint } from "./Install";
 import { Dot } from "./Dot";
 import { act, startTerminal, useProfileChoice, useShowInactive, type usePageSessions } from "./api";
 import {
+  decoded,
   isActive,
   LOOSE,
   profileItems,
@@ -28,7 +29,7 @@ type OnList = (l: PageProfile[]) => void;
 
 function selectedId(): string | null {
   const m = location.hash.match(/^#\/s\/(.+)$/);
-  return m ? decodeURIComponent(m[1]) : null;
+  return m ? decoded(m[1]) : null;
 }
 
 /** A desktop browser's page, drawn like thel's window: the profile's
