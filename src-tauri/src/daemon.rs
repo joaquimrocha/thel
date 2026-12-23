@@ -6016,14 +6016,18 @@ mod tests {
     fn a_stuck_tab_stalls_no_other() {
         let d = Daemon::new();
         let sh = |script: &str| vec!["-c".to_string(), script.to_string()];
-        d.open("quiet", "sh".into(), sh("sleep 10"), None, None, 80, 24, None, None).unwrap();
+        // Not line by line: macOS takes and drops what a terminal in that mode
+        // has no room for, so nothing would wait.
+        d.open("quiet", "sh".into(), sh("stty -icanon -echo; echo ready; sleep 10"), None, None, 80, 24, None, None).unwrap();
         d.open("gone", "sh".into(), sh("echo ready; exec </dev/null >/dev/null 2>&1; sleep 10"), None, None, 80, 24, None, None)
             .unwrap();
-        let gone = d.tabs.lock()["gone"].shared.clone();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !gone.lock().scrollback.bytes.iter().copied().collect::<Vec<u8>>().ends_with(b"ready\r\n") {
-            assert!(std::time::Instant::now() < deadline, "the second tab never closed its terminal");
-            std::thread::sleep(Duration::from_millis(5));
+        for id in ["quiet", "gone"] {
+            let tab = d.tabs.lock()[id].shared.clone();
+            while !tab.lock().scrollback.bytes.iter().copied().collect::<Vec<u8>>().ends_with(b"ready\r\n") {
+                assert!(std::time::Instant::now() < deadline, "the {id} tab never got ready");
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         let start = std::time::Instant::now();
         d.input("quiet", &vec![b'x'; 1 << 20]).unwrap();
