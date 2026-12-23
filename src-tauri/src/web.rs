@@ -366,6 +366,7 @@ async fn launch(assets: Assets, notify: Notify, dir: PathBuf, notes: PathBuf) ->
         notes,
         whois: Mutex::new(std::collections::HashMap::new()),
         whois_slots: tokio::sync::Semaphore::new(WHOIS_AT_ONCE),
+        conns: Arc::new(tokio::sync::Semaphore::new(CONNECTIONS)),
         stop: watch::channel(false).0,
     });
     let mut tasks = Vec::new();
@@ -1016,6 +1017,8 @@ struct Shared {
     whois: Mutex<std::collections::HashMap<IpAddr, Arc<tokio::sync::OnceCell<(Option<Who>, Instant)>>>>,
     /// Caps the whois processes at once, as for many addresses at once.
     whois_slots: tokio::sync::Semaphore,
+    /// One permit per connection, from accept to close (CONNECTIONS).
+    conns: Arc<tokio::sync::Semaphore>,
     /// True once the server stops. Also changes, with no new value, when a
     /// device is unlinked: the page's terminals check theirs is still linked.
     stop: watch::Sender<bool>,
@@ -1027,6 +1030,12 @@ const WHOIS_WITHIN: Duration = Duration::from_secs(5);
 
 // How many `tailscale whois` run at once.
 const WHOIS_AT_ONCE: usize = 4;
+
+// How many connections thel keeps at once, being judged or open; it closes
+// any more at once. A page opens a few per pane. ponytail: a cap, not a
+// per-client limit, so a flood still locks the page out, but thel keeps its
+// file descriptors.
+const CONNECTIONS: usize = 256;
 
 impl Shared {
     async fn who_is(&self, ip: IpAddr) -> Option<Who> {
@@ -1040,6 +1049,7 @@ impl Shared {
     {
         let cell = {
             let mut all = self.whois.lock();
+            all.retain(|_, c| c.get().is_none_or(|(_, at)| at.elapsed() < WHOIS_FOR));
             let cell = all.entry(ip).or_default();
             if cell.get().is_some_and(|(_, at)| at.elapsed() >= WHOIS_FOR) {
                 *cell = Arc::default();
@@ -1133,13 +1143,45 @@ where
     }
 }
 
+/// A connection, holding its place among CONNECTIONS until it closes.
+struct Held<Io> {
+    io: Io,
+    _permit: tokio::sync::OwnedSemaphorePermit,
+}
+
+impl<Io: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for Held<Io> {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+
+impl<Io: tokio::io::AsyncWrite + Unpin> tokio::io::AsyncWrite for Held<Io> {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
 // How long a client gets to finish the TLS handshake.
 const HANDSHAKE_WITHIN: Duration = Duration::from_secs(10);
 
 /// Takes connections on `listener` until the server stops. Each one is
 /// judged (admit), then set up (`open`, e.g. a TLS handshake), on its own
 /// task, so a slow one holds up no other. The returned task holds the port.
-fn gate<Io, F, Fut>(mut listener: TcpListener, local: bool, state: Arc<Shared>, open: F) -> (Incoming<Io>, JoinHandle<()>)
+fn gate<Io, F, Fut>(mut listener: TcpListener, local: bool, state: Arc<Shared>, open: F) -> (Incoming<Held<Io>>, JoinHandle<()>)
 where
     Io: Send + 'static,
     F: Fn(TcpStream) -> Fut + Clone + Send + 'static,
@@ -1157,12 +1199,13 @@ where
                 _ = &mut shutdown => return,
                 _ = tx.closed() => return,
             };
+            let Ok(permit) = state.conns.clone().try_acquire_owned() else { continue };
             let (tx, state, open) = (tx.clone(), state.clone(), open.clone());
             tokio::spawn(async move {
                 let Some(ours) = ours else { return };
                 if let Some(peer) = admit(&state, local, addr, ours).await {
                     if let Some(io) = open(io).await {
-                        let _ = tx.send((io, peer)).await;
+                        let _ = tx.send((Held { io, _permit: permit }, peer)).await;
                     }
                 }
             });
@@ -1590,10 +1633,26 @@ async fn unlock_start(State(s): State<Arc<Shared>>, ConnectInfo(peer): ConnectIn
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let reply = serde_json::json!({ "challenge": hex(&challenge), "id": passkey.id });
+    if !keep_challenge(node, challenge) {
+        return (StatusCode::TOO_MANY_REQUESTS, "Too many tabs are opening thel. Try again in two minutes.").into_response();
+    }
+    Json(reply).into_response()
+}
+
+// How many challenges a node can have waiting at once: one per tab that
+// opens the page, so a program on that device can't fill memory.
+const UNLOCKS_AT_ONCE: usize = 16;
+
+/// Keeps `challenge` for `node` to sign within LINK_FOR, unless the node
+/// already has UNLOCKS_AT_ONCE waiting.
+fn keep_challenge(node: String, challenge: Vec<u8>) -> bool {
     let mut unlocking = UNLOCKING.lock();
     unlocking.retain(|_, (_, until)| *until > Instant::now());
+    if unlocking.keys().filter(|(n, _)| *n == node).count() >= UNLOCKS_AT_ONCE {
+        return false;
+    }
     unlocking.insert((node, base64url(&challenge)), (challenge, Instant::now() + LINK_FOR));
-    Json(reply).into_response()
+    true
 }
 
 /// What a passkey signed to open the page, as the browser hands it out,
@@ -2311,6 +2370,7 @@ mod tests {
             notes: PathBuf::from("/nonexistent"),
             whois: Mutex::new(std::collections::HashMap::new()),
             whois_slots: tokio::sync::Semaphore::new(WHOIS_AT_ONCE),
+            conns: Arc::new(tokio::sync::Semaphore::new(CONNECTIONS)),
             stop: watch::channel(false).0,
         })
     }
@@ -2378,6 +2438,45 @@ mod tests {
             ask(state.clone(), runs.clone()).await;
         });
         assert_eq!(runs.load(std::sync::atomic::Ordering::SeqCst), 1, "one whois, cached after");
+    }
+
+    #[test]
+    fn a_device_keeps_a_few_unlock_challenges_at_once() {
+        let _one = LINK_TESTS.lock();
+        for i in 0..UNLOCKS_AT_ONCE {
+            assert!(keep_challenge("nMANY".into(), vec![i as u8]));
+        }
+        assert!(!keep_challenge("nMANY".into(), vec![255]), "one too many");
+        assert!(keep_challenge("nOTHER".into(), vec![0]), "another device's own");
+        UNLOCKING.lock().clear();
+    }
+
+    #[test]
+    fn old_whois_answers_are_dropped() {
+        let state = shared();
+        let old: IpAddr = "100.64.0.1".parse().unwrap();
+        let long_ago = Instant::now().checked_sub(WHOIS_FOR * 2).unwrap();
+        state.whois.lock().insert(old, Arc::new(tokio::sync::OnceCell::new_with(Some((None, long_ago)))));
+        rt().block_on(state.whois_cached("100.64.0.2".parse().unwrap(), |_| async { None }));
+        assert!(!state.whois.lock().contains_key(&old));
+    }
+
+    #[test]
+    fn a_connection_past_the_cap_is_closed() {
+        use tokio::io::AsyncReadExt;
+        let mut state = shared();
+        Arc::get_mut(&mut state).unwrap().conns = Arc::new(tokio::sync::Semaphore::new(1));
+        rt().block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (mut incoming, _task) = gate(listener, true, state, |io| async move { Some(io) });
+            let _first = TcpStream::connect(addr).await.unwrap();
+            let held = axum::serve::Listener::accept(&mut incoming).await;
+            let mut second = TcpStream::connect(addr).await.unwrap();
+            let read = tokio::time::timeout(Duration::from_secs(5), second.read(&mut [0u8; 1])).await;
+            assert!(matches!(read, Ok(Ok(0)) | Ok(Err(_))), "closed");
+            drop(held);
+        });
     }
 
     #[test]
