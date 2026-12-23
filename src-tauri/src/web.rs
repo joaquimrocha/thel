@@ -219,6 +219,8 @@ struct Linking {
     ask: Option<Ask>,
     /// The code links a device with a passkey only.
     passkey: bool,
+    /// The code links a browser on this computer, not another device.
+    here: bool,
 }
 
 // The code is short enough to type on a device without a camera. A device
@@ -512,8 +514,20 @@ pub fn link_start(passkey: bool) -> Result<String, String> {
         return Err("A passkey needs HTTPS.".into());
     }
     let code = random_digits(LINK_CODE_DIGITS)?;
-    *LINKING.lock() = Some(Linking { code: Some(code.clone()), misses: 0, until: Instant::now() + LINK_FOR, ask: None, passkey });
+    *LINKING.lock() = Some(Linking { code: Some(code.clone()), misses: 0, until: Instant::now() + LINK_FOR, ask: None, passkey, here: false });
     Ok(code)
+}
+
+/// Starts linking a browser on this computer: returns the page's local
+/// address with a one-time code (`#link=<code>&here`), for thel to open. Any
+/// local program can reach the page, so only a browser thel opened links.
+/// It works for LINK_FOR, and replaces any link in progress.
+pub fn link_here() -> Result<String, String> {
+    let running = RUNNING.lock();
+    let r = running.as_ref().ok_or("Browser access is off.")?;
+    let code = random_digits(LINK_CODE_DIGITS)?;
+    *LINKING.lock() = Some(Linking { code: Some(code.clone()), misses: 0, until: Instant::now() + LINK_FOR, ask: None, passkey: false, here: true });
+    Ok(format!("{}#link={code}&here", r.local_url))
 }
 
 /// `n` random decimal digits.
@@ -1110,6 +1124,7 @@ where
 {
     let (tx, rx) = mpsc::channel(16);
     let shutdown = stopped(state.stop.subscribe());
+    let ours = listener.local_addr().ok();
     let task = tokio::spawn(async move {
         tokio::pin!(shutdown);
         loop {
@@ -1121,7 +1136,8 @@ where
             };
             let (tx, state, open) = (tx.clone(), state.clone(), open.clone());
             tokio::spawn(async move {
-                if let Some(peer) = admit(&state, local, addr.ip()).await {
+                let Some(ours) = ours else { return };
+                if let Some(peer) = admit(&state, local, addr, ours).await {
                     if let Some(io) = open(io).await {
                         let _ = tx.send((io, peer)).await;
                     }
@@ -1132,20 +1148,60 @@ where
     (Incoming { rx, local }, task)
 }
 
-/// Who a connection is, or None to close it. On loopback every connection
-/// is local. On a Tailscale address, one from this machine's own address is
-/// local too, and any other must be one of the owner's devices.
-async fn admit(state: &Shared, local: bool, ip: IpAddr) -> Option<Peer> {
+/// Who the connection from `peer` to `ours` is, or None to close it. On
+/// loopback every connection is local. On a Tailscale address, one from
+/// this machine's own address is local too, and any other must be one of
+/// the owner's devices. A local one must come from this user's programs.
+async fn admit(state: &Shared, local: bool, peer: SocketAddr, ours: SocketAddr) -> Option<Peer> {
+    let here = || this_user(peer, ours).then_some(Peer::HERE);
     if local {
-        return Some(Peer::HERE);
+        return here();
     }
-    let ip = ip.to_canonical();
+    let ip = peer.ip().to_canonical();
     let tailnet = state.tailnet.as_ref()?;
     if tailnet.own_ips.contains(&ip) {
-        return Some(Peer::HERE);
+        return here();
     }
     let who = state.who_is(ip).await?;
     owner_device(Some(&who.login), tailnet).then_some(Peer { local: false, device: Some(who) })
+}
+
+/// Whether the connection from `peer` to `ours`, both on this machine,
+/// comes from a program of this user, so another user on this computer
+/// can't use a key it took, or ask to link. ponytail: Linux only, by
+/// /proc/net/tcp; elsewhere any user here passes.
+fn this_user(peer: SocketAddr, ours: SocketAddr) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let table = if peer.is_ipv4() { "/proc/net/tcp" } else { "/proc/net/tcp6" };
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let me = unsafe { libc::getuid() };
+        std::fs::read_to_string(table).ok().and_then(|t| uid_in(&t, peer, ours)) == Some(me)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (peer, ours);
+        true
+    }
+}
+
+/// The owner of the socket from `peer` to `ours` in `table`, a
+/// /proc/net/tcp or tcp6. Its lines read "sl local remote st queues timer
+/// retrnsmt uid ...", with each address as hex words in the host's byte
+/// order, then ":" and the port in hex.
+fn uid_in(table: &str, peer: SocketAddr, ours: SocketAddr) -> Option<u32> {
+    let hex = |a: SocketAddr| {
+        let words: String = match a.ip() {
+            IpAddr::V4(ip) => format!("{:08X}", u32::from_ne_bytes(ip.octets())),
+            IpAddr::V6(ip) => ip.octets().chunks(4).map(|w| format!("{:08X}", u32::from_ne_bytes([w[0], w[1], w[2], w[3]]))).collect(),
+        };
+        format!("{words}:{:04X}", a.port())
+    };
+    let (from, to) = (hex(peer), hex(ours));
+    table.lines().find_map(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        (f.get(1) == Some(&from.as_str()) && f.get(2) == Some(&to.as_str())).then(|| f.get(7)?.parse().ok()).flatten()
+    })
 }
 
 fn router(state: Arc<Shared>) -> Router {
@@ -1343,10 +1399,11 @@ fn asker(peer: Peer, headers: &HeaderMap) -> Option<Who> {
     Some(Who { login: String::new(), node: HERE_NODE.into(), name: format!("{browser} on this computer") })
 }
 
-/// A device asks to link: one elsewhere with the code from Settings' QR,
-/// which works once, a browser on this computer with none. It gets the
-/// match code to show, and an id to fetch its key with once the owner
-/// confirms (link_result). A browser here replaces any link in progress.
+/// A device asks to link with the code thel made for it, which works
+/// once: one elsewhere from Settings' QR, a browser on this computer from
+/// the address thel opened it on (link_here). It gets the match code to
+/// show, and an id to fetch its key with once the owner confirms
+/// (link_result).
 async fn link(
     State(s): State<Arc<Shared>>,
     ConnectInfo(peer): ConnectInfo<Peer>,
@@ -1362,19 +1419,17 @@ async fn link(
     }
     let gone = (StatusCode::GONE, "This code is wrong, used or expired. Make a new one in thel.").into_response();
     let mut linking = LINKING.lock();
-    if !local {
-        let Some(l) = linking.as_mut().filter(|l| l.until > Instant::now()) else { return gone };
-        if !l.code.as_ref().is_some_and(|c| same(c.as_bytes(), req.code.as_bytes())) {
-            l.misses = l.misses.saturating_add(1);
-            if l.misses >= LINK_MISSES {
-                l.code = None;
-            }
-            return gone;
+    let Some(l) = linking.as_mut().filter(|l| l.until > Instant::now() && l.here == local) else { return gone };
+    if !l.code.as_ref().is_some_and(|c| same(c.as_bytes(), req.code.as_bytes())) {
+        l.misses = l.misses.saturating_add(1);
+        if l.misses >= LINK_MISSES {
+            l.code = None;
         }
-        if l.passkey && !req.passkey {
-            let why = "thel asks this device for a passkey. Link with a passkey, or turn off Require a passkey in thel and use the new code.";
-            return (StatusCode::BAD_REQUEST, why).into_response();
-        }
+        return gone;
+    }
+    if l.passkey && !req.passkey {
+        let why = "thel asks this device for a passkey. Link with a passkey, or turn off Require a passkey in thel and use the new code.";
+        return (StatusCode::BAD_REQUEST, why).into_response();
     }
     let (Ok(id), Ok(code), Ok(challenge)) = (random_hex(16), match_code(), random_bytes(CHALLENGE_BYTES)) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -1386,7 +1441,7 @@ async fn link(
     }
     let replaces = (local && !req.old.is_empty()).then(|| sha256_hex(&req.old));
     let ask = Ask { id: id.clone(), name: who.name, node: who.node, code: code.clone(), key: None, challenge, passkey: None, replaces };
-    *linking = Some(Linking { code: None, misses: 0, until: Instant::now() + LINK_FOR, ask: Some(ask), passkey: req.passkey });
+    *linking = Some(Linking { code: None, misses: 0, until: Instant::now() + LINK_FOR, ask: Some(ask), passkey: req.passkey, here: local });
     Json(reply).into_response()
 }
 
@@ -2416,15 +2471,17 @@ mod tests {
     }
 
     #[test]
-    fn a_browser_here_links_with_no_code_and_each_browser_is_a_device() {
+    fn a_browser_here_links_with_a_code_from_thel_and_each_browser_is_a_device() {
         let _one = LINK_TESTS.lock();
         let dir = temp_dir("thel-web-here");
         let state = shared();
         let app = router(state.clone());
         *RUNNING.lock() = Some(Running { url: None, https_until: None, local_url: String::new(), state, dir: dir.clone(), tasks: Vec::new() });
+        let here_code = || link_here().unwrap().rsplit_once("#link=").unwrap().1.trim_end_matches("&here").to_string();
         let link = |agent: &'static str, req: String| {
             let app = app.clone();
             async move {
+                let req = req.replacen('{', &format!(r#"{{"code":"{}","#, here_code()), 1).replace(",}", "}");
                 let (st, body) = call_from(&app, agent, "POST", "/link", &Peer::HERE, None, &req).await;
                 assert_eq!(st, StatusCode::OK, "{body}");
                 let id = serde_json::from_str::<serde_json::Value>(&body).unwrap()["id"].as_str().unwrap().to_string();
@@ -2441,6 +2498,16 @@ mod tests {
             n
         };
         rt().block_on(async {
+            let firefox_ua = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0";
+            assert_eq!(call_from(&app, firefox_ua, "POST", "/link", &Peer::HERE, None, "{}").await.0, StatusCode::GONE, "a code from thel");
+            let code = here_code();
+            let ask = format!(r#"{{"code":"{code}"}}"#);
+            assert_eq!(call(&app, "POST", "/link", &device("nHERE"), None, &ask).await.0, StatusCode::GONE, "a code for this computer");
+            assert_eq!(call_from(&app, firefox_ua, "POST", "/link", &Peer::HERE, None, &ask).await.0, StatusCode::OK);
+            let asking = status().link_request.unwrap().code;
+            assert_eq!(call_from(&app, firefox_ua, "POST", "/link", &Peer::HERE, None, &ask).await.0, StatusCode::GONE, "it works once");
+            assert_eq!(status().link_request.unwrap().code, asking, "another program can't replace the request");
+            link_cancel();
             let (name, firefox) = link("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", "{}".into()).await;
             assert_eq!(name, "Firefox on this computer");
             let is_connected = || status().devices.iter().any(|d| d.name == "Firefox on this computer" && d.connected);
@@ -2474,11 +2541,47 @@ mod tests {
     }
 
     #[test]
+    fn reads_whose_socket_a_connection_is_from_the_kernel_table() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:1CAB 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1
+   1: 0100007F:D431 0100007F:1CAB 01 00000000:00000000 00:00000000 00000000  1001        0 2 1
+   2: 0100007F:1CAB 0100007F:D431 01 00000000:00000000 00:00000000 00000000  1000        0 3 1
+";
+        let (peer, ours) = ("127.0.0.1:54321".parse().unwrap(), "127.0.0.1:7339".parse().unwrap());
+        assert_eq!(uid_in(table, peer, ours), Some(1001));
+        assert_eq!(uid_in(table, "127.0.0.1:1".parse().unwrap(), ours), None);
+        let v6 = "   0: 00000000000000000000000001000000:D431 00000000000000000000000001000000:1CAB 01 00000000:00000000 00:00000000 00000000  1002 0 4 1\n";
+        assert_eq!(uid_in(v6, "[::1]:54321".parse().unwrap(), "[::1]:7339".parse().unwrap()), Some(1002));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_connection_from_this_user_is_its_own() {
+        for ip in ["127.0.0.1:0", "[::1]:0"] {
+            let Ok(l) = std::net::TcpListener::bind(ip) else { continue };
+            let _c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+            let (_s, peer) = l.accept().unwrap();
+            assert!(this_user(peer, l.local_addr().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn a_code_for_other_devices_does_not_link_a_browser_here() {
+        let _one = LINK_TESTS.lock();
+        let app = router(shared());
+        *LINKING.lock() = Some(Linking { code: Some("12345678".into()), misses: 0, until: Instant::now() + LINK_FOR, ask: None, passkey: false, here: false });
+        rt().block_on(async {
+            assert_eq!(call(&app, "POST", "/link", &Peer::HERE, None, r#"{"code":"12345678"}"#).await.0, StatusCode::GONE);
+        });
+        *LINKING.lock() = None;
+    }
+
+    #[test]
     fn wrong_codes_void_the_link_code() {
         let _one = LINK_TESTS.lock();
         let state = shared();
         let app = router(state.clone());
-        *LINKING.lock() = Some(Linking { code: Some("12345678".into()), misses: 0, until: Instant::now() + LINK_FOR, ask: None, passkey: false });
+        *LINKING.lock() = Some(Linking { code: Some("12345678".into()), misses: 0, until: Instant::now() + LINK_FOR, ask: None, passkey: false, here: false });
         rt().block_on(async {
             for _ in 0..LINK_MISSES {
                 assert_eq!(call(&app, "POST", "/link", &device("nGUESS"), None, r#"{"code":"00000000"}"#).await.0, StatusCode::GONE);
@@ -2919,7 +3022,7 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
         let _one = LINK_TESTS.lock();
         let app = router(shared());
         rt().block_on(async {
-            *LINKING.lock() = Some(Linking { code: Some("12345678".into()), misses: 0, until: Instant::now() + LINK_FOR, ask: None, passkey: false });
+            *LINKING.lock() = Some(Linking { code: Some("12345678".into()), misses: 0, until: Instant::now() + LINK_FOR, ask: None, passkey: false, here: false });
             let asked = call(&app, "POST", "/link", &device("nHTTP"), None, r#"{"code":"12345678","passkey":true}"#).await;
             assert_eq!(asked.0, StatusCode::BAD_REQUEST, "plain HTTP");
             assert_eq!(call(&app, "POST", "/link", &Peer::HERE, None, r#"{"passkey":true}"#).await.0, StatusCode::BAD_REQUEST);

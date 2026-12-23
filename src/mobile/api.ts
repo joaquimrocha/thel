@@ -91,16 +91,18 @@ if (typeof document !== "undefined") {
 export interface LinkCode {
   code: string;
   passkey: boolean;
+  /** thel opened this browser on its own computer to link it. */
+  here: boolean;
 }
 
-/** The link code of a link QR in the address (`#link=<code>`, then
- * `&passkey` when it takes a passkey only), taken off it so it isn't kept
- * in history. */
+/** The link code in the address (`#link=<code>`, then `&passkey` when it
+ * takes a passkey only, or `&here` when thel opened this browser on its own
+ * computer), taken off it so it isn't kept in history. */
 export function takeLinkCode(): LinkCode | null {
-  const m = location.hash.match(/^#link=(\d+)(&passkey)?$/);
+  const m = location.hash.match(/^#link=(\d+)(&passkey|&here)?$/);
   if (!m) return null;
   history.replaceState(null, "", location.pathname + location.search);
-  return { code: m[1], passkey: !!m[2] };
+  return { code: m[1], passkey: m[2] === "&passkey", here: m[2] === "&here" };
 }
 
 // Taken before the page's first render reads the hash as a route.
@@ -109,8 +111,9 @@ const firstLinkCode = takeLinkCode();
 /** The link code the page was opened with, if any. */
 export const initialLinkCode = () => firstLinkCode;
 
-/** How this browser links first: on thel's own computer it just asks
- * ("here"), on another device with a code from thel's Settings ("link").
+/** How this browser links first: on thel's own computer from thel, which
+ * opens it with a code ("here"), on another device with a code from
+ * thel's Settings ("link").
  * A device linked with a passkey unlocks with it ("passkey"). */
 export type Need = "here" | "link" | "passkey";
 
@@ -309,7 +312,7 @@ const linkings = new Map<string, Linking>();
 /** Links this device with the code from thel's QR, or a browser on thel's
  * computer with none (""). With `passkey`, thel waits for makePasskey
  * before it shows the request. */
-export function linkDevice(code: string, passkey = false): Linking {
+export function linkDevice(code: string, passkey = false, here = false): Linking {
   const once = `${code}:${passkey}`;
   let l = linkings.get(once);
   if (l) return l;
@@ -318,7 +321,7 @@ export function linkDevice(code: string, passkey = false): Linking {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       // A browser here that links again replaces its own entry only.
-      body: JSON.stringify({ code, passkey, old: code ? undefined : (deviceKey() ?? undefined) }),
+      body: JSON.stringify({ code, passkey, old: here ? (deviceKey() ?? undefined) : undefined }),
     });
     if (r.status === 403) throw new Error("Link this device from the device itself, not from thel's computer.");
     if (!r.ok) throw new Error(await r.text());

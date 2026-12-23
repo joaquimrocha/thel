@@ -124,14 +124,15 @@ export function MobileApp() {
       <LinkScreen
         code={linking.code}
         passkeyOnly={linking.passkey}
+        here={linking.here}
         onDone={() => {
           setLinking(null);
           page.retry();
         }}
       />
     );
-  if (page.need === "here") return <LinkScreen code="" onDone={page.retry} />;
-  if (page.need === "link") return <NotLinked onCode={(code) => setLinking({ code, passkey: false })} />;
+  if (page.need === "here") return <OpenFromThel />;
+  if (page.need === "link") return <NotLinked onCode={(code) => setLinking({ code, passkey: false, here: false })} />;
   if (page.need === "passkey") return <UnlockScreen onDone={page.retry} />;
   if (wide) return <DesktopApp page={page} />;
   if (where.t === "notes") {
@@ -196,9 +197,20 @@ const SCREEN = "mx-auto flex min-h-dvh max-w-sm flex-col justify-center gap-3 bg
  * computer with none (""): shows the match code to check in thel's window,
  * and waits for the user to confirm there. On HTTPS, a device may link
  * with a passkey instead of a lasting key. */
-function LinkScreen({ code, passkeyOnly = false, onDone }: { code: string; passkeyOnly?: boolean; onDone: () => void }) {
+function LinkScreen({
+  code,
+  passkeyOnly = false,
+  here = false,
+  onDone,
+}: {
+  code: string;
+  passkeyOnly?: boolean;
+  /** A browser on thel's computer, which links with no passkey. */
+  here?: boolean;
+  onDone: () => void;
+}) {
   // null while it checks whether this device can make a passkey.
-  const [mode, setMode] = useState<"choose" | "key" | "passkey" | null>(code ? null : "key");
+  const [mode, setMode] = useState<"choose" | "key" | "passkey" | null>(here ? "key" : null);
   const [canPasskey, setCanPasskey] = useState(false);
   const [match, setMatch] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -219,7 +231,7 @@ function LinkScreen({ code, passkeyOnly = false, onDone }: { code: string; passk
   useEffect(() => {
     if (mode !== "key") return;
     let live = true;
-    const l = linkDevice(code);
+    const l = linkDevice(code, false, here);
     l.asked.then((a) => live && setMatch(a.code), (e: unknown) => live && fail(e));
     l.done.then(() => live && onDone(), (e: unknown) => live && fail(e));
     return () => {
@@ -247,7 +259,7 @@ function LinkScreen({ code, passkeyOnly = false, onDone }: { code: string; passk
   };
   return (
     <div className={SCREEN}>
-      <h1 className="text-lg font-semibold">Link {code ? "this device" : "this browser"} to thel</h1>
+      <h1 className="text-lg font-semibold">Link {here ? "this browser" : "this device"} to thel</h1>
       {error ? (
         <>
           <p className="text-destructive">{error}</p>
@@ -267,11 +279,7 @@ function LinkScreen({ code, passkeyOnly = false, onDone }: { code: string; passk
               Link with a passkey
             </button>
           )}
-          {!code && (
-            <button className="rounded bg-primary px-3 py-2 text-primary-foreground" onClick={() => location.reload()}>
-              Ask again
-            </button>
-          )}
+          {here && <p>To try again, open it from thel once more.</p>}
         </>
       ) : match ? (
         <>
@@ -353,6 +361,22 @@ function UnlockScreen({ onDone }: { onDone: () => void }) {
 /** Another device that thel doesn't know, or no longer does. Without a
  * camera, or in an installed app the camera's link doesn't open, the code
  * can be typed. */
+/** A browser on thel's computer that has no key: thel must open it, with
+ * a code, as any program here can reach the page. */
+function OpenFromThel() {
+  const had = deviceKey() !== null;
+  return (
+    <div className={SCREEN}>
+      <h1 className="text-lg font-semibold">thel</h1>
+      {had && <p className="text-destructive">thel no longer knows this browser. It was removed in thel's Settings.</p>}
+      <p>
+        To use thel in this browser, open it from thel: Settings, Remote tab, Open in this computer's
+        browser.
+      </p>
+    </div>
+  );
+}
+
 function NotLinked({ onCode }: { onCode: (code: string) => void }) {
   const had = deviceKey() !== null;
   const [value, setValue] = useState("");

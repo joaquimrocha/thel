@@ -75,6 +75,9 @@ export const stopPhone = () => invoke<void>("web_stop");
 /** Starts linking a device: resolves to the one-time code its QR carries.
  * With `passkey`, thel links a device with a passkey only. */
 export const startLink = (passkey: boolean) => invoke<string>("web_link_start", { passkey });
+/** Starts linking a browser on this computer: resolves to the page's
+ * local address with a one-time code, to open in the browser. */
+export const linkHere = () => invoke<string>("web_link_here");
 /** Links the device that asked, once the user checked its match code. */
 export const confirmLink = (code: string) => invoke<void>("web_link_confirm", { code });
 /** Ends linking, refusing a device that asked. */

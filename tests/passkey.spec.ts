@@ -155,7 +155,8 @@ test("a browser that can't make a passkey links with a key as before", async ({ 
   expect(body).toEqual({ code: "12345678", passkey: false });
 });
 
-test("a browser here that links again sends the key it had", async ({ page }) => {
+test("a browser here that thel opened links with its code and the key it had", async ({ page }) => {
+  await withAuthenticator(page);
   await page.addInitScript(() => localStorage.setItem("thel.key", "k-old"));
   let body: unknown;
   await page.route("**/api/**", (r) => r.fulfill({ status: 401, body: "here" }));
@@ -164,9 +165,21 @@ test("a browser here that links again sends the key it had", async ({ page }) =>
     return r.fulfill({ json: { id: "L3", code: "111222" } });
   });
   await page.route("**/link/L3", (r) => r.fulfill({ status: 202 }));
-  await page.goto("/mobile.html");
+  await page.goto("/mobile.html#link=12345678&here");
   await expect(page.getByLabel("Match code")).toHaveText("111 222");
-  expect(body).toEqual({ code: "", passkey: false, old: "k-old" });
+  expect(body).toEqual({ code: "12345678", passkey: false, old: "k-old" });
+});
+
+test("a browser here that thel did not open says to open it from thel", async ({ page }) => {
+  let asked = false;
+  await page.route("**/api/**", (r) => r.fulfill({ status: 401, body: "here" }));
+  await page.route("**/link", (r) => {
+    asked = true;
+    return r.fulfill({ status: 410 });
+  });
+  await page.goto("/mobile.html");
+  await expect(page.getByText("Open in this computer's browser", { exact: false })).toBeVisible();
+  expect(asked).toBe(false);
 });
 
 test("a code that takes a passkey only tells a browser that can't make one", async ({ page }) => {

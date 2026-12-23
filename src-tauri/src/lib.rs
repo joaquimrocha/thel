@@ -388,6 +388,20 @@ fn web_link_start(passkey: bool) -> Result<String, String> {
     }
 }
 
+/// Starts linking a browser on this computer: the page's local address
+/// with a one-time code, for the GUI to open (web::link_here).
+#[tauri::command]
+fn web_link_here() -> Result<String, String> {
+    #[cfg(unix)]
+    {
+        web::link_here()
+    }
+    #[cfg(not(unix))]
+    {
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
 /// Links the device that asked, after the user checked its code.
 #[tauri::command]
 fn web_link_confirm(code: String) -> Result<(), String> {
@@ -1222,6 +1236,7 @@ pub fn run() {
             web_stop,
             web_status,
             web_link_start,
+            web_link_here,
             web_link_confirm,
             web_link_cancel,
             web_unlink,

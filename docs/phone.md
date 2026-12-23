@@ -68,7 +68,7 @@ until you close the tip or open the page from its icon.
 | From | Address | Needs |
 |---|---|---|
 | Your phone or another device | `http://<machine>.<tailnet>.ts.net:7339/` (`https://` with [HTTPS](#https)) | Tailscale on both, signed in as the same user, and the device [linked](#linking-a-device) once |
-| This computer | `http://127.0.0.1:7339/` (**Open in this computer's browser** in Settings) | The browser [linked](#linking-a-device) once |
+| This computer | `http://127.0.0.1:7339/`, linked from **Open in this computer's browser** in Settings | The browser [linked](#linking-a-device) once |
 
 The page is served by thel's app, not by its daemon, so it stops when you
 quit thel. Run thel outside any container. Over Tailscale, MagicDNS must be
@@ -90,12 +90,13 @@ link another device:
 3. thel's Settings shows the device's Tailscale name and its match code. If
    they match, press **Link**.
 
-A browser on this computer links with no code. Tab **This computer** of
-the same dialog opens the page, or open it yourself: it asks by itself and
-shows a match code, and thel's **Settings > Remote** shows its name, such
-as "Firefox on this computer", with the same code. Press **Link** there.
-Each browser links on its own, and one that links again with the key it
-had replaces its old entry.
+A browser on this computer links from thel: tab **This computer** of the
+same dialog, or **Open in this computer's browser**, opens the page with a
+one-time code. The page shows a match code, and thel's **Settings >
+Remote** shows its name, such as "Firefox on this computer", with the same
+code. Press **Link** there. Opened any other way, the page says to open it
+from thel. Each browser links on its own, and one that links again with
+the key it had replaces its old entry.
 
 The device keeps its key in the page's storage, so it stays linked across
 thel restarts. The key works only from where it linked, the Tailscale
@@ -186,12 +187,19 @@ for HTTPS, gets a certificate.
   signed for.
 - **From this computer**, any program could connect, including a sandboxed
   agent that thel runs. So the page's data and terminals need a linked
-  browser's key, and only you can link one, in thel's window. A program can
-  ask to link too: link only when the match code is the one your browser
-  shows. The browser keeps its key in the page's own storage
+  browser's key, and a browser asks to link only with the one-time code
+  thel opened it with. On Linux, thel also closes a connection from another
+  user's program, so another account on this computer gets nothing, even
+  with a key it found. The browser keeps its key in the page's own storage
   (localStorage, for `127.0.0.1:7339` only), not in a cookie, which every
-  server on 127.0.0.1 would get. A program that can read your browser's
-  profile can still find it, until you **Remove** that browser.
+  server on 127.0.0.1 would get. A program of yours that can read your
+  browser's profile can still find it, until you **Remove** that browser.
+- **While thel is not serving the page**, another program can take port
+  7339 and serve its own page at that address. With plain HTTP, a phone
+  that opens thel then may give that page its key. With
+  [HTTPS](#https), the page can't be faked: the program has no
+  certificate. On this computer, a key taken that way is no use to another
+  user on Linux (above).
 - **For every action** (a terminal's connection, starting a terminal), the
   page itself must have made the request (its `Origin`), so another site
   open in the browser can't. A program on a linked device is not a browser
