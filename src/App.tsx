@@ -35,6 +35,7 @@ import {
 import { startSessionBridge, withdrawSessions } from "@/lib/sessionBridge";
 import { checkDaemon, killTerminalWindow } from "@/lib/pty";
 import { listenPhoneStarts, startPhone, startWindowReports, withdrawWindow } from "@/lib/phone";
+import { listenPageDriving } from "@/lib/pageDriving";
 import { hydrateLaunchers, startLauncherPersistence, flushLaunchers } from "@/store/launchers";
 import { hydrateKeybindings, startKeybindingPersistence, flushKeybindings } from "@/store/keybindings";
 import { flushNotes, startSharedNoteSync } from "@/store/notes";
@@ -237,11 +238,16 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
-  // The phone page asks to start restored terminals no window started yet.
+  // The phone page asks to start restored terminals no window started yet,
+  // and says when one of its devices drives.
   useEffect(() => {
     let unlisten = () => {};
     let stopped = false;
-    void listenPhoneStarts().then((u) => (stopped ? u() : (unlisten = u)));
+    void Promise.all([listenPhoneStarts(), listenPageDriving()]).then((us) => {
+      const all = () => us.forEach((u) => u());
+      if (stopped) all();
+      else unlisten = all;
+    });
     return () => {
       stopped = true;
       unlisten();

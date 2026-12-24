@@ -48,8 +48,9 @@ use this computer's files.
   **Run** types it and presses Enter, **Paste** only types it. Launchers
   whose command uses `__SESSION_DIR__` and the like are left out. While the
   page is open, a banner says when another tab finishes a command or needs
-  attention; tap it to open that tab. The page sends no notification while
-  it is closed. The terminal's name at the top lists the session's other
+  attention; tap it to open that tab. For notifications while the page is
+  closed or the phone is locked, see [Notifications](#notifications). The
+  terminal's name at the top lists the session's other
   running tabs, to switch to one. **A−** and **A+** change the text size,
   kept by that browser. A tab's **⋯** renames or closes it. **New tab**,
   under a session's tabs, opens a tab that runs one of thel's launchers, and
@@ -69,6 +70,29 @@ until you close the tip or open the page from its icon.
 | Safari on iPhone or iPad | Share > **Add to Home Screen** opens it full screen with thel's icon |
 | Chrome on Android | With [HTTPS](#https), Menu > **Install app** (Chrome 108 and later), or **Install thel** when the tip offers it. Without, Menu > **Add to Home screen** gives a shortcut that opens a Chrome tab |
 | Chrome or Edge on this computer | **Install thel** in the tip, or the install icon in the address bar. 127.0.0.1 counts as secure |
+
+## Notifications
+
+**Turn on**, on the page's top screen, has thel send that device the
+notifications thel shows, by the same settings in **Settings >
+Notifications**: a finished command, an agent's question or permission
+request, a bell. They come only while that device drives: it is the one
+you last typed into a terminal on, in the last 15 minutes. Typing in a thel
+window or on another device's page ends that at once, as do a passkey page
+locking again and turning browser access off. A terminal open on that device's page sends
+it none, as the page shows it. While a device
+drives, a terminal on screen in thel's window notifies too, as you are not
+looking at it. Tapping a notification opens its terminal on the page.
+
+- They need [HTTPS](#https), and on an iPhone or iPad the page added to the
+  Home Screen and opened from there (iOS 16.4 or later).
+- They go through the push service of the device's browser: Google's for
+  Chrome and Android, Apple's for Safari, Mozilla's for Firefox. thel
+  encrypts each one for that browser (RFC 8291), so the push service sees
+  when one goes and how big it is, not what it says. thel signs them with a
+  key of its own, `web-push-key.p8` in its config folder, and sends them
+  with `curl`. It sends only to those services' addresses.
+- Unlinking the device, or **Turn off**, stops them.
 
 ## Opening it
 
