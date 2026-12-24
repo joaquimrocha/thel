@@ -41,6 +41,8 @@ export interface WindowReport {
     branch?: string | null;
     dirty?: boolean;
     merged?: boolean;
+    /** The SSH target of the machine it runs on; none for this computer. */
+    machine?: string | null;
     group: { key: string; name: string } | null;
     layout: LayoutNode;
     groups: {
@@ -109,6 +111,8 @@ export interface PageSession {
   merged: boolean;
   /** Its repo group, or null for a session in no repo. */
   group: { key: string; name: string } | null;
+  /** The machine it runs on, or null for thel's own computer. */
+  machine: string | null;
   layout: LayoutNode;
   groups: PageGroup[];
 }
@@ -150,6 +154,7 @@ export function buildProfiles(o: Overview): PageProfile[] {
         dirty: !!s.dirty,
         merged: !!s.merged,
         group: s.group,
+        machine: s.machine ?? null,
         layout: s.layout,
         groups: s.groups.map((g) => ({
           id: g.id,
@@ -157,8 +162,10 @@ export function buildProfiles(o: Overview): PageProfile[] {
           tabs: g.tabs.map((t) => {
             seen.add(t.id);
             const r = running.get(t.id);
-            const dot = t.dot ?? (r ? (r.busy ? "busy" : "running") : t.state === "exited" ? "exited" : "dormant");
-            return { id: t.id, name: t.name || r?.title || "", busy: r?.busy ?? false, running: !!r, ended: t.state === "exited", dot, asks: t.asks ?? null };
+            // This computer's daemon doesn't run another machine's tabs: thel's window tells.
+            const live = !!r || (!!s.machine && t.state === "live");
+            const dot = t.dot ?? (r ? (r.busy ? "busy" : "running") : live ? "running" : t.state === "exited" ? "exited" : "dormant");
+            return { id: t.id, name: t.name || r?.title || "", busy: r?.busy ?? t.dot === "busy", running: live, ended: t.state === "exited", dot, asks: t.asks ?? null };
           }),
         })),
       })),
@@ -185,6 +192,7 @@ export function buildProfiles(o: Overview): PageProfile[] {
       dirty: false,
       merged: false,
       group: null,
+      machine: null,
       layout: { t: "leaf", group: LOOSE },
       groups: [{ id: LOOSE, active: null, tabs }],
     };
@@ -286,7 +294,8 @@ export function newSessionPlaces(sessions: PageSession[]): Place[] {
   const repos = new Map<string, Place>();
   const folders: Place[] = [];
   for (const s of sessions) {
-    if (s.id === LOOSE) continue;
+    // Another machine's session: its worktree would be made with this computer's git.
+    if (s.id === LOOSE || s.machine) continue;
     if (s.group) {
       if (!repos.has(s.group.key)) repos.set(s.group.key, { key: s.group.key, name: s.group.name, anchor: s.id, repo: true });
     } else folders.push({ key: `s:${s.id}`, name: s.name, anchor: s.id, repo: false });

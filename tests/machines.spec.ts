@@ -70,10 +70,10 @@ test("a session on a machine runs its terminals there", async ({ page }) => {
   await expect
     .poll(async () => (await mock(page)).reported?.map((r: { name: string }) => r.name))
     .toEqual(["~"]);
-  // Nor is the browser page, which opens terminals on this computer's daemon.
+  // The browser page lists it with its machine, and opens its terminals there.
   await expect
-    .poll(async () => (await mock(page)).windowReport?.sessions?.map((r: { name: string }) => r.name))
-    .toEqual(["~"]);
+    .poll(async () => (await mock(page)).windowReport?.sessions?.map((r: { name: string; machine: string | null }) => [r.name, r.machine]))
+    .toEqual([["~", null], ["work", "mac"]]);
 
   await expect
     .poll(() =>
@@ -186,6 +186,9 @@ test("a lost machine dims its sessions, retries, and reattaches once back", asyn
   const down = page.getByTestId("machine-down");
   await expect(down).toContainText("Reconnecting to mac…");
   await expect(row.locator("[data-machine]")).toHaveText("mac · reconnecting…");
+  // The browser page can't open its tabs meanwhile.
+  const pageTab = async () => (await mock(page)).windowReport?.sessions?.find((r: { machine: string | null }) => r.machine)?.groups[0].tabs[0].state;
+  await expect.poll(pageTab).toBe("dormant");
   // The first retry, a second later, fails and shows why.
   await expect(down).toContainText("mac: Network is unreachable");
   expect(await opens()).toBe(before);
@@ -196,6 +199,7 @@ test("a lost machine dims its sessions, retries, and reattaches once back", asyn
   await expect(down).toHaveCount(0);
   await expect(row.locator("[data-machine]")).toHaveText("mac");
   await expect.poll(opens).toBeGreaterThan(before);
+  await expect.poll(pageTab).toBe("live");
 
   // The reattached pane takes typing again.
   const writes = async () =>

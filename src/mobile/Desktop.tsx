@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
 import { MobileTerminal } from "./MobileTerminal";
-import { ClosedProfile, ProfilePicker } from "./MobileApp";
+import { ClosedProfile, MachineLabel, ProfilePicker } from "./MobileApp";
 import { InstallHint } from "./Install";
 import { Dot } from "./Dot";
 import { act, startTerminal, useProfileChoice, useShowInactive, type usePageSessions } from "./api";
@@ -215,6 +215,11 @@ function SessionRow({ session, current, onList }: { session: PageSession; curren
             />
           )}
         </span>
+        {session.machine && (
+          <span className="flex items-center gap-1 text-xs text-muted-foreground/80">
+            <MachineLabel machine={session.machine} />
+          </span>
+        )}
         {session.branch && (
           <span className="flex items-center gap-1 text-xs text-muted-foreground/80">
             <GitBranch className="size-3 shrink-0" />

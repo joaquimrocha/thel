@@ -4,6 +4,7 @@ import {
   groupDot,
   isActive,
   LOOSE,
+  newSessionPlaces,
   needsYou,
   profileItems,
   searchSessions,
@@ -64,6 +65,23 @@ describe("buildProfiles", () => {
     ]);
     expect(built[0].sessions[2].groups[0].tabs[0].ended).toBe(true);
     expect(built[0].sessions.map(isActive)).toEqual([true, false, false, true]);
+  });
+});
+
+describe("buildProfiles with a session on another machine", () => {
+  const remote = { ...session("mac-work", null, [["m1", "claude", "live"], ["m2", "", "exited"]]), machine: "mac" };
+  remote.groups[0].tabs[0] = { ...remote.groups[0].tabs[0], dot: "busy" } as (typeof remote.groups)[0]["tabs"][0];
+  const built = buildProfiles({ windows: [{ ...main, sessions: [remote] }], running: [] });
+
+  it("keeps its machine, and counts a live tab as running though this computer's daemon has none", () => {
+    const s = built[0].sessions[0];
+    expect(s.machine).toBe("mac");
+    expect(s.groups[0].tabs.map((t) => [t.id, t.running, t.busy, t.dot])).toEqual([["m1", true, true, "busy"], ["m2", false, false, "exited"]]);
+    expect(isActive(s)).toBe(true);
+  });
+
+  it("offers no new session beside it, which would be made with this computer's git", () => {
+    expect(newSessionPlaces(built[0].sessions)).toEqual([]);
   });
 });
 

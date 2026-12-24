@@ -1903,6 +1903,16 @@ fn reported<'a>(windows: impl IntoIterator<Item = &'a serde_json::Value>, id: &s
     windows.into_iter().flat_map(|w| w["sessions"].as_array().into_iter().flatten()).any(|s| s["id"] == id)
 }
 
+/// The SSH target of the machine whose session a window reports terminal
+/// `id` in. None for this computer, as for a terminal no window shows.
+fn machine_of<'a>(windows: impl IntoIterator<Item = &'a serde_json::Value>, id: &str) -> Option<String> {
+    let sessions = windows.into_iter().flat_map(|w| w["sessions"].as_array().into_iter().flatten());
+    let has = |s: &serde_json::Value| {
+        s["groups"].as_array().into_iter().flatten().flat_map(|g| g["tabs"].as_array().into_iter().flatten()).any(|t| t["id"] == id)
+    };
+    sessions.filter(|s| has(s)).find_map(|s| s["machine"].as_str().map(String::from))
+}
+
 /// A session's notes, for the page's Notes screen. Only for a session a
 /// window reports. The window makes the page's edits (PageAction::SetNote),
 /// since it keeps the notes it shows and saves them itself.
@@ -2164,7 +2174,9 @@ async fn bridge(mut socket: WebSocket, id: String, size: Size, mut stop: watch::
         return end(socket, End::Error(why.into())).await;
     }
     let _open = Open::new(&caller.0);
-    let attached = match blocking(move || daemon::attach(&id, size.cols, size.rows)).await {
+    // The machine comes from the window, never the page, which so picks no SSH host.
+    let machine = WINDOWS.lock().as_ref().and_then(|w| machine_of(w.values(), &id));
+    let mut attached = match blocking(move || daemon::attach(machine.as_deref(), &id, size.cols, size.rows)).await {
         Ok(a) => a,
         Err(e) => return end(socket, End::Error(e)).await,
     };
@@ -2858,6 +2870,18 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
             Err(e) => assert!(now() >= 1803982272 && e.contains("expired"), "{e}"),
             Ok(None) => panic!("the certificate was not found"),
         }
+    }
+
+    #[test]
+    fn a_terminal_opens_on_the_machine_its_window_reports() {
+        let tabs = |id: &str| serde_json::json!([{ "tabs": [{ "id": id }] }]);
+        let windows = [serde_json::json!({ "sessions": [
+            { "id": "s1", "groups": tabs("here") },
+            { "id": "s2", "machine": "mac", "groups": tabs("there") },
+        ] })];
+        assert_eq!(machine_of(&windows, "there").as_deref(), Some("mac"));
+        assert_eq!(machine_of(&windows, "here"), None);
+        assert_eq!(machine_of(&windows, "loose"), None);
     }
 
     #[test]
