@@ -1,5 +1,6 @@
 import { test, expect, describe } from "vitest";
 import {
+  createBellScanner,
   hasVisibleOutput,
   oscNotifications,
   oscProgress,
@@ -231,5 +232,18 @@ describe("OSC 9;4 progress", () => {
     expect(oscNotifications(data).texts).toEqual([]);
     expect(oscProgress(`${ESC}]9;4;0${ST}`)).toBeNull();
     expect(oscProgress("plain output")).toBeUndefined();
+  });
+});
+
+describe("createBellScanner", () => {
+  test("a BEL that ends an OSC is no bell, also over several chunks", () => {
+    const rings = createBellScanner();
+    expect(rings(`${ESC}]0;title${BEL}text`)).toBe(false);
+    expect(rings(`${ESC}]1337;File=inline=1:iVBO`)).toBe(false);
+    expect(rings("Rw0KGgo")).toBe(false);
+    expect(rings(`AAAA${BEL}`)).toBe(false);
+    expect(rings(`done${BEL}`)).toBe(true);
+    expect(rings(`${ESC}]0;ti`)).toBe(false);
+    expect(rings(`tle${ST}${BEL}`)).toBe(true);
   });
 });

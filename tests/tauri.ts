@@ -3,6 +3,10 @@ import type { Page } from "@playwright/test";
 export interface MockConfig {
   // Everything the app wrote to any terminal, in order.
   writes?: string[];
+  // The same, by terminal id.
+  writesTo?: Record<string, string>;
+  // Terminals whose size the window took back (use_session_size).
+  claims?: string[];
   // Text on the mock clipboard.
   clipboard?: string;
   // navigator.platform this page reports, e.g. "MacIntel" for the macOS UI
@@ -22,6 +26,9 @@ export interface MockConfig {
   // terminal_status responses, and the busy state each attach is sent.
   terminalBusy?: boolean;
   terminalDead?: boolean;
+  // live_terminals reports none, as from a daemon that started after the
+  // sessions were saved. Default: every terminal asked about is live.
+  freshDaemon?: boolean;
   // Listeners pushed to every terminal when it attaches. stop_port_process
   // drops the one it stops, pushes the rest, and records it in __MOCK__.stopped.
   ports?: { port: number; pid: number; name: string }[];
@@ -33,12 +40,33 @@ export interface MockConfig {
   createSessionDelayMs?: number;
   // Store files whose save fails, as when the disk is full.
   failStoreSave?: string[];
+  // Another machine's daemon runs none of the terminals asked about.
+  machineRebooted?: boolean;
+  // test_machine and opens on any other machine fail with this message
+  // (default: thel there answers).
+  machineError?: string;
+  // The thel version Test connection finds on a machine.
+  machineVersion?: string;
+  // tailnet_machines' answer (default: Tailscale is not installed).
+  tailnet?: { host: string; name: string; os: string; online: boolean }[];
+  // What machine_ssh answers; set_machine_ssh changes it.
+  machineSsh?: { key?: { kind: string; path?: string }; port?: number | null; own?: boolean };
+  // ssh_keys' answer (default: none).
+  sshKeys?: { path: string; kind: string; comment: string; touch: boolean }[];
   // Folder returned by the "Browse for folder" dialog (null = cancelled).
   pickedFolder?: string;
   // Directory completions returned by complete_dir.
   completeDir?: string[];
-  // check_daemon response (default "none": nothing running to talk to).
-  daemonHealth?: "ok" | "skew" | "none";
+  // check_daemon's answer (default "none": nothing running to talk to).
+  daemonHealth?: { state: "ok" | "none" | "confirm" | "skew" | "newer"; exe?: string; error?: string; usable?: boolean };
+  // hand_off_daemon: the error it fails with.
+  handOffError?: string;
+  // web_start result: the phone page's address, or the error it fails with.
+  phone?: { url: string | null } | { error: string };
+  // web_get_cert: the error it fails with; unset, it gets a certificate.
+  certError?: string;
+  // web_get_cert: how long the password, then tailscale, take.
+  certDelayMs?: number;
   // worktree_info response (whether the session dir is a linked worktree).
   // Unset: derived from `git` (root = main checkout, "<root>.x" = linked).
   worktreeInfo?: { is_linked: boolean; path: string; main: string } | null;
@@ -58,6 +86,12 @@ export interface MockConfig {
       is_main?: boolean;
       detached?: boolean;
     }[];
+    // branch_states, by branch; the rest come back unknown.
+    states?: Record<string, { merged: boolean; ahead: number; behind: number }>;
+    // github_url's answer.
+    github?: string;
+    // update_base's note; set, the base is the remote copy's commit.
+    updateNote?: string;
   };
 }
 
@@ -66,6 +100,16 @@ export interface MockConfig {
 // (localStorage-backed) store plugin, no-op window/dialog/clipboard plugins, and
 // stubbed app commands. Must not reference anything outside itself.
 function install(config: MockConfig) {
+  // Browser access while it is off (web::WebStatus). Here, not at the top:
+  // this function runs in the page, without the module around it.
+  const NO_PHONE = {
+    url: null,
+    local_url: null,
+    error: null,
+    https_until: null,
+    devices: [],
+    link_request: null,
+  };
   const cfg = config || {};
   const w = window as unknown as Record<string, unknown>;
   w.__MOCK__ = cfg;
@@ -84,6 +128,8 @@ function install(config: MockConfig) {
   // (e.g. React StrictMode) replaces the dead one. A test pushes output (e.g. a
   // bell) into a terminal by creation order (see __emitTerminal).
   const termChannels = new Map<string, (m: unknown) => void>();
+  // The machine each terminal was opened on; undefined for this one.
+  const termMachines = new Map<string, string | undefined>();
   // The Channel's registered callback id per terminal. Real Tauri unregisters a
   // channel's callback when the Rust side drops it (close/kill); without doing
   // the same here, every closed terminal's channel closure (which holds the
@@ -164,22 +210,68 @@ function install(config: MockConfig) {
   // --- app commands ---
   function appInvoke(cmd: string, args: Record<string, unknown>): unknown {
     const m = (w.__MOCK__ || {}) as MockConfig;
+    const machine = (args.machine ?? args.target ?? (args.opts as { machine?: string } | undefined)?.machine) as
+      | string
+      | undefined;
+    // Each call sent to another machine's daemon: [command, machine].
+    if (machine !== undefined) {
+      const store = w.__MOCK__ as Record<string, unknown>;
+      store.remoteCalls = [...((store.remoteCalls as unknown[]) ?? []), [cmd, machine]];
+    }
     switch (cmd) {
+      case "connect_machine":
+        if (m.machineError) throw m.machineError;
+        return "0.9.0";
+      case "test_machine":
+        if (m.machineError) throw m.machineError;
+        return { there: m.machineVersion ?? "0.9.0", here: "0.9.0" };
+      case "machine_key_setup":
+        return { key: `/cfg/machine-keys/${args.target}`, command: ["sh", "-c", "printf '%s' \"$1\" | ssh -- \"$2\"", "thel-key-setup", "restrict ssh-ed25519 AAA", args.target] };
+      case "machine_ssh":
+        return { key: { kind: "ssh" }, port: null, own: false, ...m.machineSsh };
+      case "set_machine_ssh": {
+        const settings = args.settings as NonNullable<MockConfig["machineSsh"]>;
+        if (settings.key?.kind === "file" && !settings.key.path?.startsWith("/"))
+          throw `${settings.key.path}: give the key file's full path`;
+        m.machineSsh = { ...m.machineSsh, ...settings };
+        return null;
+      }
+      case "ssh_keys":
+        return m.sshKeys ?? [];
+      case "tailnet_machines":
+        if (!m.tailnet) throw "Tailscale is not installed";
+        return m.tailnet;
       case "clipboard_files":
         return [];
+      case "use_session_size":
+        (m.claims ??= []).push(args.id as string);
+        return null;
       case "write_session":
         (m.writes ??= []).push(args.data as string);
+        (m.writesTo ??= {})[args.id as string] =
+          (m.writesTo[args.id as string] ?? "") + (args.data as string);
         return null;
       case "create_session": {
+        if (machine !== undefined && m.machineError) throw m.machineError;
         // The directory each terminal was spawned in, keyed by terminal, so a
         // test can check where a new one landed. Not a single "last" value: a
         // tab going to the background re-opens by id right after, which would
         // overwrite it.
         {
-          const o = args.opts as { id: string; cwd?: string; args?: string[] };
+          const o = args.opts as {
+            id: string;
+            cwd?: string;
+            args?: string[];
+            env?: Record<string, string>;
+          };
           const store = w.__MOCK__ as Record<string, unknown>;
           const seen = (store.spawns ??= {}) as Record<string, unknown>;
-          seen[o.id] = { cwd: o.cwd, args: o.args };
+          seen[o.id] = {
+            cwd: o.cwd,
+            args: o.args,
+            ...(machine === undefined ? {} : { machine, command: o.command }),
+          };
+          ((store.envs ??= {}) as Record<string, unknown>)[o.id] = o.env;
         }
         const ch = args.onData as
           | { onmessage?: (msg: unknown) => void; id?: number }
@@ -193,6 +285,7 @@ function install(config: MockConfig) {
           const oldCb = termCbIds.get(termId);
           if (oldCb !== undefined) callbacks.delete(oldCb);
           termChannels.set(termId, send);
+          termMachines.set(termId, machine);
           if (typeof ch.id === "number") termCbIds.set(termId, ch.id);
           const delay = m.createSessionDelayMs ?? 0;
           const replay = (args.opts as { replay?: string }).replay;
@@ -224,6 +317,9 @@ function install(config: MockConfig) {
         store.killed = killed;
         return null;
       }
+      case "live_terminals":
+        if (args.machine !== undefined && m.machineRebooted) return [];
+        return m.freshDaemon ? [] : (args.ids as string[]) || [];
       case "terminal_status":
         return {
           busy: m.terminalBusy ?? false,
@@ -239,7 +335,12 @@ function install(config: MockConfig) {
         return Object.fromEntries(
           ((args.ids as string[]) || []).map((id) => [
             id,
-            { cpuSeconds: n * 0.5, rssBytes: 64 * 1024 * 1024 },
+            {
+              cpuSeconds: n * 0.5,
+              rssBytes: 64 * 1024 * 1024,
+              // Like the daemon, which knows the ports of tabs no window shows.
+              ports: termChannels.has(id) ? [] : (m.ports ?? []),
+            },
           ]),
         );
       }
@@ -298,9 +399,21 @@ function install(config: MockConfig) {
             string
           >)?.[String(args.id)] ?? null
         );
+      // Whether agy's plugins folder links to thel's plugin.
+      case "agy_plugin":
+        return !!(w.__MOCK__ as Record<string, unknown>).agyPlugin;
+      case "set_agy_plugin":
+        (w.__MOCK__ as Record<string, unknown>).agyPlugin = args.on;
+        return null;
       case "spawn_detached":
         (w.__MOCK__ as Record<string, unknown>).lastDetached = args;
         return null;
+      case "read_markdown": {
+        const files = (w.__MOCK__ as { markdown?: Record<string, string> }).markdown ?? {};
+        const text = files[String(args.path)];
+        if (text === undefined) throw `${args.path}: No such file or directory`;
+        return text;
+      }
       case "open_url": {
         (w.__MOCK__ as Record<string, unknown>).lastOpenedUrl = args.url;
         // The backend refuses some schemes outright; a test opts into that with
@@ -326,7 +439,14 @@ function install(config: MockConfig) {
         return null;
       }
       case "list_worktrees":
-        return (m.git?.worktrees || []).map((wt) => ({
+        return (m.git?.worktrees || [])
+          .filter(
+            (wt) =>
+              !(((w.__MOCK__ as Record<string, unknown>).removed as { path: string }[]) || []).some(
+                (r) => r.path === wt.path,
+              ),
+          )
+          .map((wt) => ({
           head: "0000000",
           is_main: false,
           detached: false,
@@ -343,10 +463,31 @@ function install(config: MockConfig) {
           has_remote: remotes.length > 0 || !!m.git?.fetchedRemotes?.length,
         };
       }
+      case "branch_states": {
+        const all = m.git?.states ?? {};
+        const states = Object.fromEntries(
+          ((args.branches as string[]) ?? []).filter((b) => b in all).map((b) => [b, all[b]]),
+        );
+        return { target: "origin/main", states };
+      }
+      case "github_url":
+        return m.git?.github ?? null;
+      case "update_base": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        store.updated = [...((store.updated as unknown[]) || []), args];
+        const note = m.git?.updateNote ?? null;
+        return { base: note ? "f00dfeed" : args.branch, note };
+      }
       case "fetch_remote": {
         const store = w.__MOCK__ as Record<string, unknown>;
         store.fetched = ((store.fetched as number) || 0) + 1;
         return null;
+      }
+      case "fetch_pull": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        store.pulled = args;
+        if (store.fetchPullFails) throw new Error(String(store.fetchPullFails));
+        return "abc1234";
       }
       case "create_folder": {
         const store = w.__MOCK__ as Record<string, unknown>;
@@ -378,7 +519,77 @@ function install(config: MockConfig) {
         return null;
       }
       case "check_daemon":
-        return m.daemonHealth ?? "none";
+        return { state: "none", exe: null, error: null, usable: false, build: "1.2.3", ...m.daemonHealth };
+      case "hand_off_daemon":
+        if (m.handOffError) throw m.handOffError;
+        (w.__MOCK__ as Record<string, unknown>).handedOffTo = args.exe;
+        return null;
+      case "web_start": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        const until = store.certUntil as number | undefined;
+        store.phoneStarts = ((store.phoneStarts as number) || 0) + 1;
+        const phone = m.phone ?? { url: "http://box.tail.ts.net:7339/" };
+        if ("error" in phone) {
+          store.phoneStatus = { ...NO_PHONE, error: phone.error };
+          throw phone.error;
+        }
+        store.phoneStatus = {
+          ...NO_PHONE,
+          devices: (store.phoneDevices as unknown[] | undefined) ?? [],
+          url: phone.url && until ? phone.url.replace("http:", "https:") : phone.url,
+          https_until: until ?? null,
+          local_url: "http://127.0.0.1:7339/",
+        };
+        return store.phoneStatus;
+      }
+      case "web_get_cert": {
+        if (m.certError) throw m.certError;
+        const wait = () => new Promise((r) => setTimeout(r, m.certDelayMs ?? 0));
+        return wait().then(() => {
+          (args.onAuthorized as { onmessage?: (m: unknown) => void } | undefined)?.onmessage?.(null);
+          return wait();
+        }).then(() => {
+          // 2027-03-02, as a certificate's expiry.
+          (w.__MOCK__ as Record<string, unknown>).certUntil = 1803982272;
+          return null;
+        });
+      }
+      case "web_stop":
+        (w.__MOCK__ as Record<string, unknown>).phoneStatus = NO_PHONE;
+        return null;
+      case "web_status":
+        // A copy, as the real command gives: tests change the stored one in place.
+        return { ...(((w.__MOCK__ as Record<string, unknown>).phoneStatus as object) ?? NO_PHONE) };
+      // Linking: a test stands in for the device by setting
+      // phoneStatus.link_request.
+      case "web_link_here":
+        return "http://127.0.0.1:7339/#link=48291736&here";
+      case "web_link_start":
+        (w.__MOCK__ as Record<string, unknown>).linkPasskey = args.passkey;
+        return "48291736";
+      case "web_link_confirm": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        const st = store.phoneStatus as { link_request: { name: string; code: string } | null; devices: unknown[] };
+        if (!st.link_request) throw "No device is asking to link.";
+        if (args.code !== st.link_request.code) throw "Another device asked to link in the meantime. Check its code.";
+        st.devices = [...st.devices, { id: `d${st.devices.length + 1}`, name: st.link_request.name, linked: 1764700000, connected: false }];
+        store.phoneDevices = st.devices;
+        st.link_request = null;
+        return null;
+      }
+      case "web_link_cancel":
+        (w.__MOCK__ as { phoneStatus: { link_request: unknown } }).phoneStatus.link_request = null;
+        return null;
+      case "web_unlink": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        const st = store.phoneStatus as { devices: { id: string }[] };
+        st.devices = st.devices.filter((d) => d.id !== args.id);
+        store.phoneDevices = st.devices;
+        return null;
+      }
+      case "report_window":
+        (w.__MOCK__ as Record<string, unknown>).windowReport = args.report;
+        return null;
       case "restart_daemon":
         (w.__MOCK__ as Record<string, unknown>).restartedDaemon = true;
         return null;
@@ -390,6 +601,11 @@ function install(config: MockConfig) {
         const cwd = String(args.cwd || "");
         if (g && (cwd === g.root || cwd.startsWith(g.root + "/") || cwd.startsWith(g.root + ".")))
           return { is_linked: cwd !== g.root, path: cwd, main: g.root };
+        return null;
+      }
+      case "delete_merged_branch": {
+        const store = w.__MOCK__ as Record<string, unknown>;
+        store.deletedBranches = [...((store.deletedBranches as unknown[]) || []), args.branch];
         return null;
       }
       case "remove_worktree": {
@@ -413,7 +629,7 @@ function install(config: MockConfig) {
         return Promise.resolve(
           (w.__MOCK__ as MockConfig).pickedFolder ?? null,
         );
-      if (cmd.startsWith("plugin:clipboard-manager|")) {
+      if (cmd.startsWith("plugin:clipboard-manager|") || cmd === "copy_text") {
         if (cmd.endsWith("read_text"))
           return Promise.resolve((w.__MOCK__ as Record<string, unknown>).clipboard || "");
         // __MOCK__.clipboardFails makes every write fail, as when a Wayland
@@ -520,6 +736,19 @@ function install(config: MockConfig) {
       send?.({ kind: "busy", busy });
       return !!send;
     },
+    // A notification an agent's hook sent through the daemon, for a turn
+    // event ("finished", "asking").
+    __agentNotifyById: (id: string, event: string, message: string) => {
+      const send = termChannels.get(id);
+      send?.({ kind: "notify", message, event });
+      return !!send;
+    },
+    // Whether a terminal has this window's size, as the daemon tells it.
+    __fitTerminalById: (id: string, fits: boolean) => {
+      const send = termChannels.get(id);
+      send?.({ kind: "fit", fits });
+      return !!send;
+    },
     // The daemon's pushed idle state for one terminal.
     __idleTerminalById: (id: string, idle: boolean) => {
       const send = termChannels.get(id);
@@ -533,6 +762,16 @@ function install(config: MockConfig) {
     __exitTerminalById: (id: string, code: number | null) =>
       termChannels.get(id)?.({ kind: "exit", code }),
     __hasTerminalChannel: (id: string) => termChannels.has(id),
+    // The link to `machine` breaks, as when its ssh dies: each of its
+    // terminals hears so and loses its channel. Returns how many did.
+    __loseMachine: (machine: string) => {
+      const ids = [...termMachines].filter(([id, m]) => m === machine && termChannels.has(id)).map(([id]) => id);
+      for (const id of ids) {
+        termChannels.get(id)?.({ kind: "lost" });
+        termChannels.delete(id);
+      }
+      return ids.length;
+    },
     // Drive the OS "close window" flow: run the registered close-requested
     // handler exactly as the @tauri-apps API does. Returns false if no handler
     // is registered yet. The window is "closed" when it then invokes destroy().

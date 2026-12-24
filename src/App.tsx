@@ -14,14 +14,19 @@ import { SettingsDialog } from "@/components/SettingsDialog";
 import { InitialScreen, showInitialScreenOnFirstRun } from "@/components/InitialScreen";
 import { LaunchersDialog } from "@/components/LaunchersDialog";
 import { NotificationsDialog } from "@/components/NotificationsDialog";
+import { RemoteDialogs } from "@/components/RemoteDevices";
 import { SessionsDialog } from "@/components/SessionsDialog";
-import { DaemonSkewDialog } from "@/components/DaemonSkewDialog";
+import { DaemonUpdateDialog, putOff } from "@/components/DaemonUpdateDialog";
 import { QuitSessionsDialog } from "@/components/QuitSessionsDialog";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { SessionSettingsDialog } from "@/components/SessionSettingsDialog";
-import { SessionUsageDialog } from "@/components/SessionUsageDialog";
+import { UsageDialog } from "@/components/UsageDialog";
 import { SessionNotesPanel } from "@/components/SessionNotesPanel";
+import { MarkdownViewer } from "@/components/MarkdownViewer";
 import { AddIconDialog } from "@/components/AddIconDialog";
+import { SaveLayoutDialog } from "@/components/SaveLayoutDialog";
+import { StatusBoardDialog } from "@/components/StatusBoardDialog";
+import { WorktreesDialog } from "@/components/WorktreesDialog";
 import { Toaster } from "@/components/ui/sonner";
 import {
   hydrateSessions,
@@ -31,11 +36,13 @@ import {
 } from "@/lib/persistence";
 import { startSessionBridge, withdrawSessions } from "@/lib/sessionBridge";
 import { checkDaemon, killTerminalWindow } from "@/lib/pty";
+import { listenPhoneStarts, startPhone, startWindowReports, withdrawWindow } from "@/lib/phone";
+import { listenPageDriving } from "@/lib/pageDriving";
 import { hydrateLaunchers, startLauncherPersistence, flushLaunchers } from "@/store/launchers";
 import { hydrateKeybindings, startKeybindingPersistence, flushKeybindings } from "@/store/keybindings";
-import { flushNotes } from "@/store/notes";
+import { flushNotes, startSharedNoteSync } from "@/store/notes";
 import { startIconSync } from "@/store/icons";
-import { refreshSessionGit } from "@/lib/launch";
+import { refreshMerged, refreshSessionGit } from "@/lib/launch";
 import { useGlobalShortcuts } from "@/lib/useGlobalShortcuts";
 import { initFocusTracking, appFocused } from "@/lib/focus";
 import { useSessions, sessionTerminals } from "@/store/sessions";
@@ -167,17 +174,17 @@ export default function App() {
       if (order?.quit) return;
       // The window is closing for real now, so take it out of the list of
       // profiles to reopen on the next launch (a Close all order already did),
-      // and its sessions out of what `thel session` can reach.
-      if (order || (await releaseProfileWindow())) await withdrawSessions();
+      // and its sessions out of what `thel session` and the browser page reach.
+      if (order || (await releaseProfileWindow())) await Promise.all([withdrawSessions(), withdrawWindow()]);
     });
     return () => void unlisten.then((f) => f());
   }, []);
 
   // Restore the saved layout, then start persisting changes. Subscribing only
   // after hydration avoids overwriting the saved file with empty state. First
-  // make sure we're not about to talk to an incompatible daemon left by a
-  // previous version: if so, prompt to restart it and defer hydration (which
-  // would auto-start terminals against it) until the user resolves it.
+  // look at the daemon a previous version may have left. When the user has to
+  // decide about it, defer hydration (which would auto-start terminals against
+  // it): the dialog reloads the window after that.
   useEffect(() => {
     let stopped = false;
     let unsubscribe = () => {};
@@ -185,25 +192,29 @@ export default function App() {
       // A main window that's only here to reopen other profiles is about to go,
       // so it must not start this profile's terminals on the way out.
       if (!(await windowStays())) return;
-      const health = await checkDaemon().catch(() => "none" as const);
-      if (health === "skew") {
-        useUI.getState().setDaemonSkew(true);
+      const health = await checkDaemon().catch(() => null);
+      if (health?.state === "skew" || health?.state === "newer" || (health?.state === "confirm" && !putOff(health))) {
+        useUI.getState().setDaemonUpdate(health);
         return;
       }
+      // Errors show on the Phone settings tab.
+      if (usePrefs.getState().phoneAccess) void startPhone().catch(() => {});
       const stopMoves = await startSessionMoves();
       await hydrateSessions();
       const stopPersistence = startPersistence();
       const stopBridge = startSessionBridge();
+      const stopReports = startWindowReports();
       void showInitialScreenOnFirstRun();
       unsubscribe = () => {
         stopPersistence();
         stopMoves();
         stopBridge();
+        stopReports();
       };
       // Cleaned up meanwhile, as StrictMode's second mount in dev does: the
       // mount that follows starts its own.
       if (stopped) unsubscribe();
-      for (const s of useSessions.getState().sessions) void refreshSessionGit(s.id);
+      void Promise.all(useSessions.getState().sessions.map((s) => refreshSessionGit(s.id))).then(refreshMerged);
     })();
     return () => {
       stopped = true;
@@ -229,6 +240,22 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
+  // The phone page asks to start restored terminals no window started yet,
+  // and says when one of its devices drives.
+  useEffect(() => {
+    let unlisten = () => {};
+    let stopped = false;
+    void Promise.all([listenPhoneStarts(), listenPageDriving()]).then((us) => {
+      const all = () => us.forEach((u) => u());
+      if (stopped) all();
+      else unlisten = all;
+    });
+    return () => {
+      stopped = true;
+      unlisten();
+    };
+  }, []);
+
   // Keep the icon library in sync across profile windows.
   useEffect(() => {
     let unlisten = () => {};
@@ -236,14 +263,21 @@ export default function App() {
     return () => unlisten();
   }, []);
 
+  useEffect(() => {
+    let unlisten = () => {};
+    startSharedNoteSync().then((u) => (unlisten = u));
+    return () => unlisten();
+  }, []);
+
   // Keep the active session's git branch/dirty state fresh: immediately when it
   // changes, and on a light interval to catch edits made in its terminals.
   useEffect(() => {
     let prev = useSessions.getState().activeSessionId;
+    let ticks = 0;
     const unsub = useSessions.subscribe((s) => {
       if (s.activeSessionId && s.activeSessionId !== prev) {
         prev = s.activeSessionId;
-        void refreshSessionGit(s.activeSessionId);
+        void refreshSessionGit(s.activeSessionId).then(refreshMerged);
       }
     });
     const interval = setInterval(() => {
@@ -251,7 +285,8 @@ export default function App() {
       // on the next tick after they return.
       if (!appFocused()) return;
       const id = useSessions.getState().activeSessionId;
-      if (id) void refreshSessionGit(id);
+      // A merge is noticed after a fetch or pull, so a minute is soon enough.
+      if (id) void refreshSessionGit(id).then(++ticks % 12 === 0 ? refreshMerged : undefined);
     }, 5000);
     return () => {
       unsub();
@@ -298,15 +333,20 @@ export default function App() {
       <InitialScreen />
       <LaunchersDialog />
       <NotificationsDialog />
+      <RemoteDialogs />
       <SessionsDialog />
-      <DaemonSkewDialog />
+      <DaemonUpdateDialog />
       <QuitSessionsDialog />
       <ShortcutsDialog />
       <SessionSettingsDialog />
-      <SessionUsageDialog />
+      <UsageDialog />
       <SessionNotesPanel />
+      <MarkdownViewer />
       <AddIconDialog />
       <CloseAllDialog />
+      <SaveLayoutDialog />
+      <StatusBoardDialog />
+      <WorktreesDialog />
       <AppProfileDialog />
       <Toaster />
     </div>

@@ -84,3 +84,35 @@ test("copy mode extends the match instead of starting over", async ({
 
   expect(await clipboard(page)).toBe("needle omega");
 });
+
+test("find from copy mode lands back in it on the match", async ({ page }) => {
+  await sessionWithOutput(page, "alpha beta gamma\r\nbeta delta\r\n");
+  await page.keyboard.press("Control+Shift+Space");
+  await page.keyboard.press("g");
+  await page.keyboard.press("Space"); // start a selection at the top
+
+  await page.keyboard.press("Control+Shift+F");
+  const input = page.getByRole("textbox", { name: "Find in terminal output" });
+  await expect(input).toBeFocused();
+  await input.fill("gamma");
+  await page.keyboard.press("Escape");
+
+  await expect(input).toBeHidden();
+  await expect(hint(page)).toBeVisible();
+  await page.keyboard.press("Enter");
+  expect(await clipboard(page)).toBe("$ alpha beta gamma");
+});
+
+test("Escape from find without a match goes back to copy mode as it was", async ({ page }) => {
+  await sessionWithOutput(page, "alpha\r\n");
+  await page.keyboard.press("Control+Shift+Space");
+  await page.keyboard.press("g");
+  await page.keyboard.press("Control+Shift+F");
+  await page.getByRole("textbox", { name: "Find in terminal output" }).fill("nothing here");
+  await page.keyboard.press("Escape");
+  await expect(hint(page)).toBeVisible();
+  await page.keyboard.press("Space");
+  await page.keyboard.press("$");
+  await page.keyboard.press("y");
+  expect(await clipboard(page)).toBe("$ alpha");
+});

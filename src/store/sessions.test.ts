@@ -1,15 +1,20 @@
 import { test, expect, describe, beforeEach, vi } from "vitest";
 import {
+  broadcastPeers,
+  flipSplitAround,
   resizeSplitAt,
   evenLayout,
   splitShares,
   dividerShare,
   swapLeaves,
+  growPane,
   useSessions,
+  withFreePorts,
   type LayoutNode,
   type Session,
   type Terminal,
 } from "./sessions";
+import { isInactive } from "@/lib/sessionGroups";
 
 const term = (id: string, extra: Partial<Terminal> = {}): Terminal => ({
   id,
@@ -187,6 +192,32 @@ describe("moving a session between profiles", () => {
   });
 });
 
+describe("sleepSession", () => {
+  test("ends the live terminals, keeps the tabs dormant, and shows a session that runs", async () => {
+    const pty = await import("@/lib/pty");
+    const kill = vi.spyOn(pty, "killTerminalWindow").mockResolvedValue();
+    useSessions.getState().markExited("t3", 0);
+    useSessions.getState().setAttention("t3", true);
+    useSessions.getState().setBusy("t1", true);
+    useSessions.getState().sleepSession("s1");
+    expect(kill.mock.calls.map((c) => c[0]).sort()).toEqual(["t1", "t2"]);
+    expect(["t1", "t2", "t3"].map((id) => findTerm(S(), id)?.dormant)).toEqual([true, true, undefined]);
+    expect(findTerm(S(), "t1")?.busy).toBe(false);
+    expect(useSessions.getState().activeSessionId).toBe("s2");
+    expect(isInactive(S()[0], "s2")).toBe(true);
+    kill.mockRestore();
+  });
+
+  test("shows no session when every other one is inactive", async () => {
+    const pty = await import("@/lib/pty");
+    const kill = vi.spyOn(pty, "killTerminalWindow").mockResolvedValue();
+    useSessions.getState().markDormant(["t4"]);
+    useSessions.getState().sleepSession("s1");
+    expect(useSessions.getState().activeSessionId).toBeUndefined();
+    kill.mockRestore();
+  });
+});
+
 describe("runtime setters that change nothing", () => {
   beforeEach(() => useSessions.setState({ sessions: seed() }));
 
@@ -203,6 +234,66 @@ describe("runtime setters that change nothing", () => {
     setSessionGit("s1", "main", false, "/repo");
     unsubscribe();
     expect(listener).not.toHaveBeenCalled();
+  });
+});
+
+test("a terminal woken before markDormant lands stays awake", () => {
+  useSessions.setState({ sessions: seed() });
+  const { wake, markDormant } = useSessions.getState();
+  wake("t1");
+  markDormant(["t1"]);
+  const t1 = S()
+    .flatMap((s) => s.groups.flatMap((g) => g.terminals))
+    .find((t) => t.id === "t1");
+  expect(t1?.dormant).toBe(false);
+});
+
+describe("broadcastPeers", () => {
+  const session = {
+    id: "s",
+    groups: [
+      { id: "g1", terminals: [], activeTerminalId: "a" },
+      { id: "g2", terminals: [], activeTerminalId: "b" },
+      { id: "g3", terminals: [] },
+    ],
+  } as unknown as Session;
+
+  test("lists the other shown terminals", () => {
+    expect(broadcastPeers([session], "s", "a")).toEqual(["b"]);
+  });
+
+  test("is null when the session is not broadcasting", () => {
+    expect(broadcastPeers([session], null, "a")).toBeNull();
+    expect(broadcastPeers([session], "other", "a")).toBeNull();
+  });
+
+  test("is null for a terminal not on screen", () => {
+    expect(broadcastPeers([session], "s", "background")).toBeNull();
+  });
+});
+
+describe("flipSplitAround", () => {
+  const leaf = (group: string) => ({ t: "leaf" as const, group });
+  const tree = {
+    t: "split" as const,
+    dir: "row" as const,
+    children: [
+      leaf("a"),
+      { t: "split" as const, dir: "col" as const, children: [leaf("b"), leaf("c")] },
+    ],
+  };
+
+  test("flips only the split that holds the pane", () => {
+    expect(flipSplitAround(tree, "b")).toEqual({
+      ...tree,
+      children: [leaf("a"), { t: "split", dir: "row", children: [leaf("b"), leaf("c")] }],
+    });
+    expect(flipSplitAround(tree, "a").dir).toBe("col");
+  });
+
+  test("leaves a lone pane alone", () => {
+    const lone = leaf("a");
+    expect(flipSplitAround(lone, "a")).toBe(lone);
   });
 });
 
@@ -304,4 +395,78 @@ test("a divider drag keeps both panes above zero, even in a small pair", () => {
       expect(pair - first).toBeGreaterThan(0);
     }
   }
+});
+
+describe("session ports", () => {
+  test("gives each session the lowest block no other session has", () => {
+    useSessions.setState({ sessions: [] });
+    const store = useSessions.getState();
+    const a = store.addSession({ name: "a" });
+    const b = store.addSession({ name: "b" });
+    expect([a.port, b.port]).toEqual([3100, 3110]);
+    store.removeSession(a.id);
+    expect(store.addSession({ name: "c" }).port).toBe(3100);
+  });
+
+  test("gives a session started from outside the window a block too", () => {
+    useSessions.setState({ sessions: [] });
+    const store = useSessions.getState();
+    store.addSession({ name: "a" });
+    const id = store.adoptTerminal(term("t9"), { name: "b", cwd: "/tmp" });
+    expect(S().find((s) => s.id === id)?.port).toBe(3110);
+  });
+
+  test("moves a session that arrives with a taken block to a free one", () => {
+    useSessions.setState({ sessions: [] });
+    const store = useSessions.getState();
+    store.addSession({ name: "a" });
+    const [moved] = seed();
+    store.receiveSession({ ...moved, port: 3100 });
+    expect(S().map((s) => s.port)).toEqual([3100, 3110]);
+  });
+
+  test("gives restored sessions with a taken or no block a free one", () => {
+    const [a, b, c] = [...seed(), seed()[0]].map((s, i) => ({ ...s, id: `x${i}` }));
+    const ports = withFreePorts([
+      { ...a, port: 3110 },
+      { ...b, port: 3110 },
+      { ...c, port: undefined },
+    ]).map((s) => s.port);
+    expect(ports).toEqual([3110, 3100, 3120]);
+  });
+});
+
+describe("growPane", () => {
+  const tree: LayoutNode = {
+    t: "split",
+    dir: "row",
+    children: [
+      { t: "leaf", group: "a" },
+      {
+        t: "split",
+        dir: "col",
+        children: [
+          { t: "leaf", group: "b" },
+          { t: "leaf", group: "c" },
+          { t: "leaf", group: "d" },
+        ],
+      },
+    ],
+  };
+  const shares = (n: LayoutNode) => (n.t === "split" ? splitShares(n).map((s) => +s.toFixed(2)) : []);
+
+  test("grows every split around the pane and keeps the rest in proportion", () => {
+    const grown = growPane(tree, "c");
+    expect(shares(grown)).toEqual([0.3, 0.7]);
+    expect(shares((grown as Extract<LayoutNode, { t: "split" }>).children[1])).toEqual([0.15, 0.7, 0.15]);
+    expect(growPane(tree, "c")).toBe(grown);
+  });
+
+  test("leaves splits beside the pane, and a pane already larger, alone", () => {
+    const grown = growPane(tree, "a") as Extract<LayoutNode, { t: "split" }>;
+    expect(grown.children[1]).toBe(tree.children[1]);
+    const wide: LayoutNode = { ...tree, sizes: [9, 1] };
+    expect(shares(growPane(wide, "a"))).toEqual([0.9, 0.1]);
+    expect(growPane(tree, "gone")).toBe(tree);
+  });
 });

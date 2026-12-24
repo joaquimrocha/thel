@@ -1,11 +1,17 @@
 import { isMac } from "./platform";
+import type { Side } from "./paneGeometry";
 import { useUI } from "@/store/ui";
+import { useSessions } from "@/store/sessions";
+import { activeViewTab, showShortcuts } from "@/lib/views";
 import { addTerminal, splitPane } from "@/lib/launch";
 import {
   closeActiveTerminal,
   closeAllTerminals,
+  flipActiveSplit,
   swapActivePane,
   evenActiveSplits,
+  focusPaneOnSide,
+  resizeActivePane,
   cycleTerminal,
   cycleSession,
   cyclePane,
@@ -15,7 +21,10 @@ import {
   toggleActiveTerminalMute,
   openActiveSessionSettings,
   toggleActiveSessionUsage,
+  toggleProfileUsage,
   toggleActiveSessionNotes,
+  toggleProfileNotes,
+  toggleActiveSessionBroadcast,
   moveTerminalToPane,
   closeActiveSession,
   goToNextFinishedOrWorkingTerminal,
@@ -35,7 +44,8 @@ export interface Combo {
 export interface Shortcut {
   id: string;
   description: string;
-  defaultCombo: Combo;
+  // Unset when no free key suits it on this platform.
+  defaultCombo?: Combo;
   run: () => void;
   // Handled inside the focused terminal (see TerminalPane), not the global
   // shortcut handler. Still listed/rebindable in the shortcuts panel; the
@@ -48,7 +58,27 @@ export interface Shortcut {
 }
 
 const ui = () => useUI.getState();
-const def = (mac: Combo, other: Combo): Combo => (isMac ? mac : other);
+const def = <T extends Combo | undefined>(mac: Combo, other: T): Combo | T => (isMac ? mac : other);
+
+const SIDES: Side[] = ["left", "right", "up", "down"];
+const SIDE_KEY: Record<Side, string> = {
+  left: "ArrowLeft",
+  right: "ArrowRight",
+  up: "ArrowUp",
+  down: "ArrowDown",
+};
+const SIDE_VIM_KEY: Record<Side, string> = {
+  left: "KeyH",
+  right: "KeyL",
+  up: "KeyK",
+  down: "KeyJ",
+};
+const SIDE_WORD: Record<Side, string> = {
+  left: "on the left",
+  right: "on the right",
+  up: "above",
+  down: "below",
+};
 
 export const SHORTCUTS: Shortcut[] = [
   {
@@ -248,6 +278,16 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => runTerminalAction("terminal-copy-last-output"),
   },
   {
+    id: "terminal-bookmark",
+    description: "Bookmark the cursor's line, or remove its bookmark",
+    terminalOnly: true,
+    defaultCombo: def(
+      { code: "KeyM", meta: true, alt: true, shift: true },
+      { code: "KeyM", ctrl: true, alt: true, shift: true },
+    ),
+    run: () => runTerminalAction("terminal-bookmark"),
+  },
+  {
     id: "terminal-hints",
     description: "Open a link or path on screen by its label",
     terminalOnly: true,
@@ -289,7 +329,7 @@ export const SHORTCUTS: Shortcut[] = [
   },
   {
     id: "prev-prompt",
-    description: "Scroll to previous shell prompt",
+    description: "Scroll to previous shell prompt or bookmark",
     terminalOnly: true,
     defaultCombo: def(
       { code: "ArrowUp", meta: true, shift: true },
@@ -299,7 +339,7 @@ export const SHORTCUTS: Shortcut[] = [
   },
   {
     id: "next-prompt",
-    description: "Scroll to next shell prompt",
+    description: "Scroll to next shell prompt or bookmark",
     terminalOnly: true,
     defaultCombo: def(
       { code: "ArrowDown", meta: true, shift: true },
@@ -382,6 +422,15 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => toggleMaximizePane(),
   },
   {
+    id: "flip-split",
+    description: "Flip split direction (side by side or stacked)",
+    defaultCombo: def(
+      { code: "KeyR", meta: true, alt: true },
+      { code: "KeyR", ctrl: true, alt: true },
+    ),
+    run: () => flipActiveSplit(),
+  },
+  {
     id: "swap-pane",
     description: "Swap pane with the next one (split)",
     defaultCombo: def(
@@ -400,6 +449,29 @@ export const SHORTCUTS: Shortcut[] = [
     ),
     run: () => evenActiveSplits(),
   },
+  ...SIDES.map(
+    (side): Shortcut => ({
+      id: `focus-pane-${side}`,
+      description: `Go to the pane ${SIDE_WORD[side]}`,
+      // iTerm2's and Ghostty's keys on macOS. GNOME switches workspaces
+      // on Ctrl+Alt+Arrow, so Linux uses Vim's letters.
+      defaultCombo: def(
+        { code: SIDE_KEY[side], meta: true, alt: true },
+        { code: SIDE_VIM_KEY[side], ctrl: true, alt: true, shift: true },
+      ),
+      run: () => focusPaneOnSide(side),
+    }),
+  ),
+  ...SIDES.map(
+    (side): Shortcut => ({
+      id: `resize-pane-${side}`,
+      description: `Move the pane's divider ${side}`,
+      // GNOME moves windows between workspaces on Ctrl+Alt+Shift+Arrow,
+      // and KDE switches desktops on Meta+Ctrl+Arrow: no Linux default.
+      defaultCombo: def({ code: SIDE_KEY[side], meta: true, ctrl: true }, undefined),
+      run: () => resizeActivePane(side),
+    }),
+  ),
   {
     id: "move-terminal-right",
     description: "Move terminal right",
@@ -489,6 +561,16 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => ui().toggleSidebarMenu(),
   },
   {
+    id: "status-board",
+    description: "Status board",
+    // A for all sessions, or agents.
+    defaultCombo: def(
+      { code: "KeyA", meta: true, shift: true },
+      { code: "KeyA", ctrl: true, shift: true },
+    ),
+    run: () => ui().setBoardOpen(!ui().boardOpen),
+  },
+  {
     id: "notifications",
     description: "Notifications",
     defaultCombo: def(
@@ -531,6 +613,24 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => toggleActiveSessionUsage(),
   },
   {
+    id: "profile-usage",
+    description: "Resource usage of all sessions",
+    defaultCombo: def(
+      { code: "KeyR", meta: true, alt: true, shift: true },
+      { code: "KeyR", ctrl: true, alt: true, shift: true },
+    ),
+    run: () => toggleProfileUsage(),
+  },
+  {
+    id: "session-broadcast",
+    description: "Type into all panes of the session",
+    defaultCombo: def(
+      { code: "KeyI", meta: true, alt: true },
+      { code: "KeyI", ctrl: true, alt: true },
+    ),
+    run: () => toggleActiveSessionBroadcast(),
+  },
+  {
     id: "session-notes",
     description: "Session notes",
     // N for notes; plain Cmd/Ctrl+Shift+N is already New session on Linux.
@@ -541,12 +641,24 @@ export const SHORTCUTS: Shortcut[] = [
     run: () => toggleActiveSessionNotes(),
   },
   {
+    id: "profile-notes",
+    description: "Profile notes",
+    defaultCombo: def(
+      { code: "KeyN", meta: true, alt: true, shift: true },
+      { code: "KeyN", ctrl: true, alt: true, shift: true },
+    ),
+    run: () => toggleProfileNotes(),
+  },
+  {
     id: "help",
     description: "Keyboard shortcuts",
     defaultCombo: def({ code: "Slash", meta: true }, { code: "Slash", ctrl: true }),
     run: () => {
       const s = useUI.getState();
-      s.setHelpOpen(!s.helpOpen);
+      if (s.helpOpen) return s.setHelpOpen(false);
+      const tab = activeViewTab("shortcuts");
+      if (tab) useSessions.getState().closeTerminal(tab);
+      else showShortcuts();
     },
   },
 ];
@@ -555,6 +667,7 @@ export const SHORTCUTS: Shortcut[] = [
 export const STATIC_SHORTCUTS: { keys: string; description: string }[] = [
   { keys: isMac ? "⌘+ / ⌘- / ⌘0" : "Ctrl++ / Ctrl+- / Ctrl+0", description: "Zoom terminal in / out / reset" },
   { keys: isMac ? "⌘1–9" : "Alt+1–9", description: "Jump to terminal 1–9" },
+  { keys: isMac ? "⌘⌥1–9" : "Ctrl+Alt+1–9", description: "Jump to session 1–9" },
   { keys: "↑ / ↓ or j / k", description: "Move between sessions (list focused)" },
   { keys: "Enter", description: "Open highlighted session" },
   { keys: "x", description: "Close highlighted session" },
@@ -650,6 +763,16 @@ export function matchJumpDigit(e: KeyboardEvent): number | null {
   const ok = isMac ? e.metaKey && !e.altKey : e.altKey && !e.ctrlKey;
   if (ok && /^Digit[1-9]$/.test(e.code)) return Number(e.code.slice(5)) - 1;
   return null;
+}
+
+/**
+ * The 0-based session index for ⌘⌥1–9 (macOS) or Ctrl+Alt+1–9, else null.
+ * AltGr is left alone: some layouts type characters like @ with it.
+ */
+export function matchSessionDigit(e: KeyboardEvent): number | null {
+  const ok = isMac ? e.metaKey && e.altKey && !e.ctrlKey : e.ctrlKey && e.altKey && !e.metaKey;
+  if (!ok || e.shiftKey || e.getModifierState?.("AltGraph")) return null;
+  return /^Digit[1-9]$/.test(e.code) ? Number(e.code.slice(5)) - 1 : null;
 }
 
 // Terminal zoom. Uses the platform's primary modifier. Zoom IN ignores Shift so

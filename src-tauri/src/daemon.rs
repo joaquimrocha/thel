@@ -15,7 +15,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::os::unix::io::{AsRawFd, RawFd};
+use std::os::unix::io::{AsRawFd, BorrowedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -23,8 +23,8 @@ use std::sync::mpsc::{sync_channel, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, LazyLock, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
-use portable_pty::{Child, MasterPty, PtySize};
+use parking_lot::{Condvar, Mutex, RwLock};
+use portable_pty::{Child, MasterPty};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -32,7 +32,21 @@ use tauri::ipc::Channel;
 use crate::pty::{decode_utf8_stream, CreateOpts, TermMsg};
 use crate::session::{Adopt, Approval, Closing, DirSession, Directory, NoteChange, Place, Reply, Request};
 
-const PROTOCOL_VERSION: u32 = 6;
+mod handoff;
+
+pub use handoff::{check, hand_off, Health};
+use handoff::{Version, HELLO_FORMAT};
+
+/// The version of the daemon: of what it and its clients say to each other,
+/// and of the state it hands to the daemon that replaces it (see handoff.rs).
+///
+/// - Minor: raise it when a message changes so that the two sides must match.
+///   A window then has the running daemon hand its terminals over.
+/// - Major: raise it only when this daemon can't read the state of the one
+///   before. Every terminal then ends with the update, so convert the old
+///   state instead wherever that is possible.
+const DAEMON_VERSION: Version = Version { major: 1, minor: 0 };
+
 const EMPTY_GRACE: Duration = Duration::from_secs(45);
 // How often the daemon samples each tab's foreground state to push busy
 // transitions. Foreground-pgroup changes have no kernel event, so this is a
@@ -92,9 +106,9 @@ const APPROVAL_SUMMARY_MAX: usize = 4096;
 /// line count. 50,000 lines of colorful output fit in it.
 const MAX_SCROLLBACK_BYTES: usize = 16 * 1024 * 1024;
 /// Bytes a tab may keep per line of scrollback it is asked for, between a
-/// floor and MAX_SCROLLBACK_BYTES. Output with few newlines, like a progress
-/// bar redrawn in place, fills the bytes and not the lines, so the line count
-/// alone would let every such tab hold the full cap.
+/// floor and MAX_SCROLLBACK_BYTES. The bytes are not trimmed by newline: a
+/// program that redraws in place, like an agent's spinner, sends dozens of
+/// newlines a second that never become scrollback lines.
 const SCROLLBACK_BYTES_PER_LINE: usize = 512;
 const MIN_SCROLLBACK_BYTES: usize = 512 * 1024;
 /// Lines of scrollback a tab keeps for a client that does not say, as the
@@ -104,14 +118,20 @@ const DEFAULT_SCROLLBACK_LINES: usize = 2000;
 /// limit. It keeps a client's count from overflowing once the rows are added.
 const MAX_SCROLLBACK_LINES: usize = 50_000;
 
-/// Lines a tab's scrollback keeps: the client's count, or the default, plus
-/// the rows on screen.
+/// Lines a tab's scrollback is sized for: the client's count, or the
+/// default, plus the rows on screen.
 fn kept_lines(scrollback: Option<usize>, rows: u16) -> usize {
     scrollback
         .unwrap_or(DEFAULT_SCROLLBACK_LINES)
         .min(MAX_SCROLLBACK_LINES)
         + usize::from(rows)
 }
+
+/// Lines a tab's screen parser keeps above the screen. A taller screen takes
+/// them back, and `thel session read` reaches one screen into them, so this
+/// is more rows than a screen should have. At 200 columns they take 1.3 MB
+/// a tab at most, less for short lines. The replay to clients is kept apart.
+const PARSER_SCROLLBACK_LINES: usize = 200;
 
 /// The most snapshot bytes in one OUTPUT frame. A full scrollback alone is as
 /// big as a frame may be, so a reattach sends it in pieces.
@@ -123,14 +143,14 @@ const OUTPUT: u8 = 1; // d→c: [u16 LE id_len][id][raw bytes]
 const INPUT: u8 = 2; // c→d: [u16 LE id_len][id][raw bytes]
 
 fn build_version() -> String {
-    env!("CARGO_PKG_VERSION").to_string()
+    crate::version()
 }
 
 pub fn is_daemon_arg() -> bool {
     std::env::args().any(|a| a == DAEMON_ARG)
 }
 
-fn app_dir_name() -> &'static str {
+pub(crate) fn app_dir_name() -> &'static str {
     if cfg!(debug_assertions) {
         "thel-dev"
     } else {
@@ -286,8 +306,8 @@ impl Peer {
         n > 0 && p.revents & (libc::POLLRDHUP | libc::POLLHUP) != 0
     }
 
-    /// Only a sandboxed peer waits for an answer, and nothing reads as
-    /// sandboxed outside Linux.
+    /// Outside Linux a `thel session wait` runs to its timeout, and nothing
+    /// reads as sandboxed, so no peer waits for an answer.
     #[cfg(not(target_os = "linux"))]
     fn hung_up(&self) -> bool {
         false
@@ -485,10 +505,25 @@ fn status_no_new_privs(status: &str) -> bool {
 
 // ---- wire protocol --------------------------------------------------------
 
+/// A client's first frame. Daemons and clients of any two versions must be
+/// able to read each other's, so Hello and HelloReply only ever gain fields
+/// the other side may ignore.
 #[derive(Serialize, Deserialize)]
 struct Hello {
+    /// HELLO_FORMAT. Daemons from before DAEMON_VERSION refuse any but theirs.
     protocol: u32,
     build: String,
+    #[serde(default)]
+    version: Option<Version>,
+    /// Asks the daemon to hand its terminals to the client's thel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff: Option<handoff::Ask>,
+}
+
+impl Hello {
+    fn new() -> Hello {
+        Hello { protocol: HELLO_FORMAT, build: build_version(), version: Some(DAEMON_VERSION), handoff: None }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -497,6 +532,26 @@ struct HelloReply {
     build: String,
     ok: bool,
     error: Option<String>,
+    /// The daemon's version, None before DAEMON_VERSION existed.
+    #[serde(default)]
+    version: Option<Version>,
+    /// To a handoff request: the client's program, which the user has to
+    /// confirm since the daemon was not started from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirm: Option<PathBuf>,
+}
+
+impl HelloReply {
+    fn new(error: Option<String>) -> HelloReply {
+        HelloReply {
+            protocol: HELLO_FORMAT,
+            build: build_version(),
+            ok: error.is_none(),
+            error,
+            version: Some(DAEMON_VERSION),
+            confirm: None,
+        }
+    }
 }
 
 /// What a client attaching to a running tab gets of its past output.
@@ -546,13 +601,17 @@ enum Command {
     Notify {
         id: String,
         message: String,
+        /// "finished" or "asking" when an agent's hook reports its turn, as
+        /// agents::Agent::attention does. Empty for `thel notify`.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        turn: String,
     },
     /// Busy state of every tab the daemon owns (foreground pgrp != shell). The
     /// reply is a StatusReply; used for the GUI's working-dot poll.
     Status,
-    /// CPU time and memory of every tab the daemon owns. The reply is a
-    /// UsageReply; asked for on demand by the GUI's session usage dialog, so
-    /// nothing samples this in the background.
+    /// CPU time, memory and listening ports of every tab the daemon owns. The
+    /// reply is a UsageReply; asked for on demand by the GUI's usage panel, so
+    /// nothing samples CPU or memory in the background.
     Usage,
     /// Where one tab's shell currently is, for opening a new terminal there.
     /// The reply is a CwdReply.
@@ -593,6 +652,21 @@ enum Command {
     SessionCli {
         enabled: bool,
     },
+    /// The client's user is back at tab `id`: the tab takes the client's size,
+    /// as when it types there.
+    Use {
+        id: String,
+    },
+    /// `thel attach`: subscribe to a running tab at the client's size. Unlike
+    /// Open, an unknown id is an Error, never a new tab.
+    Attach {
+        id: String,
+        cols: u16,
+        rows: u16,
+    },
+    /// Every running tab, with its session name when a window reported one.
+    /// The reply is a TerminalsReply.
+    Terminals,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -604,13 +678,21 @@ enum Event {
     TabBusy { id: String, busy: bool },
     // An out-of-band notification for a tab (from `thel notify`), delivered to the
     // GUI regardless of the caller's tty.
-    TabNotify { id: String, message: String },
+    TabNotify {
+        id: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        turn: String,
+    },
     // The TCP listeners in a tab's process tree changed. Also sent on attach
     // when the tab has any.
     TabPorts { id: String, ports: Vec<crate::pty::ListenPort> },
     // The tab became idle (nothing but its shell for IDLE_AFTER) or stopped
     // being idle. Also sent on attach when the tab is idle.
     TabIdle { id: String, idle: bool },
+    // Whether the tab has this client's size, or another client's. Sent to
+    // each client that told a size, when that changes.
+    TabFit { id: String, fits: bool },
     Error { id: String, message: String },
     // A terminal started for `thel session`, for a GUI window to show.
     Adopt { adopt: Adopt },
@@ -633,16 +715,41 @@ struct StatusReply {
     busy: HashMap<String, bool>,
 }
 
-/// Reply to Command::Usage: tab id -> its process tree's CPU time and memory.
+/// Reply to Command::Usage: tab id -> its process tree's CPU time and memory,
+/// and the listening ports of the tabs that have any. A daemon from before
+/// ports were added sends none.
 #[derive(Serialize, Deserialize)]
 struct UsageReply {
     usage: HashMap<String, crate::pty::Usage>,
+    #[serde(default)]
+    ports: HashMap<String, Vec<crate::pty::ListenPort>>,
 }
 
 /// Reply to Command::Cwd: the tab's working directory, absent if it has gone.
 #[derive(Serialize, Deserialize)]
 struct CwdReply {
     cwd: Option<String>,
+}
+
+/// Reply to Command::Terminals.
+#[derive(Serialize, Deserialize)]
+struct TerminalsReply {
+    terminals: Vec<TerminalInfo>,
+    #[serde(default)]
+    error: Option<String>,
+}
+
+/// A running tab, as `thel attach` lists it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct TerminalInfo {
+    /// The id `thel attach` and `thel session` name it by.
+    pub id: String,
+    /// The name of the session a window shows it in, if any window does.
+    pub session: Option<String>,
+    /// The title the program set (OSC 0 or 2).
+    pub title: String,
+    /// A command runs in it, not just its shell.
+    pub busy: bool,
 }
 
 /// Reply to Command::StopListener: why the process was not signalled, if not.
@@ -721,6 +828,11 @@ const CLIENT_QUEUE_CAP: usize = 512;
 // stops reading would otherwise let send-keys grow the daemon without end.
 const MAX_QUEUED_KEYS: usize = 1024 * 1024;
 
+// How long the client that answered a terminal query keeps the say over
+// replies. Two terminals answer the same query within milliseconds; a
+// terminal that stopped showing the tab is silent for longer.
+const ANSWER_WINDOW: Duration = Duration::from_secs(2);
+
 /// A connected GUI client. Output is pushed to a bounded queue drained by a
 /// dedicated writer thread, so a slow client can't stall the PTY reader
 /// (head-of-line blocking): the reader enqueues and moves on. If the client
@@ -786,14 +898,22 @@ impl Client {
 struct Subscriber {
     client: Arc<Client>,
     count: usize,
+    /// The client's terminal size as (cols, rows), once it told one. The tab
+    /// takes the size of the subscriber used last (see fit).
+    size: Option<(u16, u16)>,
+    /// Whether the client was last told the tab has its size (see fit).
+    fits: Option<bool>,
 }
 
 struct TabShared {
-    parser: vt100::Parser,
+    parser: Parser,
     // Raw output captured while on the normal screen, replayed on reattach so the
     // client has scrollback. Alt-screen output is excluded (it has no scrollback
     // and the VTE snapshot covers it).
     scrollback: Scrollback,
+    // The program drew an image on the alternate screen it is on, which the
+    // VTE snapshot can't bring back (see redraw_images).
+    alt_image: bool,
     subscribers: Vec<Subscriber>,
     // Busy state as last sampled by busy_monitor, for a client that attaches.
     busy: bool,
@@ -804,28 +924,210 @@ struct TabShared {
     // Set with the exit code once the tab has ended, so a client that attaches
     // after that gets the exit rather than waiting for one.
     ended: Option<Option<i32>>,
+    // When the program last printed, for `thel session wait`.
+    last_output: Instant,
+    // The client whose replies to terminal queries reach the program, by its
+    // address, and when it last replied (see Daemon::may_answer).
+    answerer: Option<(usize, Instant)>,
+    // The client that last showed or typed into the tab, by its address. The
+    // tab takes its size (see fit).
+    latest: Option<usize>,
+    // The start of an escape sequence or character the program has not
+    // finished printing, which a parser that takes over needs.
+    tail: Vec<u8>,
 }
 
-/// What to send a (re)attaching client: the raw scrollback, which is the normal
-/// screen, plus the authoritative VTE snapshot when the tab is on the alternate
-/// screen (where raw replay would be the thing that breaks).
-fn snapshot(sh: &TabShared) -> Vec<u8> {
-    let (older, newer) = sh.scrollback.bytes.as_slices();
-    let mut out = strip_queries(&[older, newer].concat());
-    if sh.parser.screen().alternate_screen() {
+/// A tab's screen parser.
+type Parser = vt100::Parser<Tracked>;
+
+fn nz(n: u16) -> std::num::NonZeroU16 {
+    std::num::NonZeroU16::new(n).unwrap_or(std::num::NonZeroU16::MIN)
+}
+
+fn new_parser(rows: u16, cols: u16, scrollback: usize) -> Parser {
+    vt100::Parser::new_with_callbacks(nz(rows), nz(cols), scrollback, Tracked::default())
+}
+
+/// What a tab's parser keeps besides the screen: the title, and modes vt100
+/// ignores but a client needs restored. They are terminal-wide, as in xterm.
+// ponytail: a reset (RIS or DECSTR) leaves these as they were.
+#[derive(Default)]
+struct Tracked {
+    title: String,
+    no_wrap: bool,
+    insert: bool,
+    focus_reports: bool,
+}
+
+impl vt100::Callbacks for Tracked {
+    fn set_window_title(&mut self, _: &mut vt100::Screen, title: &[u8]) {
+        self.title = String::from_utf8_lossy(title).into_owned();
+    }
+
+    fn unhandled_csi(&mut self, _: &mut vt100::Screen, i1: Option<u8>, _: Option<u8>, params: &[&[u16]], c: char) {
+        let on = match c {
+            'h' => true,
+            'l' => false,
+            _ => return,
+        };
+        for p in params.iter().filter_map(|p| p.first()) {
+            match (i1, p) {
+                (Some(b'?'), 7) => self.no_wrap = !on,
+                (Some(b'?'), 1004) => self.focus_reports = on,
+                (None, 4) => self.insert = on,
+                _ => {}
+            }
+        }
+    }
+}
+
+impl Tracked {
+    /// Escape codes that set a terminal's tracked modes to these.
+    fn modes_formatted(&self) -> String {
+        let hl = |on| if on { 'h' } else { 'l' };
+        format!("\x1b[?7{}\x1b[?1004{}\x1b[4{}", hl(!self.no_wrap), hl(self.focus_reports), hl(self.insert))
+    }
+
+    fn title_formatted(&self) -> Vec<u8> {
+        if self.title.is_empty() {
+            return Vec::new();
+        }
+        format!("\x1b]2;{}\x07", self.title).into_bytes()
+    }
+}
+
+/// The text on `parser`'s screen without trailing blanks, or its last `lines`
+/// lines, reaching back at most one screen into the scrollback.
+fn screen_text(parser: &mut Parser, lines: Option<usize>) -> String {
+    let (rows, cols) = parser.screen().size();
+    let (rows, cols) = (rows.get(), cols.get());
+    let was = parser.screen().scrollback();
+    let mut out: Vec<String> = Vec::new();
+    // Blank rows below the cursor don't count, so with `lines` take up to a
+    // whole screen back and cut after trimming.
+    let back = lines.map_or(0, |n| n.min(rows as usize));
+    if back > 0 {
+        parser.screen_mut().set_scrollback(back);
+        let got = parser.screen().scrollback();
+        out.extend(parser.screen().rows(0, cols).take(got));
+        parser.screen_mut().set_scrollback(0);
+    }
+    out.extend(parser.screen().rows(0, cols));
+    parser.screen_mut().set_scrollback(was);
+    let end = out.iter().rposition(|l| !l.trim_end().is_empty()).map_or(0, |i| i + 1);
+    let start = lines.map_or(0, |n| end.saturating_sub(n));
+    out[start..end].iter().map(|l| format!("{}\n", l.trim_end())).collect()
+}
+
+/// Whether `replay` alone leaves a new terminal showing `screen`.
+fn draws_screen(replay: &[u8], screen: &vt100::Screen) -> bool {
+    let (rows, cols) = screen.size();
+    let mut fresh = new_parser(rows.get(), cols.get(), 0);
+    fresh.process(replay);
+    fresh.screen().contents_formatted() == screen.contents_formatted()
+}
+
+/// What to send a (re)attaching client of `rows` x `cols`: the raw
+/// scrollback, which is the normal screen, plus the authoritative VTE snapshot
+/// when the tab is on the alternate screen (where raw replay would be the thing
+/// that breaks).
+///
+/// A cut scrollback can start inside a program's redraw, which only rewrites
+/// the cells that changed, so its raw bytes can leave most of the screen blank.
+/// The VTE screen then follows too. It drops attributes vt100 does not keep,
+/// like links and strikethrough, so an uncut scrollback is left as it is, and a client
+/// of another size gets none: the program redraws on the resize that follows.
+/// The repaint clears the screen in place, which keeps the scrollback but
+/// loses the images on screen, so with images it is left out when the raw
+/// bytes draw the same screen without it.
+fn snapshot(sh: &TabShared, rows: u16, cols: u16) -> Vec<u8> {
+    let screen = sh.parser.screen();
+    let cut = sh.scrollback.cut;
+    let mut out = strip_queries(&sh.scrollback.kept());
+    if screen.alternate_screen() {
         // The scrollback still has to go first, and the switch has to be
         // explicit: contents_formatted() is only grid contents, no mode change.
         // Without the 1049h the client paints the alt screen into its normal
         // buffer and keeps it there when the program exits and restores that
         // buffer, leaving a dead pager's text under the shell prompt.
         out.extend_from_slice(b"\x1b[?1049h");
-        out.extend_from_slice(&sh.parser.screen().contents_formatted());
+        out.extend_from_slice(screen.contents_formatted().as_bytes());
+    } else if cut
+        && screen.size() == (nz(rows), nz(cols))
+        && !(!sh.scrollback.images.is_empty() && draws_screen(&out, screen))
+    {
+        out.extend_from_slice(screen.contents_formatted().as_bytes());
+    }
+    if cut || screen.alternate_screen() {
+        out.extend_from_slice(screen.input_mode_formatted().as_bytes());
+        out.extend_from_slice(sh.parser.callbacks().modes_formatted().as_bytes());
+        // The client gets the rest of it live.
+        out.extend_from_slice(&sh.tail);
     }
     out
 }
 
+/// Whether `data` is a terminal telling the program it gained or lost focus
+/// (ESC [ I, ESC [ O), which a window sends when the user leaves it too.
+fn is_focus_report(data: &[u8]) -> bool {
+    matches!(data, b"\x1b[I" | b"\x1b[O")
+}
+
+/// Whether `data`, from a client, is the user's typing: neither a terminal's
+/// reply to a program's query nor a focus change, which come with no key.
+pub(crate) fn is_typing(data: &[u8]) -> bool {
+    !is_reply(data) && !is_focus_report(data)
+}
+
+/// Whether `data` is only a terminal's replies to a program's queries: status
+/// and cursor reports (CSI ... n/R), device attributes (CSI ? or > ... c),
+/// mode reports (CSI ... $y), keyboard flags (CSI ? ... u), window reports
+/// (CSI ... t), graphics reports (CSI ? ... S), and any OSC or DCS string. Keys never send OSC or DCS. The
+/// one clash is a modified F3, which some terminals send as CSI 1;5R. A
+/// reply split across frames, or sent with keys, doesn't count, so clients
+/// send each reply in a frame of its own.
+pub(crate) fn is_reply(data: &[u8]) -> bool {
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] != 0x1b || i + 1 >= data.len() {
+            return false;
+        }
+        match data[i + 1] {
+            b'[' => {
+                let body = i + 2;
+                let Some(n) = data[body..].iter().position(|b| (0x40..=0x7e).contains(b)) else { return false };
+                let (params, last) = (&data[body..body + n], data[body + n]);
+                let reply = match last {
+                    b'n' | b'R' | b't' => true,
+                    b'c' => matches!(params.first(), Some(b'?' | b'>')),
+                    b'y' => params.last() == Some(&b'$'),
+                    b'u' | b'S' => params.first() == Some(&b'?'),
+                    _ => false,
+                };
+                if !reply {
+                    return false;
+                }
+                i = body + n + 1;
+            }
+            b']' | b'P' => {
+                let rest = &data[i + 2..];
+                let end = (0..rest.len()).find_map(|k| match rest[k] {
+                    0x07 => Some(k + 1),
+                    0x1b if rest.get(k + 1) == Some(&b'\\') => Some(k + 2),
+                    _ => None,
+                });
+                let Some(end) = end else { return false };
+                i += 2 + end;
+            }
+            _ => return false,
+        }
+    }
+    !data.is_empty()
+}
+
 /// Remove terminal *query* sequences (DSR/CPR `ESC[…n`, DA `ESC[…c`, DECRQM
-/// `ESC[…$p`, OSC color/etc queries containing `?`) from replayed scrollback. They produce no
+/// `ESC[…$p`, size `ESC[14t`, `16t` and `18t`, graphics `ESC[?…S`, OSC color/etc
+/// queries containing `?`) from replayed scrollback. They produce no
 /// visible output; their only effect is to make the reattaching xterm answer and
 /// send the reply as INPUT to the live shell, which lands as gibberish on the
 /// prompt (`11;rgb:…`, a stray CPR `R`). Their answers only mattered when the
@@ -848,7 +1150,10 @@ fn strip_queries(input: &[u8]) -> Vec<u8> {
                         // so j-1 is at worst the `[`.
                         let drop = input[j] == b'n'
                             || input[j] == b'c'
-                            || (input[j] == b'p' && input[j - 1] == b'$');
+                            || (input[j] == b'p' && input[j - 1] == b'$')
+                            || (input[j] == b'S' && input[i + 2] == b'?')
+                            || (input[j] == b't'
+                                && matches!(input[i + 2..j].split(|b| *b == b';').next(), Some(b"14" | b"16" | b"18")));
                         if !drop {
                             out.extend_from_slice(&input[i..=j]);
                         }
@@ -907,21 +1212,72 @@ fn strip_queries(input: &[u8]) -> Vec<u8> {
     out
 }
 
-/// To a tab's own typing thread, so a program that reads nothing blocks only
-/// that thread, with how many bytes wait there.
+/// What waits to be typed into a tab, shared with the tab's own typing thread,
+/// so a program that reads nothing blocks only that thread.
+#[derive(Default)]
 struct Keys {
-    tx: std::sync::mpsc::Sender<Vec<u8>>,
-    queued: Arc<AtomicUsize>,
+    waiting: Mutex<VecDeque<u8>>,
+    changed: Condvar,
+    closed: AtomicBool,
+}
+
+/// The daemon's end of a tab's terminal.
+struct Pty(std::fs::File);
+
+impl Pty {
+    fn of(master: &(dyn MasterPty + Send)) -> io::Result<Pty> {
+        let fd = master.as_raw_fd().ok_or(io::ErrorKind::Unsupported)?;
+        // SAFETY: `master` keeps fd open during the call.
+        Ok(Pty(unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned()?.into()))
+    }
+
+    fn resize(&self, cols: u16, rows: u16) {
+        let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: TIOCSWINSZ only reads `ws`. It fails only on a terminal that
+        // is gone, which needs no size.
+        unsafe { libc::ioctl(self.0.as_raw_fd(), libc::TIOCSWINSZ as _, &ws) };
+    }
+
+    /// The process group in the terminal's foreground.
+    fn foreground(&self) -> Option<libc::pid_t> {
+        // SAFETY: tcgetpgrp only reads the terminal's state.
+        Some(unsafe { libc::tcgetpgrp(self.0.as_raw_fd()) }).filter(|&p| p > 0)
+    }
+
+    /// Has the program in the foreground draw its screen again.
+    fn redraw(&self) {
+        // kill(-1) would signal every process of the user.
+        if let Some(group) = self.foreground().filter(|&g| g > 1) {
+            // SAFETY: only sends a signal, to that process group.
+            unsafe { libc::kill(-group, libc::SIGWINCH) };
+        }
+    }
 }
 
 struct Tab {
-    master: Box<dyn MasterPty + Send>,
-    keys: Keys,
+    pty: Pty,
+    keys: Arc<Keys>,
     child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     shared: Arc<Mutex<TabShared>>,
 }
 
+impl Drop for Tab {
+    fn drop(&mut self) {
+        self.keys.closed.store(true, Ordering::SeqCst);
+        // Under the lock, so the typing thread can't miss it between its look
+        // and its wait.
+        let _waiting = self.keys.waiting.lock();
+        self.keys.changed.notify_all();
+    }
+}
+
 struct Daemon {
+    /// Held for reading by whoever moves a tab's bytes or starts a program,
+    /// and for writing by a handoff, which must see neither halfway. Taken
+    /// before `tabs`, never while holding it.
+    gate: RwLock<()>,
+    /// This daemon's own program and socket, once it listens.
+    own: OnceLock<handoff::Own>,
     tabs: Mutex<HashMap<String, Tab>>,
     clients: AtomicUsize,
     generation: AtomicU64,
@@ -958,11 +1314,25 @@ struct Daemon {
 }
 
 pub fn run() {
+    let takeover = match handoff::mode() {
+        handoff::Mode::Check(fd) => return handoff::print_check(fd),
+        handoff::Mode::TakeOver(fd) => match handoff::load(fd) {
+            Ok(saved) => Some(saved),
+            Err(e) => {
+                eprintln!("[thel-daemon] cannot take over: {e}");
+                return;
+            }
+        },
+        handoff::Mode::Start => None,
+    };
     // Detach: own session (no controlling tty) + ignore SIGHUP. Safe: startup,
     // main thread, not a group leader, so setsid succeeds.
     unsafe {
         libc::setsid();
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
+    }
+    if let Some(lim) = takeover.as_ref().and_then(|(saved, _)| saved.fd_limit) {
+        let _ = STARTING_FD_LIMIT.set(libc::rlimit { rlim_cur: lim.0, rlim_max: lim.1 });
     }
     raise_fd_limit();
 
@@ -980,7 +1350,7 @@ pub fn run() {
     }
 
     let sock = socket_path();
-    let listener = match bind_socket(&sock) {
+    let listener = match takeover.as_ref().map(|(saved, _)| saved.listener()).or_else(|| bind_socket(&sock)) {
         Some(l) => l,
         None => return,
     };
@@ -995,6 +1365,10 @@ pub fn run() {
     );
 
     let daemon = Daemon::new();
+    let _ = daemon.own.set(handoff::Own::new(&listener));
+    if let Some((saved, bytes)) = takeover {
+        daemon.restore(saved, bytes);
+    }
     daemon.maybe_schedule_exit();
     if daemon_confined() {
         eprintln!(
@@ -1073,20 +1447,22 @@ fn busy_monitor(daemon: Arc<Daemon>) {
     }
 }
 
-/// Push each attached tab's listening ports to its subscribers when they change.
-/// A look skips the process walk while the set of listening sockets and of
-/// attached tabs is unchanged, up to PORTS_RESCAN looks in a row.
+/// Keep each tab's listening ports, and push them to its subscribers when they
+/// change. Tabs no window shows are looked at too, for the usage panel's other
+/// profiles, but only while some window is attached. A look skips the process
+/// walk while the set of listening sockets and of tabs is unchanged, up to
+/// PORTS_RESCAN looks in a row.
 fn ports_monitor(daemon: Arc<Daemon>) {
     let (mut last_sockets, mut last_roots) = (None, Vec::new());
     let mut skipped = 0;
     loop {
         std::thread::sleep(PORTS_POLL);
-        let attached = tab_roots(&daemon, true);
-        if attached.is_empty() {
+        let tabs = tab_roots(&daemon, false);
+        if !tabs.iter().any(|(_, _, sh)| !sh.lock().subscribers.is_empty()) {
             last_roots.clear();
             continue;
         }
-        let mut roots: Vec<(String, u32)> = attached.iter().map(|(id, pid, _)| (id.clone(), *pid)).collect();
+        let mut roots: Vec<(String, u32)> = tabs.iter().map(|(id, pid, _)| (id.clone(), *pid)).collect();
         roots.sort_unstable();
         let sockets = crate::pty::listen_fingerprint();
         if sockets.is_some() && sockets == last_sockets && roots == last_roots && skipped < PORTS_RESCAN {
@@ -1096,7 +1472,7 @@ fn ports_monitor(daemon: Arc<Daemon>) {
         skipped = 0;
         let mut ports = crate::pty::process_tree_ports(&roots);
         (last_sockets, last_roots) = (sockets, roots);
-        for (id, _, shared) in attached {
+        for (id, _, shared) in tabs {
             let now = ports.remove(&id).unwrap_or_default();
             push_on_change(&shared, |sh| {
                 (sh.ports != now).then(|| {
@@ -1105,6 +1481,36 @@ fn ports_monitor(daemon: Arc<Daemon>) {
                 })
             });
         }
+    }
+}
+
+/// Blocks until the tab behind `shared` has printed nothing for `idle`, or
+/// has ended, and says which: `idle`, or `exited` and its code. Fails after
+/// `timeout`, or once `hung_up` says the caller left.
+fn wait_quiet(
+    shared: &Mutex<TabShared>,
+    idle: Duration,
+    timeout: Duration,
+    hung_up: impl Fn() -> bool,
+) -> Result<String, String> {
+    let deadline = Instant::now().checked_add(timeout).ok_or("the timeout is too long")?;
+    loop {
+        {
+            let sh = shared.lock();
+            match sh.ended {
+                Some(Some(code)) => return Ok(format!("exited {code}\n")),
+                Some(None) => return Ok("exited\n".into()),
+                None if sh.last_output.elapsed() >= idle => return Ok("idle\n".into()),
+                None => {}
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("the terminal was still busy after {}s", timeout.as_secs()));
+        }
+        if hung_up() {
+            return Err("the caller left".into());
+        }
+        std::thread::sleep(EXIT_POLL);
     }
 }
 
@@ -1175,20 +1581,32 @@ fn bind_socket(sock: &Path) -> Option<UnixListener> {
 }
 
 fn handle_client(stream: UnixStream, daemon: Arc<Daemon>) {
-    // Count the client (and bump the generation) immediately, before the
-    // handshake, so a connection cancels any pending idle-exit grace right away.
-    // Otherwise the 45s grace could fire mid-handshake and drop the client. The
-    // matching decrement + reschedule run here regardless of how serve_client
-    // returns, so the count stays balanced.
-    daemon.generation.fetch_add(1, Ordering::SeqCst);
-    let n = daemon.clients.fetch_add(1, Ordering::SeqCst) + 1;
-    eprintln!("[thel-daemon] client connected ({n} now)");
-
+    // Counted before the handshake, so a connection cancels any pending
+    // idle-exit grace right away. Otherwise the 45s grace could fire
+    // mid-handshake and drop the client.
+    let _counted = Counted::new(daemon.clone());
     serve_client(stream, &daemon);
+}
 
-    let left = daemon.clients.fetch_sub(1, Ordering::SeqCst) - 1;
-    eprintln!("[thel-daemon] client disconnected ({left} left)");
-    daemon.maybe_schedule_exit();
+/// A connected client in the daemon's count, until dropped: when serving it
+/// ends, however it ends, a panic included.
+struct Counted(Arc<Daemon>);
+
+impl Counted {
+    fn new(daemon: Arc<Daemon>) -> Self {
+        daemon.generation.fetch_add(1, Ordering::SeqCst);
+        let n = daemon.clients.fetch_add(1, Ordering::SeqCst) + 1;
+        eprintln!("[thel-daemon] client connected ({n} now)");
+        Counted(daemon)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let left = self.0.clients.fetch_sub(1, Ordering::SeqCst) - 1;
+        eprintln!("[thel-daemon] client disconnected ({left} left)");
+        self.0.maybe_schedule_exit();
+    }
 }
 
 /// Checks the peer, then serves it (see serve_peer). May return on any
@@ -1209,12 +1627,23 @@ fn serve_client(stream: UnixStream, daemon: &Arc<Daemon>) {
         "[thel-daemon] pid {} is sandboxed: it may notify, read state, and ask through `thel session`",
         peer.pid.unwrap_or(0)
     );
-    if daemon.sandboxed_clients.fetch_add(1, Ordering::SeqCst) < MAX_SANDBOXED_CLIENTS {
+    let open = daemon.sandboxed_clients.fetch_add(1, Ordering::SeqCst);
+    let _slot = Slot(&daemon.sandboxed_clients);
+    if open < MAX_SANDBOXED_CLIENTS {
         serve_peer(stream, daemon, &peer);
     } else {
         eprintln!("[thel-daemon] refused a sandboxed connection: {MAX_SANDBOXED_CLIENTS} already open");
     }
-    daemon.sandboxed_clients.fetch_sub(1, Ordering::SeqCst);
+}
+
+/// One of the sandboxed connection slots, given back when dropped, so also
+/// when a request panics.
+struct Slot<'a>(&'a AtomicUsize);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
 }
 
 /// Handshake, then read commands until the client disconnects.
@@ -1232,26 +1661,18 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
         },
         _ => return,
     };
-    if hello.protocol != PROTOCOL_VERSION {
-        let reply = control_json(&HelloReply {
-            protocol: PROTOCOL_VERSION,
-            build: build_version(),
-            ok: false,
-            error: Some(format!(
-                "protocol mismatch: daemon {PROTOCOL_VERSION}, client {}",
-                hello.protocol
-            )),
-        });
-        let _ = conn.write_all(&reply);
-        let _ = conn.flush();
+    if let Some(ask) = &hello.handoff {
+        let reply = daemon.answer_handoff(&hello, ask, peer, conn.as_raw_fd());
+        let _ = conn.write_all(&control_json(&reply)).and_then(|()| conn.flush());
         return;
     }
-    let reply = control_json(&HelloReply {
-        protocol: PROTOCOL_VERSION,
-        build: build_version(),
-        ok: true,
-        error: None,
-    });
+    if hello.version != Some(DAEMON_VERSION) {
+        let theirs = hello.version.map_or("an older version".into(), |v| v.to_string());
+        let reply = HelloReply::new(Some(format!("version mismatch: daemon {DAEMON_VERSION}, client {theirs}")));
+        let _ = conn.write_all(&control_json(&reply)).and_then(|()| conn.flush());
+        return;
+    }
+    let reply = control_json(&HelloReply::new(None));
     if conn.write_all(&reply).is_err() || conn.flush().is_err() || conn.set_read_timeout(None).is_err() {
         return;
     }
@@ -1262,6 +1683,7 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
         Some(c) => c,
         None => return,
     };
+    let _leaving = Leaving { daemon, client: client.clone() };
 
     loop {
         match read_frame_max(&mut conn, max) {
@@ -1276,6 +1698,13 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
             }
             Ok((INPUT, p)) if !peer.sandboxed => {
                 if let Some((id, data)) = parse_id_payload(&p) {
+                    if is_reply(data) {
+                        if !daemon.may_answer(&id, &client) {
+                            continue;
+                        }
+                    } else if !is_focus_report(data) {
+                        daemon.typed(&id, &client);
+                    }
                     // A GUI's keystrokes to a tab that just ended go nowhere,
                     // and the tab's exit tells it so. Those to a tab that reads
                     // nothing are dropped once it has MAX_QUEUED_KEYS waiting.
@@ -1286,12 +1715,28 @@ fn serve_peer(stream: UnixStream, daemon: &Arc<Daemon>, peer: &Peer) {
             _ => break,
         }
     }
+}
 
-    let shareds: Vec<_> = daemon.tabs.lock().values().map(|t| t.shared.clone()).collect();
-    for sh in shareds {
-        sh.lock().subscribers.retain(|s| !Arc::ptr_eq(&s.client, &client));
+/// A served client, taken out of the tabs it watches and of the watchers
+/// when dropped: when its connection ends, or a request panics.
+struct Leaving<'a> {
+    daemon: &'a Arc<Daemon>,
+    client: Arc<Client>,
+}
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        let client = &self.client;
+        for (id, t) in self.daemon.tabs.lock().iter() {
+            let mut sh = t.shared.lock();
+            let before = sh.subscribers.len();
+            sh.subscribers.retain(|s| !Arc::ptr_eq(&s.client, client));
+            if sh.subscribers.len() != before {
+                left(id, &t.pty, &mut sh, client);
+            }
+        }
+        self.daemon.watchers.lock().retain(|w| !Arc::ptr_eq(w, client));
     }
-    daemon.watchers.lock().retain(|w| !Arc::ptr_eq(w, &client));
 }
 
 impl Command {
@@ -1318,8 +1763,11 @@ fn refuse(cmd: Command, client: &Arc<Client>) {
         Command::StopListener { .. } => control_json(&StopReply { error: Some(message) }),
         Command::Cwd { .. } => control_json(&CwdReply { cwd: None }),
         Command::Status => control_json(&StatusReply { busy: HashMap::new() }),
-        Command::Usage => control_json(&UsageReply { usage: HashMap::new() }),
+        Command::Usage => control_json(&UsageReply { usage: HashMap::new(), ports: HashMap::new() }),
+        Command::Attach { id, .. } => control_json(&Event::Error { id, message }),
+        Command::Terminals => control_json(&TerminalsReply { terminals: Vec::new(), error: Some(message) }),
         Command::Resize { .. }
+        | Command::Use { .. }
         | Command::Detach { .. }
         | Command::Kill { .. }
         | Command::Notify { .. }
@@ -1366,28 +1814,37 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
                         if scrollback.is_some() {
                             sh.scrollback.set_lines(kept_lines(scrollback, rows));
                         }
-                        reattach(&mut sh, &id, client, replay)
+                        reattach(&mut sh, &id, client, replay, (rows, cols))
                     }
                     None => {
                         let ev = Event::TabExited { id, code: exited.flatten() };
                         client.enqueue(Arc::new(control_json(&ev)));
+                        return;
                     }
                 }
             } else if let Err(message) = daemon.open(&id, command, args, cwd, env, cols, rows, scrollback, Some((client, replay))) {
                 client.enqueue(Arc::new(control_json(&Event::Error { id, message })));
+                return;
             }
+            // A window's pane opens at its size. A title watcher's size is a
+            // placeholder, and it opens once no pane shows the tab, so the
+            // window's size no longer counts.
+            let size = (replay == Replay::Screen).then_some((cols.max(1), rows.max(1)));
+            daemon.note_size(&id, size, client);
         }
-        Command::Resize { id, cols, rows } => daemon.resize(&id, cols, rows),
+        Command::Resize { id, cols, rows } => daemon.resize(&id, cols, rows, client),
+        Command::Use { id } => daemon.typed(&id, client),
         Command::Detach { id } => daemon.detach(&id, client),
         Command::Kill { id } => daemon.kill(&id),
-        Command::Notify { id, message } => daemon.notify_tab(&id, message),
+        Command::Notify { id, message, turn } => daemon.notify_tab(&id, message, turn),
         Command::Status => {
             let busy = daemon.statuses();
             client.enqueue(Arc::new(control_json(&StatusReply { busy })));
         }
         Command::Usage => {
             let usage = daemon.usages();
-            client.enqueue(Arc::new(control_json(&UsageReply { usage })));
+            let ports = daemon.ports();
+            client.enqueue(Arc::new(control_json(&UsageReply { usage, ports })));
         }
         Command::Cwd { id } => {
             let cwd = daemon.cwd(&id);
@@ -1421,6 +1878,15 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
         Command::Directory { window, sessions } => daemon.report(window, sessions),
         Command::Answer { req, allow, remember } => daemon.answer(req, allow, remember),
         Command::SessionCli { enabled } => daemon.session_cli.store(enabled, Ordering::SeqCst),
+        Command::Attach { id, cols, rows } => {
+            if let Err(message) = daemon.attach(&id, cols, rows, client) {
+                client.enqueue(Arc::new(control_json(&Event::Error { id, message })));
+            }
+        }
+        Command::Terminals => {
+            let terminals = daemon.terminals();
+            client.enqueue(Arc::new(control_json(&TerminalsReply { terminals, error: None })));
+        }
     }
 }
 
@@ -1428,15 +1894,15 @@ fn dispatch(daemon: &Arc<Daemon>, cmd: Command, client: &Arc<Client>, peer: &Pee
 /// its idle state are queued before the subscriber is added, all under the
 /// caller's lock on `sh`, so they precede any live output (tab_reader clones
 /// the subscriber list under the same lock).
-fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>, replay: Replay) {
+fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>, replay: Replay, size: (u16, u16)) {
     if let Some(code) = sh.ended {
         let ev = Event::TabExited { id: id.to_string(), code };
         client.enqueue(Arc::new(control_json(&ev)));
         return;
     }
     let snap = match replay {
-        Replay::Screen => snapshot(sh),
-        Replay::Title => sh.parser.screen().title_formatted(),
+        Replay::Screen => snapshot(sh, size.0, size.1),
+        Replay::Title => sh.parser.callbacks().title_formatted(),
     };
     if snap.is_empty() {
         client.enqueue(Arc::new(frame_bytes(OUTPUT, &id_payload(id, &snap))));
@@ -1454,20 +1920,89 @@ fn reattach(sh: &mut TabShared, id: &str, client: &Arc<Client>, replay: Replay) 
     if sh.idle {
         client.enqueue(Arc::new(control_json(&Event::TabIdle { id: id.to_string(), idle: true })));
     }
-    if let Some(sub) = sh.subscribers.iter_mut().find(|s| Arc::ptr_eq(&s.client, client)) {
-        sub.count += 1;
-    } else {
-        sh.subscribers.push(Subscriber {
-            client: client.clone(),
-            count: 1,
-        });
+    subscriber(sh, client).count += 1;
+}
+
+/// `client`'s entry in the tab's subscribers, added with no subscriptions if
+/// it has none.
+fn subscriber<'a>(sh: &'a mut TabShared, client: &Arc<Client>) -> &'a mut Subscriber {
+    match sh.subscribers.iter().position(|s| Arc::ptr_eq(&s.client, client)) {
+        Some(i) => &mut sh.subscribers[i],
+        None => {
+            sh.subscribers.push(Subscriber { client: client.clone(), count: 0, size: None, fits: None });
+            sh.subscribers.last_mut().expect("just pushed")
+        }
     }
+}
+
+/// `client`'s entry in the tab's subscribers, if it is one.
+fn subscribed<'a>(sh: &'a mut TabShared, client: &Arc<Client>) -> Option<&'a mut Subscriber> {
+    sh.subscribers.iter_mut().find(|s| Arc::ptr_eq(&s.client, client))
+}
+
+/// Sizes the tab to the subscriber used last, as tmux's `window-size latest`
+/// does: a program has one size, and the client the user is at gets it. A
+/// client is used when it shows the tab or types into it; resizing doesn't
+/// count, so a layout change in one window can't take the tab from another.
+/// Once that client leaves, the smallest of the others, so each shows it whole.
+/// Each client that told a size then learns whether the tab has it.
+fn fit(id: &str, pty: &Pty, sh: &mut TabShared) {
+    let latest = sh.subscribers.iter().find(|s| sh.latest == Some(Arc::as_ptr(&s.client) as usize)).and_then(|s| s.size);
+    let smallest = || sh.subscribers.iter().filter_map(|s| s.size).reduce(|a, b| (a.0.min(b.0), a.1.min(b.1)));
+    if let Some(size) = latest.or_else(smallest) {
+        set_size(pty, sh, size);
+    }
+    let now = sh.parser.screen().size();
+    for s in &mut sh.subscribers {
+        let Some((cols, rows)) = s.size else { continue };
+        let fits = (nz(rows), nz(cols)) == now;
+        if s.fits != Some(fits) {
+            s.fits = Some(fits);
+            s.client.enqueue(Arc::new(control_json(&Event::TabFit { id: id.to_string(), fits })));
+        }
+    }
+}
+
+/// Makes `client` the tab's latest, if it subscribes to it.
+fn used(sh: &mut TabShared, client: &Arc<Client>) {
+    if subscribed(sh, client).is_some() {
+        sh.latest = Some(Arc::as_ptr(client) as usize);
+    }
+}
+
+fn set_size(pty: &Pty, sh: &mut TabShared, (cols, rows): (u16, u16)) {
+    if sh.parser.screen().size() == (nz(rows), nz(cols)) {
+        return;
+    }
+    pty.resize(cols, rows);
+    sh.parser.set_size(nz(rows), nz(cols));
+}
+
+/// Asks a program that drew images on the alternate screen to draw it again,
+/// for a client that just got the snapshot, which has none. It is told the
+/// terminal was resized, which full-screen programs redraw on.
+fn redraw_images(pty: &Pty, sh: &TabShared) {
+    if sh.alt_image && sh.ended.is_none() {
+        pty.redraw();
+    }
+}
+
+/// Forgets what `client`, which no longer subscribes to the tab, left
+/// behind: the right to answer its queries, and its size.
+fn left(id: &str, pty: &Pty, sh: &mut TabShared, client: &Arc<Client>) {
+    if sh.answerer.is_some_and(|(who, _)| who == Arc::as_ptr(client) as usize) {
+        sh.answerer = None;
+    }
+    if sh.latest == Some(Arc::as_ptr(client) as usize) {
+        sh.latest = None;
+    }
+    fit(id, pty, sh);
 }
 
 /// A foreground command is running when the tab's PTY foreground process group
 /// isn't the shell itself (mirrors the direct-PTY check in pty.rs).
 fn tab_busy(t: &Tab) -> bool {
-    match (t.master.process_group_leader(), t.child.lock().process_id()) {
+    match (t.pty.foreground(), t.child.lock().process_id()) {
         (Some(leader), Some(pid)) => leader as i64 != pid as i64,
         _ => false,
     }
@@ -1476,6 +2011,8 @@ fn tab_busy(t: &Tab) -> bool {
 impl Daemon {
     fn new() -> Arc<Daemon> {
         Arc::new(Daemon {
+            gate: RwLock::new(()),
+            own: OnceLock::new(),
             tabs: Mutex::new(HashMap::new()),
             clients: AtomicUsize::new(0),
             generation: AtomicU64::new(0),
@@ -1517,7 +2054,7 @@ impl Daemon {
                 sh.scrollback.set_lines(kept_lines(scrollback, rows));
             }
             if let Some((client, replay)) = client {
-                reattach(&mut sh, id, client, replay);
+                reattach(&mut sh, id, client, replay, (rows, cols));
             }
             drop(sh);
             return Ok(shared);
@@ -1526,6 +2063,7 @@ impl Daemon {
         // New tab: spawn the PTY + child, wire the VTE, attach the opener. The
         // parser needs the floored size too, so compute it here.
         let (cols, rows) = (cols.max(1), rows.max(1));
+        let _pass = self.gate.read();
         let (master, child) = crate::pty::spawn_pty(
             &command,
             &args,
@@ -1535,19 +2073,22 @@ impl Daemon {
             rows,
             id,
         )?;
-        let reader = master.try_clone_reader().map_err(|e| e.to_string())?;
-        let writer = master.take_writer().map_err(|e| e.to_string())?;
+        let pty = Pty::of(&*master).map_err(|e| e.to_string())?;
+        drop(master);
 
         let shared = Arc::new(Mutex::new(TabShared {
-            // No scrollback lines: only the visible screen and the title are
-            // ever read from it, and each kept line costs every cell of a row.
-            parser: vt100::Parser::new(rows, cols, 0),
+            parser: new_parser(rows, cols, PARSER_SCROLLBACK_LINES),
             scrollback: Scrollback::new(kept_lines(scrollback, rows)),
+            alt_image: false,
             subscribers: Vec::new(),
             busy: false,
             ports: Vec::new(),
             idle: false,
             ended: None,
+            last_output: Instant::now(),
+            answerer: None,
+            latest: None,
+            tail: Vec::new(),
         }));
         let child = Arc::new(Mutex::new(child));
 
@@ -1559,48 +2100,52 @@ impl Daemon {
             let shared = existing_tab.shared.clone();
             drop(tabs);
             if let Some((client, replay)) = client {
-                reattach(&mut shared.lock(), id, client, replay);
+                reattach(&mut shared.lock(), id, client, replay, (rows, cols));
             }
             return Ok(shared);
         }
 
-        std::thread::spawn({
-            let (id, shared, child, daemon) =
-                (id.to_string(), shared.clone(), child.clone(), self.clone());
-            let fd = master.as_raw_fd();
-            move || tab_reader(id, reader, fd, shared, child, daemon)
-        });
-        let (tx, typed) = std::sync::mpsc::channel::<Vec<u8>>();
-        let keys = Keys { tx, queued: Arc::new(AtomicUsize::new(0)) };
-        std::thread::spawn({
-            let queued = keys.queued.clone();
-            move || {
-                let mut writer = writer;
-                for data in typed {
-                    if writer.write_all(&data).and_then(|()| writer.flush()).is_err() {
-                        break;
-                    }
-                    queued.fetch_sub(data.len(), Ordering::SeqCst);
-                }
+        let tab = match self.run_tab(id, pty, child.clone(), shared.clone(), VecDeque::new()) {
+            Ok(tab) => tab,
+            Err(e) => {
+                kill_session_and_reap(&child);
+                return Err(e);
             }
-        });
-
+        };
         if let Some((client, replay)) = client {
-            reattach(&mut shared.lock(), id, client, replay);
+            reattach(&mut shared.lock(), id, client, replay, (rows, cols));
         }
-        tabs.insert(
-            id.to_string(),
-            Tab {
-                master,
-                keys,
-                child,
-                shared: shared.clone(),
-            },
-        );
+        tabs.insert(id.to_string(), tab);
         drop(tabs);
         self.generation.fetch_add(1, Ordering::SeqCst);
         eprintln!("[thel-daemon] spawned tab {id} ('{command}')");
         Ok(shared)
+    }
+
+    /// Starts the threads that read tab `id` and type into it, with `waiting`
+    /// typed first.
+    fn run_tab(
+        self: &Arc<Self>,
+        id: &str,
+        pty: Pty,
+        child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
+        shared: Arc<Mutex<TabShared>>,
+        waiting: VecDeque<u8>,
+    ) -> Result<Tab, String> {
+        // Neither thread may block while it holds the gate.
+        set_nonblocking(pty.0.as_raw_fd()).map_err(|e| e.to_string())?;
+        let dup = || pty.0.try_clone().map_err(|e| e.to_string());
+        let (reader, writer) = (dup()?, dup()?);
+        let keys = Arc::new(Keys { waiting: Mutex::new(waiting), ..Keys::default() });
+        std::thread::spawn({
+            let (id, shared, child, daemon) = (id.to_string(), shared.clone(), child.clone(), self.clone());
+            move || tab_reader(id, reader, shared, child, daemon)
+        });
+        std::thread::spawn({
+            let (keys, daemon) = (keys.clone(), self.clone());
+            move || tab_typist(writer, &keys, &daemon)
+        });
+        Ok(Tab { pty, keys, child, shared })
     }
 
     fn detach(&self, id: &str, client: &Arc<Client>) {
@@ -1610,15 +2155,98 @@ impl Daemon {
                 sh.subscribers[pos].count = sh.subscribers[pos].count.saturating_sub(1);
                 if sh.subscribers[pos].count == 0 {
                     sh.subscribers.swap_remove(pos);
+                    left(id, &t.pty, &mut sh, client);
                 }
             }
         }
     }
 
+    /// Sets or, with None, forgets `client`'s size for tab `id`, and fits the
+    /// tab to its clients.
+    fn note_size(&self, id: &str, size: Option<(u16, u16)>, client: &Arc<Client>) {
+        if let Some(t) = self.tabs.lock().get(id) {
+            let mut sh = t.shared.lock();
+            if let Some(s) = subscribed(&mut sh, client) {
+                s.size = size;
+            }
+            if size.is_some() {
+                used(&mut sh, client);
+            }
+            fit(id, &t.pty, &mut sh);
+            if size.is_some() {
+                redraw_images(&t.pty, &sh);
+            }
+        }
+    }
+
+    /// Gives tab `id` the size of `client`, which typed into it.
+    fn typed(&self, id: &str, client: &Arc<Client>) {
+        if let Some(t) = self.tabs.lock().get(id) {
+            let mut sh = t.shared.lock();
+            if sh.latest != Some(Arc::as_ptr(client) as usize) {
+                used(&mut sh, client);
+                fit(id, &t.pty, &mut sh);
+            }
+        }
+    }
+
+    /// Subscribes `client` to running tab `id` at its size, which counts
+    /// before the snapshot so the snapshot is drawn at the size it shows.
+    fn attach(&self, id: &str, cols: u16, rows: u16, client: &Arc<Client>) -> Result<(), String> {
+        let tabs = self.tabs.lock();
+        let t = tabs.get(id).ok_or("no terminal with that id")?;
+        let mut sh = t.shared.lock();
+        if sh.ended.is_none() {
+            subscriber(&mut sh, client).size = Some((cols.max(1), rows.max(1)));
+            used(&mut sh, client);
+            fit(id, &t.pty, &mut sh);
+        }
+        reattach(&mut sh, id, client, Replay::Screen, (rows.max(1), cols.max(1)));
+        redraw_images(&t.pty, &sh);
+        Ok(())
+    }
+
+    /// Whether `client`'s reply to one of tab `id`'s terminal queries goes to
+    /// the program. Every attached terminal answers a query it sees, and a
+    /// program that gets two replies reads the second as typed keys. So the
+    /// client that answered last keeps answering, and another takes over only
+    /// once it has been silent for ANSWER_WINDOW. A window that doesn't show
+    /// the tab has no terminal to answer with, so the phone's replies then go.
+    fn may_answer(&self, id: &str, client: &Arc<Client>) -> bool {
+        let tabs = self.tabs.lock();
+        let Some(t) = tabs.get(id) else { return true };
+        let mut sh = t.shared.lock();
+        let me = Arc::as_ptr(client) as usize;
+        let now = Instant::now();
+        let ok = sh.answerer.is_none_or(|(who, at)| who == me || now.duration_since(at) > ANSWER_WINDOW);
+        if ok {
+            sh.answerer = Some((me, now));
+        }
+        ok
+    }
+
+    fn terminals(&self) -> Vec<TerminalInfo> {
+        let mut out: Vec<TerminalInfo> = self
+            .tabs
+            .lock()
+            .iter()
+            .map(|(id, t)| {
+                let sh = t.shared.lock();
+                TerminalInfo { id: id.clone(), session: None, title: sh.parser.callbacks().title.clone(), busy: sh.busy }
+            })
+            .collect();
+        let dir = self.directory.lock();
+        for t in &mut out {
+            t.session = crate::session::session_of(&dir, &t.id).map(|(_, s)| s.name.clone());
+        }
+        out.sort_by(|a, b| (a.session.is_none(), &a.session, &a.id).cmp(&(b.session.is_none(), &b.session, &b.id)));
+        out
+    }
+
     // Forward an out-of-band notification to a tab's GUI subscribers. No-op if the
     // tab is unknown (e.g. a stale id). Mirrors busy_monitor's send: snapshot the
     // subscribers under the tabs lock, then enqueue.
-    fn notify_tab(&self, id: &str, message: String) {
+    fn notify_tab(&self, id: &str, message: String, turn: String) {
         let subs = match self.tabs.lock().get(id) {
             Some(t) => t.shared.lock().subscribers.iter().map(|s| s.client.clone()).collect::<Vec<_>>(),
             None => return,
@@ -1626,43 +2254,45 @@ impl Daemon {
         let ev = Arc::new(control_json(&Event::TabNotify {
             id: id.to_string(),
             message,
+            turn,
         }));
         for c in &subs {
             c.enqueue(ev.clone());
         }
     }
 
-    /// Types `data` into tab `id`.
     /// Queues `data` for tab `id` to read. Fails, without waiting, when the
     /// tab already holds MAX_QUEUED_KEYS it hasn't read.
     fn input(&self, id: &str, data: &[u8]) -> Result<(), String> {
         let tabs = self.tabs.lock();
         let keys = &tabs.get(id).ok_or_else(|| format!("no terminal {id}"))?.keys;
-        let before = keys.queued.fetch_add(data.len(), Ordering::SeqCst);
+        if keys.closed.load(Ordering::SeqCst) {
+            return Err(format!("no terminal {id}"));
+        }
+        let mut waiting = keys.waiting.lock();
         // Against what waits already, so a long paste still reaches a tab
         // that reads.
-        if before > 0 && before + data.len() > MAX_QUEUED_KEYS {
-            keys.queued.fetch_sub(data.len(), Ordering::SeqCst);
+        if !waiting.is_empty() && waiting.len() + data.len() > MAX_QUEUED_KEYS {
             return Err(format!("terminal {id} is not reading what is typed into it"));
         }
-        keys.tx.send(data.to_vec()).map_err(|_| format!("no terminal {id}"))
+        waiting.extend(data);
+        keys.changed.notify_all();
+        Ok(())
     }
 
-    fn resize(&self, id: &str, cols: u16, rows: u16) {
-        let (cols, rows) = (cols.max(1), rows.max(1));
-        let shared = match self.tabs.lock().get(id) {
-            Some(t) => {
-                let _ = t.master.resize(PtySize {
-                    rows,
-                    cols,
-                    pixel_width: 0,
-                    pixel_height: 0,
-                });
-                t.shared.clone()
-            }
-            None => return,
-        };
-        shared.lock().parser.set_size(rows, cols);
+    /// Records `client`'s size for tab `id` and fits the tab to its clients.
+    /// A client that isn't subscribed sizes the tab only while no one is.
+    fn resize(&self, id: &str, cols: u16, rows: u16, client: &Arc<Client>) {
+        let size = (cols.max(1), rows.max(1));
+        let tabs = self.tabs.lock();
+        let Some(t) = tabs.get(id) else { return };
+        let mut sh = t.shared.lock();
+        if let Some(s) = subscribed(&mut sh, client) {
+            s.size = Some(size);
+            fit(id, &t.pty, &mut sh);
+        } else if sh.subscribers.is_empty() {
+            set_size(&t.pty, &mut sh, size);
+        }
     }
 
     fn kill(self: &Arc<Self>, id: &str) {
@@ -1670,6 +2300,8 @@ impl Daemon {
         // in kill_session_and_reap doesn't hold the global lock across it.
         let removed = self.tabs.lock().remove(id);
         if let Some(t) = removed {
+            // finish_tab won't find it, so a `thel session wait` learns here.
+            t.shared.lock().ended.get_or_insert(None);
             kill_session_and_reap(&t.child);
             // A GUI closes a terminal no window was shown when it closed the
             // terminal's session, so none waits for it.
@@ -1731,6 +2363,18 @@ impl Daemon {
         crate::pty::process_tree_usage(&roots)
     }
 
+    /// The listening ports ports_monitor last found, for the tabs with any.
+    fn ports(&self) -> HashMap<String, Vec<crate::pty::ListenPort>> {
+        self.tabs
+            .lock()
+            .iter()
+            .filter_map(|(id, t)| {
+                let ports = t.shared.lock().ports.clone();
+                (!ports.is_empty()).then(|| (id.clone(), ports))
+            })
+            .collect()
+    }
+
     fn stop_listener(&self, id: &str, pid: u32) -> Result<(), String> {
         let root = self.tabs.lock().get(id).and_then(|t| t.child.lock().process_id());
         crate::pty::stop_tree_listener(root.ok_or("That terminal has no running process")?, pid)
@@ -1756,7 +2400,10 @@ impl Daemon {
         // types needs the user's yes, which runs it outside the sandbox. A
         // close always asks, whoever the caller.
         let trusted = peer.program.is_some() && self.trusted.lock().get(&caller) == peer.program.as_ref();
-        let asks = req.closes() || (peer.sandboxed && req != (Request::List { all: false }) && !trusted);
+        // Its own terminal shows a sandboxed program nothing it couldn't see
+        // already. One it started runs outside the sandbox, so that one asks.
+        let own = matches!(&req, Request::Read { terminal, .. } | Request::Wait { terminal, .. } if *terminal == caller);
+        let asks = req.closes() || (peer.sandboxed && req != (Request::List { all: false }) && !trusted && !own);
         req.check()?;
         let req = if asks {
             // Before the lookups, so a request that can't be asked fails the
@@ -1768,7 +2415,7 @@ impl Daemon {
         } else {
             req
         };
-        self.carry_out(&caller, req, peer.sandboxed, asks)
+        self.carry_out(&caller, req, peer, asks)
     }
 
     /// Notes that `caller` started `terminal`, for its list, if it's sandboxed.
@@ -1812,7 +2459,8 @@ impl Daemon {
 
     /// Carries out `req` for tab `caller`, with its session `pinned` to an id
     /// by pin_session.
-    fn carry_out(self: &Arc<Self>, caller: &str, req: Request, sandboxed: bool, pinned: bool) -> Result<Reply, String> {
+    fn carry_out(self: &Arc<Self>, caller: &str, req: Request, peer: &Peer, pinned: bool) -> Result<Reply, String> {
+        let sandboxed = peer.sandboxed;
         match req {
             Request::New { name, cwd, command } => {
                 let name = name.unwrap_or_else(|| crate::session::name_for_dir(&cwd));
@@ -1829,8 +2477,9 @@ impl Daemon {
                 Ok(Reply { terminal: Some(terminal), ..Reply::default() })
             }
             Request::List { all } => {
-                let alive: std::collections::HashSet<String> =
-                    self.tabs.lock().keys().cloned().collect();
+                let running: HashMap<String, TerminalInfo> =
+                    self.terminals().into_iter().map(|t| (t.id.clone(), t)).collect();
+                let alive = running.keys().cloned().collect();
                 let dir = self.directory.lock();
                 let mut sessions = crate::session::list(&dir, &alive, self.adopts.lock().iter().map(|(a, _)| a));
                 // Without asking, a sandboxed program sees only its own session
@@ -1843,11 +2492,31 @@ impl Daemon {
                             || l.terminals.iter().any(|t| started.get(&t.id).is_some_and(|c| c == caller))
                     });
                 }
+                for t in sessions.iter_mut().flat_map(|l| &mut l.terminals) {
+                    let Some(info) = running.get(&t.id) else { continue };
+                    t.busy = info.busy;
+                    // A title can show what a program works on, so like the
+                    // screen of another terminal it takes a yes.
+                    if !sandboxed || all || t.id == caller {
+                        t.title = Some(info.title.clone());
+                    }
+                }
                 Ok(Reply { sessions, ..Reply::default() })
             }
             Request::SendKeys { terminal, data } => {
                 self.input(&terminal, &data)?;
                 Ok(Reply::default())
+            }
+            Request::Read { terminal, lines } => {
+                let shared = self.shared_of(&terminal)?;
+                let text = screen_text(&mut shared.lock().parser, lines);
+                Ok(Reply { output: Some(text), ..Reply::default() })
+            }
+            Request::Wait { terminal, idle, timeout } => {
+                let shared = self.shared_of(&terminal)?;
+                let output =
+                    wait_quiet(&shared, Duration::from_secs(idle), Duration::from_secs(timeout), || peer.hung_up())?;
+                Ok(Reply { output: Some(output), ..Reply::default() })
             }
             Request::Note { session, edit } => {
                 let (id, _) = self.session_id(caller, session.as_deref(), pinned)?;
@@ -1891,6 +2560,10 @@ impl Daemon {
         }
     }
 
+    fn shared_of(&self, id: &str) -> Result<Arc<Mutex<TabShared>>, String> {
+        self.tabs.lock().get(id).map(|t| t.shared.clone()).ok_or_else(|| NO_TERMINAL.into())
+    }
+
     /// The id and name of the session `key` names, or of the one showing
     /// `caller`. A `pinned` key is an id only: the session the user allowed
     /// a request for, which mustn't turn into another one named like it.
@@ -1923,9 +2596,11 @@ impl Daemon {
                 let (id, label) = self.pinned(caller, session.as_deref())?;
                 (Request::CloseSession { session: Some(id) }, Some(label))
             }
-            // Asked about only while it is there to close.
-            Request::Close { terminal } if !self.tabs.lock().contains_key(&terminal) => {
-                return Err("no terminal by that id".into())
+            // Asked about only while it is there to close or read.
+            Request::Close { terminal } | Request::Read { terminal, .. } | Request::Wait { terminal, .. }
+                if !self.tabs.lock().contains_key(&terminal) =>
+            {
+                return Err(NO_TERMINAL.into())
             }
             other => (other, None),
         })
@@ -1954,7 +2629,10 @@ impl Daemon {
             ));
         }
         let target = match req {
-            Request::SendKeys { terminal, .. } | Request::Close { terminal } => Some(terminal.clone()),
+            Request::SendKeys { terminal, .. }
+            | Request::Read { terminal, .. }
+            | Request::Wait { terminal, .. }
+            | Request::Close { terminal } => Some(terminal.clone()),
             _ => None,
         };
         let (caller_session, target_session, own_session) = {
@@ -2360,40 +3038,95 @@ fn finish_tab(daemon: &Arc<Daemon>, id: &str, code: Option<i32>) {
     daemon.maybe_schedule_exit();
 }
 
+/// Types what waits in `keys` into the tab until the tab is gone.
+fn tab_typist(mut pty: std::fs::File, keys: &Keys, daemon: &Daemon) {
+    loop {
+        {
+            let mut waiting = keys.waiting.lock();
+            while waiting.is_empty() && !keys.closed.load(Ordering::SeqCst) {
+                keys.changed.wait(&mut waiting);
+            }
+        }
+        if keys.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        wait_ready(pty.as_raw_fd(), libc::POLLOUT);
+        let _pass = daemon.gate.read();
+        let mut waiting = keys.waiting.lock();
+        match pty.write(waiting.as_slices().0) {
+            Ok(n) => {
+                waiting.drain(..n);
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            // The terminal said it had room and took nothing: don't spin.
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                drop((waiting, _pass));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => {
+                keys.closed.store(true, Ordering::SeqCst);
+                return;
+            }
+        }
+    }
+}
+
+fn set_nonblocking(fd: RawFd) -> io::Result<()> {
+    // SAFETY: fcntl with these commands touches only the fd's flags.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Blocks until `fd` is ready for `events`, or its other end is gone.
+fn wait_ready(fd: RawFd, events: libc::c_short) {
+    let mut p = libc::pollfd { fd, events, revents: 0 };
+    // SAFETY: p is one valid pollfd for the duration of the call.
+    unsafe { libc::poll(&mut p, 1, -1) };
+}
+
 fn tab_reader(
     id: String,
-    mut reader: Box<dyn Read + Send>,
-    fd: Option<RawFd>,
+    mut pty: std::fs::File,
     shared: Arc<Mutex<TabShared>>,
     child: Arc<Mutex<Box<dyn Child + Send + Sync>>>,
     daemon: Arc<Daemon>,
 ) {
+    let fd = pty.as_raw_fd();
     let mut buf = [0u8; 8192];
     loop {
-        match reader.read(&mut buf) {
+        wait_ready(fd, libc::POLLIN);
+        let _pass = daemon.gate.read();
+        match pty.read(&mut buf) {
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {}
             Ok(0) | Err(_) => break,
             Ok(mut n) => {
                 // A busy program arrives as many tiny reads; whatever else is
                 // already readable joins this one, each costing a parse, a
                 // frame and a write to every client otherwise.
-                while n < buf.len() && fd.is_some_and(readable_now) {
-                    match reader.read(&mut buf[n..]) {
+                while n < buf.len() && readable_now(fd) {
+                    match pty.read(&mut buf[n..]) {
                         Ok(0) | Err(_) => break,
                         Ok(k) => n += k,
                     }
                 }
                 // Update authoritative state and snapshot the subscriber list
-                // under one lock; broadcast outside it. ponytail: unbounded
-                // per-client; add bounded buffers / drop policy (spec §9) later.
+                // under one lock; broadcast outside it.
                 let subs = {
                     let mut sh = shared.lock();
                     // Capture normal-screen output for scrollback; skip while on
                     // the alt screen (the VTE snapshot covers that on reattach).
                     let was_alt = sh.parser.screen().alternate_screen();
                     sh.parser.process(&buf[..n]);
-                    if !was_alt && !sh.parser.screen().alternate_screen() {
+                    sh.last_output = Instant::now();
+                    sh.tail = handoff::unfinished(&std::mem::take(&mut sh.tail), &buf[..n]);
+                    let alt = sh.parser.screen().alternate_screen();
+                    if !was_alt && !alt {
                         sh.scrollback.push(&buf[..n]);
                     }
+                    sh.alt_image = alt && (sh.alt_image || starts_image(&buf[..n]));
                     sh.subscribers.iter().map(|s| s.client.clone()).collect::<Vec<_>>()
                 };
                 let frame = Arc::new(frame_bytes(OUTPUT, &id_payload(&id, &buf[..n])));
@@ -2416,73 +3149,171 @@ fn tab_reader(
     finish_tab(&daemon, &id, code);
 }
 
-/// A tab's raw normal-screen output for a reattach: its newest `lines` lines,
-/// counted by newline, in no more bytes than `cap()`.
+/// Where a byte stream is, for finding the images in it.
+#[derive(Clone, Copy, PartialEq)]
+enum Scan {
+    Text,
+    Esc,
+    /// In an OSC, with this many bytes of IIP matched.
+    Osc(usize),
+    /// In an image; `osc` when it is an iTerm2 one, which BEL ends too.
+    Image { osc: bool },
+}
+
+/// What follows `ESC ]` in an iTerm2 inline image.
+const IIP: &[u8] = b"1337;File=";
+
+/// Whether `data` starts an inline image: iTerm2's, or any DCS string, as
+/// sixel is. A start split between two chunks is missed.
+fn starts_image(data: &[u8]) -> bool {
+    data.windows(2).enumerate().any(|(i, w)| w == b"\x1bP" || (w == b"\x1b]" && data[i + 2..].starts_with(IIP)))
+}
+
+/// A tab's raw normal-screen output for a reattach: its newest bytes, no
+/// more than `cap()` for `lines` lines of scrollback and the images in them.
 struct Scrollback {
     bytes: VecDeque<u8>,
-    newlines: usize,
     lines: usize,
+    // Output was dropped from the front, so the bytes may start inside a
+    // program's redraw or after it set its input modes.
+    cut: bool,
+    // How many bytes were dropped from the front: the offset of bytes[0].
+    start: usize,
+    scan: Scan,
+    // The images in `bytes`, by offset. One still arriving is the last, and
+    // ends where the bytes do.
+    images: VecDeque<std::ops::Range<usize>>,
 }
 
 impl Scrollback {
     fn new(lines: usize) -> Self {
-        Self { bytes: VecDeque::new(), newlines: 0, lines }
+        Self { bytes: VecDeque::new(), lines, cut: false, start: 0, scan: Scan::Text, images: VecDeque::new() }
     }
 
-    /// Appends `data`, then drops the oldest bytes past the cap and the oldest
-    /// lines past the count. Room is made first and growth stops at the cap,
-    /// so a full tab holds the cap, not up to twice it.
+    /// Appends `data`, then drops the oldest bytes past the cap. Room is made
+    /// first and growth stops at the cap, so a full tab holds the cap, not up
+    /// to twice it.
     fn push(&mut self, data: &[u8]) {
+        self.find_images(data);
+        self.make_room(data.len());
         let max = self.cap();
-        let data = &data[data.len().saturating_sub(max)..];
-        self.drop_front((self.bytes.len() + data.len()).saturating_sub(max));
+        let skip = data.len().saturating_sub(max);
+        self.cut |= skip > 0;
+        self.start += skip;
+        let data = &data[skip..];
         let need = self.bytes.len() + data.len();
         if need > self.bytes.capacity() {
             let cap = (self.bytes.capacity() * 2).clamp(need, max);
             self.bytes.reserve_exact(cap - self.bytes.len());
         }
-        self.newlines += data.iter().filter(|&&b| b == b'\n').count();
         self.bytes.extend(data);
-        self.trim_lines();
+    }
+
+    fn find_images(&mut self, data: &[u8]) {
+        let base = self.start + self.bytes.len();
+        for (i, &b) in data.iter().enumerate() {
+            let at = base + i;
+            let in_image = matches!(self.scan, Scan::Image { .. });
+            let next = match (self.scan, b) {
+                (_, 0x1b) => Scan::Esc,
+                (Scan::Esc, b'P') => {
+                    self.images.push_back(at - 1..at);
+                    Scan::Image { osc: false }
+                }
+                (Scan::Esc, b']') => Scan::Osc(0),
+                (Scan::Osc(n), b) if b == IIP[n] => {
+                    if n + 1 < IIP.len() {
+                        Scan::Osc(n + 1)
+                    } else {
+                        self.images.push_back(at - IIP.len() - 1..at);
+                        Scan::Image { osc: true }
+                    }
+                }
+                // CAN and SUB abort a string.
+                (Scan::Image { .. }, 0x18 | 0x1a) | (Scan::Image { osc: true }, 0x07) => Scan::Text,
+                (Scan::Image { osc }, _) => Scan::Image { osc },
+                _ => Scan::Text,
+            };
+            if in_image && !matches!(next, Scan::Image { .. }) {
+                if let Some(image) = self.images.back_mut() {
+                    // The ESC of the `ESC \` that ends it is left out.
+                    image.end = if b == 0x1b { at } else { at + 1 };
+                }
+            }
+            self.scan = next;
+        }
+        if let (Scan::Image { .. }, Some(image)) = (self.scan, self.images.back_mut()) {
+            image.end = base + data.len();
+        }
+    }
+
+    /// Drops the oldest bytes until `more` new ones fit. An image goes whole,
+    /// so the text before and after it keeps its share.
+    fn make_room(&mut self, more: usize) {
+        loop {
+            let excess = (self.bytes.len() + more).saturating_sub(self.cap()).min(self.bytes.len());
+            if excess == 0 {
+                return;
+            }
+            let n = match self.images.front() {
+                Some(i) if i.start <= self.start => i.end - self.start,
+                Some(i) => excess.min(i.start - self.start),
+                None => excess,
+            };
+            self.drop_front(n.min(self.bytes.len()));
+        }
     }
 
     fn set_lines(&mut self, lines: usize) {
         self.lines = lines;
-        self.drop_front(self.bytes.len().saturating_sub(self.cap()));
-        self.trim_lines();
+        self.make_room(0);
     }
 
-    /// The most bytes this tab keeps, for its line count.
+    /// The most bytes this tab keeps, for its line count. Images come on top,
+    /// so one bigger than all the lines' share is kept, and a few don't push
+    /// the text out.
     fn cap(&self) -> usize {
+        let images: usize = self.images.iter().map(|i| i.end - i.start.max(self.start)).sum();
         self.lines
             .saturating_mul(SCROLLBACK_BYTES_PER_LINE)
             .clamp(MIN_SCROLLBACK_BYTES, MAX_SCROLLBACK_BYTES)
-    }
-
-    /// Keeps `lines` whole lines and the one still being written.
-    fn trim_lines(&mut self) {
-        let Some(mut extra) = self.newlines.checked_sub(self.lines).filter(|&n| n > 0) else {
-            return;
-        };
-        let cut = self.bytes.iter().position(|&b| {
-            extra -= usize::from(b == b'\n');
-            extra == 0
-        });
-        self.drop_front(cut.map_or(0, |i| i + 1));
+            .saturating_add(images)
+            .min(MAX_SCROLLBACK_BYTES)
     }
 
     fn drop_front(&mut self, n: usize) {
-        self.newlines -= self.bytes.range(..n).filter(|&&b| b == b'\n').count();
+        self.cut |= n > 0;
         self.bytes.drain(..n);
+        self.start += n;
+        let arriving = matches!(self.scan, Scan::Image { .. });
+        while self.images.front().is_some_and(|i| i.end <= self.start) && !(arriving && self.images.len() == 1) {
+            self.images.pop_front();
+        }
+    }
+
+    /// The bytes to replay, without the rest of an image whose start was
+    /// dropped, which would show as text.
+    fn kept(&self) -> Vec<u8> {
+        let skip = match self.images.front() {
+            Some(i) if i.start < self.start => i.end.saturating_sub(self.start),
+            _ => 0,
+        };
+        self.bytes.iter().skip(skip).copied().collect()
     }
 }
 
-// ---- GUI side: a single multiplexed connection to the daemon --------------
+// ---- GUI side: one multiplexed connection per machine's daemon -------------
+
+/// The machine a GUI call is for: None for this one, else an SSH target as
+/// `ssh` takes it (a host or an alias from `~/.ssh/config`).
+pub type Machine<'a> = Option<&'a str>;
 
 struct DaemonClient {
-    write: Mutex<UnixStream>,
+    write: Mutex<Box<dyn Write + Send>>,
     routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>>,
     build: String,
+    /// The `ssh` carrying a remote machine's connection.
+    _ssh: Option<Ssh>,
 }
 
 impl DaemonClient {
@@ -2492,40 +3323,566 @@ impl DaemonClient {
     }
 }
 
-fn client_cell() -> &'static Mutex<Option<Arc<DaemonClient>>> {
-    static C: OnceLock<Mutex<Option<Arc<DaemonClient>>>> = OnceLock::new();
-    C.get_or_init(|| Mutex::new(None))
+/// An `ssh ... thel bridge` process, killed when dropped, which ends the
+/// connection it carries.
+struct Ssh(std::process::Child);
+
+impl Drop for Ssh {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
-fn client() -> Result<Arc<DaemonClient>, String> {
-    let mut g = client_cell().lock();
+type ClientCell = Arc<Mutex<Option<Arc<DaemonClient>>>>;
+
+/// The machine's slot for its client. Each machine has its own lock, so an
+/// `ssh` that hangs while connecting holds up only that machine.
+fn client_cell(machine: Machine) -> ClientCell {
+    static C: LazyLock<Mutex<HashMap<Option<String>, ClientCell>>> = LazyLock::new(Default::default);
+    C.lock().entry(machine.map(String::from)).or_default().clone()
+}
+
+/// The machine's client, connecting first if it has none. Locally that also
+/// starts the daemon when none runs.
+fn client(machine: Machine) -> Result<Arc<DaemonClient>, String> {
+    let cell = client_cell(machine);
+    let mut g = cell.lock();
     if let Some(c) = g.as_ref() {
         return Ok(c.clone());
     }
-    let (stream, build) = connect_or_spawn()?;
-    let reader = stream.try_clone().map_err(|e| e.to_string())?;
-    let routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>> = Arc::new(Mutex::new(HashMap::new()));
-    let read_routes = routes.clone();
-    std::thread::spawn(move || client_read_loop(reader, read_routes, BURST_WINDOW));
-    let c = Arc::new(DaemonClient {
-        write: Mutex::new(stream),
-        routes,
-        build,
-    });
-    for cmd in SESSION_REPLAY.lock().commands() {
-        // A failed send leaves this connection broken, and the next call that
-        // uses it drops it and reconnects, which replays again.
-        let _ = c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default());
-    }
+    let c = match machine {
+        None => {
+            let (stream, build) = connect_or_spawn()?;
+            let reader = stream.try_clone().map_err(|e| e.to_string())?;
+            let c = start_client(reader, Box::new(stream), build, None, None);
+            for cmd in SESSION_REPLAY.lock().commands() {
+                // A failed send leaves this connection broken, and the next call
+                // that uses it drops it and reconnects, which replays again.
+                let _ = c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default());
+            }
+            c
+        }
+        // No session replay: the notes dir, window directory and session CLI
+        // setting are this machine's.
+        Some(target) => {
+            if let Some((at, e)) = FAILED.lock().get(target) {
+                if at.elapsed() < FAIL_FAST {
+                    return Err(e.clone());
+                }
+            }
+            let (r, w, build, ssh) = ssh_connect(target).inspect_err(|e| {
+                FAILED.lock().insert(target.to_string(), (Instant::now(), e.clone()));
+            })?;
+            FAILED.lock().remove(target);
+            let c = start_client(r, Box::new(w), build, machine, Some(ssh));
+            for id in PENDING_KILLS.lock().remove(target).unwrap_or_default() {
+                let cmd = Command::Kill { id };
+                let _ = c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default());
+            }
+            c
+        }
+    };
     *g = Some(c.clone());
     Ok(c)
 }
 
-/// On a write/connection error, drop the cached client so the next call
-/// reconnects (and respawns the daemon if it died).
-fn on_client_error(res: Result<(), String>) -> Result<(), String> {
+/// How long a failed connect to a machine answers every other open with its
+/// error at once. The opens of a restore queue up behind one another, and
+/// each would otherwise wait out its own `ssh` to a machine that is down.
+const FAIL_FAST: Duration = Duration::from_secs(2);
+
+/// The last failed connect per machine: when it ended, and its error.
+static FAILED: LazyLock<Mutex<HashMap<String, (Instant, String)>>> = LazyLock::new(Default::default);
+
+/// Tabs closed while their machine was unreachable, killed on the next connect.
+static PENDING_KILLS: LazyLock<Mutex<HashMap<String, Vec<String>>>> = LazyLock::new(Default::default);
+
+/// Kills sent to each machine lately, with when. A link that died is only
+/// noticed after LINK_SILENCE, and a kill sent into it is lost: link_lost
+/// queues these again. A kill of a tab that is gone does nothing.
+static SENT_KILLS: LazyLock<Mutex<HashMap<String, Vec<(String, Instant)>>>> = LazyLock::new(Default::default);
+
+fn kill_sent(machine: &str, id: &str) {
+    let mut sent = SENT_KILLS.lock();
+    let list = sent.entry(machine.to_string()).or_default();
+    list.retain(|(_, at)| at.elapsed() < 2 * LINK_SILENCE);
+    list.push((id.to_string(), Instant::now()));
+}
+
+/// Connects to `target`'s daemon if not connected yet, for the window to
+/// reattach that machine's tabs. Returns the thel version running there.
+/// Unlike an open, it always tries: the user may have asked for it.
+pub fn connect(target: &str) -> Result<String, String> {
+    FAILED.lock().remove(target);
+    Ok(client(Some(target))?.build.clone())
+}
+
+/// Called when `machine`'s link ends: drops its client if `routes` are still
+/// that client's, and tells each terminal routed through it.
+fn link_lost(machine: &str, routes: &Arc<Mutex<HashMap<String, Channel<TermMsg>>>>) {
+    let cell = client_cell(Some(machine));
+    let gone = {
+        let mut g = cell.lock();
+        if g.as_ref().is_some_and(|c| Arc::ptr_eq(&c.routes, routes)) {
+            g.take()
+        } else {
+            None
+        }
+    };
+    if gone.is_some() {
+        // The shared connection under a dead link is dead too, but lives on
+        // until ssh's keepalive gives up, and the next connect would wait on
+        // it.
+        let target = machine.to_string();
+        std::thread::spawn(move || control_shared_ssh(&target, "exit"));
+    }
+    drop(gone);
+    if let Some(sent) = SENT_KILLS.lock().remove(machine) {
+        let again = sent.into_iter().filter(|(_, at)| at.elapsed() < 2 * LINK_SILENCE).map(|(id, _)| id);
+        PENDING_KILLS.lock().entry(machine.to_string()).or_default().extend(again);
+    }
+    let lost: Vec<_> = routes.lock().drain().map(|(_, ch)| ch).collect();
+    for ch in lost {
+        let _ = ch.send(TermMsg::Lost);
+    }
+}
+
+/// The client for a call other than opening a terminal. Locally that is
+/// [`client`]. A remote machine is only connected by [`open`], so a dead link
+/// doesn't start an `ssh` per keystroke.
+fn client_in_use(machine: Machine) -> Result<Arc<DaemonClient>, String> {
+    match machine {
+        None => client(None),
+        Some(m) => client_cell(machine).lock().clone().ok_or_else(|| format!("not connected to {m}")),
+    }
+}
+
+fn start_client(
+    reader: impl Read + AsRawFd + Send + 'static,
+    write: Box<dyn Write + Send>,
+    build: String,
+    machine: Machine,
+    ssh: Option<Ssh>,
+) -> Arc<DaemonClient> {
+    let routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let read_routes = routes.clone();
+    let remote = machine.is_some();
+    let machine = machine.map(String::from);
+    let silence = remote.then_some(LINK_SILENCE);
+    std::thread::spawn(move || client_read_loop(reader, read_routes, BURST_WINDOW, machine, silence));
+    let c = Arc::new(DaemonClient {
+        write: Mutex::new(write),
+        routes,
+        build,
+        _ssh: ssh,
+    });
+    if remote {
+        let weak = Arc::downgrade(&c);
+        std::thread::spawn(move || ping_link(weak));
+    }
+    c
+}
+
+/// How often a link to another machine is pinged, so a dead one goes quiet
+/// in time for [`LINK_SILENCE`].
+const LINK_PING: Duration = Duration::from_secs(5);
+
+/// How long a link to another machine may stay silent before it counts as
+/// lost. ssh's own keepalive takes about 45 s; typing into a dead link before
+/// then is lost.
+const LINK_SILENCE: Duration = Duration::from_secs(10);
+
+/// Asks the daemon at the end of `client`'s link for something every
+/// [`LINK_PING`] until the client is gone. Any query will do: the reply,
+/// which the read loop ignores, is what keeps the link from looking silent.
+/// The empty id names no tab, so the daemon only answers that it has none.
+fn ping_link(client: std::sync::Weak<DaemonClient>) {
+    let ping = serde_json::to_vec(&Command::Cwd { id: String::new() }).unwrap_or_default();
+    loop {
+        std::thread::sleep(LINK_PING);
+        let Some(c) = client.upgrade() else { return };
+        if c.send_frame(CONTROL, &ping).is_err() {
+            return;
+        }
+    }
+}
+
+/// What [`handshake`] says when the other end stayed silent and printed
+/// nothing. A `thel bridge` from this build prints why it is stuck, so
+/// silence means it never started.
+const NO_ANSWER: &str = "no answer from thel there, and nothing printed. Install the same thel build there as \
+                         here: an older one may print nothing. If the builds match, a shell startup file there may \
+                         read the input before thel starts";
+
+/// What [`handshake`] says when the other end closed without an answer or
+/// a word.
+const CLOSED: &str = "the connection to thel there closed without an answer. Check that `thel --help` there \
+                      lists bridge";
+
+/// Sends the hello on a fresh connection and reads the answer: the daemon's
+/// build, or why it refused, for the user. With `wait`, gives up when no
+/// answer starts within it.
+fn handshake<R: Read + AsRawFd>(r: &mut R, w: &mut impl Write, wait: Option<Duration>) -> Result<String, String> {
+    write_frame(w, CONTROL, &serde_json::to_vec(&Hello::new()).unwrap_or_default()).map_err(|_| CLOSED.to_string())?;
+    if wait.is_some_and(|wait| !readable_within(r.as_raw_fd(), wait)) {
+        return Err(NO_ANSWER.into());
+    }
+    let (ty, p) = read_frame(r).map_err(|_| CLOSED.to_string())?;
+    match (ty, parse_json::<HelloReply>(&p)) {
+        (CONTROL, Some(reply)) if reply.ok => Ok(reply.build),
+        (CONTROL, Some(reply)) if reply.version != Some(DAEMON_VERSION) => Err(format!(
+            "thel there is {} with daemon version {}, this window needs {DAEMON_VERSION}; \
+             update thel so both match",
+            reply.build,
+            reply.version.map_or("older than 1.0".into(), |v| v.to_string()),
+        )),
+        _ => Err("the thel daemon refused the connection".into()),
+    }
+}
+
+/// How long `ssh` may take to reach a machine before giving up.
+const SSH_CONNECT_TIMEOUT_SECS: u32 = 10;
+
+/// How long the remote daemon may take to answer the hello: the SSH connect,
+/// then starting the daemon there if none runs.
+const BRIDGE_ANSWER: Duration = Duration::from_secs(20);
+
+type Bridged = (std::process::ChildStdout, std::process::ChildStdin, String, Ssh);
+
+// A non-login shell may not have where thel is installed on its PATH:
+// ~/.local/bin, Homebrew's bins, or inside the macOS app. Unquoted, so it
+// also fits inside the command="" of an authorized_keys line; an assignment
+// is not split on spaces anyway.
+const BRIDGE_COMMAND: &str =
+    "PATH=$PATH:$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:/Applications/thel.app/Contents/MacOS exec thel bridge";
+
+static MACHINE_KEYS: OnceLock<PathBuf> = OnceLock::new();
+
+/// Sets the folder of thel's own SSH keys, one per machine (see
+/// machine_key_setup). Called once at startup.
+pub fn set_machine_keys_dir(dir: PathBuf) {
+    let _ = MACHINE_KEYS.set(dir);
+}
+
+/// thel's key for `target` in `dir`, named after the target.
+fn machine_key_in(dir: &Path, target: &str) -> PathBuf {
+    dir.join(target.chars().map(|c| if c.is_ascii_alphanumeric() || "._@-".contains(c) { c } else { '_' }).collect::<String>())
+}
+
+/// The key thel logs in to a machine with: what ssh picks from the user's
+/// config and agent, thel's own key (see machine_key_setup), or a key file.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Clone)]
+#[serde(tag = "kind", content = "path", rename_all = "lowercase")]
+pub enum KeyChoice {
+    Ssh,
+    Own,
+    File(String),
+}
+
+/// How thel logs in to a machine: the key, and a port when not ssh's.
+#[derive(Serialize, Deserialize, Debug, PartialEq, Default)]
+pub struct SshSettings {
+    /// None when never chosen: thel's own key once it exists, else ssh's.
+    #[serde(default)]
+    pub key: Option<KeyChoice>,
+    #[serde(default)]
+    pub port: Option<u16>,
+}
+
+/// A machine's SSH settings, with the key resolved, and whether thel's own
+/// key for it exists.
+#[derive(Serialize, Debug)]
+pub struct MachineSsh {
+    key: KeyChoice,
+    port: Option<u16>,
+    own: bool,
+}
+
+fn settings_file_in(dir: &Path, target: &str) -> PathBuf {
+    let mut p = machine_key_in(dir, target).into_os_string();
+    p.push(".json");
+    p.into()
+}
+
+fn ssh_settings_in(dir: &Path, target: &str) -> SshSettings {
+    let mut s: SshSettings = std::fs::read(settings_file_in(dir, target))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
+    if s.key.is_none() {
+        s.key = Some(if machine_key_in(dir, target).exists() { KeyChoice::Own } else { KeyChoice::Ssh });
+    }
+    s
+}
+
+/// Saves `s` for `target`. A key file may start with `~/` and must exist.
+fn set_ssh_settings_in(dir: &Path, target: &str, mut s: SshSettings) -> Result<(), String> {
+    if target.is_empty() || target.starts_with('-') || target.chars().any(char::is_whitespace) {
+        return Err(format!("not an SSH host: {target:?}"));
+    }
+    if s.port == Some(0) {
+        return Err("port 0 is not a port".into());
+    }
+    if let Some(KeyChoice::File(p)) = &s.key {
+        let p = p.trim();
+        let p = match p.strip_prefix("~/") {
+            Some(rest) => format!("{}/{rest}", std::env::var("HOME").map_err(|_| "HOME is not set")?),
+            None => p.to_string(),
+        };
+        if !p.starts_with('/') {
+            return Err(format!("{p}: give the key file's full path"));
+        }
+        if !Path::new(&p).is_file() {
+            return Err(format!("{p}: no such file"));
+        }
+        s.key = Some(KeyChoice::File(p));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    let json = serde_json::to_vec(&s).map_err(|e| e.to_string())?;
+    std::fs::write(settings_file_in(dir, target), json).map_err(|e| format!("can't save the SSH settings: {e}"))
+}
+
+/// The ssh options that log in to `target` as its settings say: the port,
+/// and the key file, if any.
+fn ssh_login_args(target: &str) -> Vec<String> {
+    let Some(dir) = MACHINE_KEYS.get() else { return vec![] };
+    let s = ssh_settings_in(dir, target);
+    let mut args = vec![];
+    if let Some(port) = s.port {
+        args.extend(["-p".to_string(), port.to_string()]);
+    }
+    let key = match s.key {
+        Some(KeyChoice::Own) => Some(machine_key_in(dir, target)).filter(|k| k.exists()),
+        Some(KeyChoice::File(p)) => Some(p.into()),
+        _ => None,
+    };
+    if let Some(key) = key {
+        args.extend(["-o".into(), "IdentitiesOnly=yes".into(), "-i".into(), key.display().to_string()]);
+    }
+    args
+}
+
+/// `target`'s SSH settings (see SshSettings).
+pub fn machine_ssh(target: &str) -> Result<MachineSsh, String> {
+    let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
+    let s = ssh_settings_in(dir, target);
+    Ok(MachineSsh { key: s.key.unwrap_or(KeyChoice::Ssh), port: s.port, own: machine_key_in(dir, target).exists() })
+}
+
+/// Makes thel log in to `target` as `s` says from now on. A shared
+/// connection already open keeps its login, so it stops taking new ones.
+pub fn set_machine_ssh(target: &str, s: SshSettings) -> Result<(), String> {
+    let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
+    // The shared connection's path depends on the port, so stop it first.
+    control_shared_ssh(target, "stop");
+    set_ssh_settings_in(dir, target, s)
+}
+
+/// Sends `op` ("stop" or "exit", see ssh's -O) to the shared SSH connection
+/// to `target`. Fails when none is open, which is fine.
+fn control_shared_ssh(target: &str, op: &str) {
+    if dir_is_safe(&runtime_dir()) {
+        let _ = std::process::Command::new("ssh")
+            .args(["-O", op, "-o", "BatchMode=yes", "-o"])
+            .arg(format!("ControlPath={}", runtime_dir().join("ssh-%C").display()))
+            .args(ssh_login_args(target))
+            .arg("--")
+            .arg(target)
+            .output();
+    }
+}
+
+/// A key pair in the user's `~/.ssh`: the private half's path, its type, its
+/// comment, and whether it needs a touch (a security key).
+#[derive(Serialize, Debug, PartialEq)]
+pub struct SshKey {
+    path: String,
+    kind: String,
+    comment: String,
+    touch: bool,
+}
+
+/// The key pairs in `~/.ssh`: each file with a `.pub` beside it.
+pub fn ssh_keys() -> Vec<SshKey> {
+    std::env::var("HOME").map(|h| ssh_keys_in(&Path::new(&h).join(".ssh"))).unwrap_or_default()
+}
+
+fn ssh_keys_in(dir: &Path) -> Vec<SshKey> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+    let mut keys: Vec<SshKey> = entries
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            let private = PathBuf::from(path.to_str()?.strip_suffix(".pub")?);
+            let public = std::fs::read_to_string(&path).ok()?;
+            if !private.is_file() {
+                return None;
+            }
+            let mut fields = public.split_whitespace();
+            let kind = fields.next()?.to_string();
+            fields.next()?;
+            Some(SshKey {
+                path: private.display().to_string(),
+                touch: kind.starts_with("sk-"),
+                kind,
+                comment: fields.collect::<Vec<_>>().join(" "),
+            })
+        })
+        .collect();
+    keys.sort_by(|a, b| a.path.cmp(&b.path));
+    keys
+}
+
+/// What setting up thel's key for a machine takes: the key's file, and the
+/// command that puts its public half on the machine.
+#[derive(Serialize, Debug)]
+pub struct KeySetup {
+    pub key: String,
+    /// The program and its arguments, to run in a terminal where the user
+    /// answers ssh's own prompts: a password, a security key's touch, or
+    /// trusting the machine's host key.
+    pub command: Vec<String>,
+}
+
+// Reads the authorized_keys line from stdin on the machine and adds it,
+// unless it is there already. $1 is the line, $2 the SSH target, $3 its
+// port or empty.
+const INSTALL_SCRIPT: &str = r#"printf '%s\n' "$1" | ssh -o ControlPath=none ${3:+-p "$3"} -- "$2" 'umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && read -r l && { grep -qxF "$l" ~/.ssh/authorized_keys || printf "%s\n" "$l" >> ~/.ssh/authorized_keys; }' && printf '\nDone: thel can now reach %s. Back in thel, press Test connection.\n' "$2""#;
+
+/// Makes thel's own key for `target` in `dir`, unless it exists, and says how
+/// to install it there. The key has no passphrase, so thel can log in
+/// unattended, and the machine runs only `thel bridge` for it: no other
+/// command, forwarding or terminal. It is used for every connection to that
+/// target from then on.
+pub fn machine_key_setup(target: &str) -> Result<KeySetup, String> {
+    let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
+    key_setup_in(dir, target)
+}
+
+fn key_setup_in(dir: &Path, target: &str) -> Result<KeySetup, String> {
+    if target.is_empty() || target.starts_with('-') || target.chars().any(char::is_whitespace) {
+        return Err(format!("not an SSH host: {target:?}"));
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
+    let key = machine_key_in(dir, target);
+    if !key.exists() {
+        let out = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-C", "thel bridge", "-f"])
+            .arg(&key)
+            .output()
+            .map_err(|e| format!("can't run ssh-keygen: {e}"))?;
+        if !out.status.success() {
+            return Err(format!("ssh-keygen failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+    }
+    let public = std::fs::read_to_string(format!("{}.pub", key.display()))
+        .map_err(|e| format!("can't read the key's public half: {e}"))?;
+    let line = format!("restrict,command=\"{BRIDGE_COMMAND}\" {}", public.trim());
+    let port = ssh_settings_in(dir, target).port.map(|p| p.to_string()).unwrap_or_default();
+    Ok(KeySetup {
+        key: key.display().to_string(),
+        command: ["sh", "-c", INSTALL_SCRIPT, "thel-key-setup", &line, target, &port].map(String::from).into(),
+    })
+}
+
+/// Reaches the daemon on `target` once, through its own `thel bridge`, and
+/// returns the thel version running there, or why it could not.
+pub fn test_machine(target: &str) -> Result<String, String> {
+    ssh_connect(target).map(|(_, _, build, _)| build)
+}
+
+/// Runs `thel bridge` on `target` over SSH and handshakes through it. OpenSSH
+/// does the auth, from the user's keys and `~/.ssh/config`; a key with a
+/// passphrase must be in the agent, as nothing can ask for it.
+fn ssh_connect(target: &str) -> Result<Bridged, String> {
+    if target.is_empty() || target.starts_with('-') {
+        return Err(format!("not an SSH host: {target:?}"));
+    }
+    let mut cmd = std::process::Command::new("ssh");
+    cmd.args(["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"])
+        // Tabs not on screen still get all their output, which compresses well.
+        .args(["-o", "Compression=yes", "-o"])
+        .arg(format!("ConnectTimeout={SSH_CONNECT_TIMEOUT_SECS}"));
+    // One SSH connection carries the window's link and every query; it goes
+    // in the daemon's own private dir.
+    if dir_is_safe(&runtime_dir()) {
+        cmd.args(["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o"])
+            .arg(format!("ControlPath={}", runtime_dir().join("ssh-%C").display()));
+    }
+    cmd.args(ssh_login_args(target));
+    cmd.arg("--").arg(target).arg(BRIDGE_COMMAND
+    );
+    let how = MACHINE_KEYS.get().map(|dir| login_note(&ssh_settings_in(dir, target))).unwrap_or_default();
+    bridge_over(cmd, BRIDGE_ANSWER).map_err(|e| format!("{target}{how}: {e}"))
+}
+
+/// The SSH setup thel logged in with, for an error: the port and key
+/// when set in SSH setup, as " (port 221, thel's own key)", else "".
+fn login_note(s: &SshSettings) -> String {
+    let key = match &s.key {
+        Some(KeyChoice::Own) => Some("thel's own key".to_string()),
+        Some(KeyChoice::File(p)) => Some(format!("key {p}")),
+        _ => None,
+    };
+    let parts: Vec<String> = s.port.map(|p| format!("port {p}")).into_iter().chain(key).collect();
+    if parts.is_empty() { String::new() } else { format!(" ({})", parts.join(", ")) }
+}
+
+/// Runs `cmd`, which must end in a `thel bridge`, and handshakes through it,
+/// waiting up to `wait` for the answer. Fails with ssh's own message (what it
+/// printed on stderr) when the bridge never answers.
+fn bridge_over(mut cmd: std::process::Command, wait: Duration) -> Result<Bridged, String> {
+    use io::BufRead;
+    use std::process::Stdio;
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn().map_err(|e| format!("could not run ssh: {e}"))?;
+    let (Some(mut w), Some(mut r)) = (child.stdin.take(), child.stdout.take()) else {
+        return Err("could not run ssh".into());
+    };
+    // Read for the whole life of the process, so ssh never blocks on a full
+    // pipe or dies on a closed one. The start is kept to explain a failure.
+    let why = Arc::new(Mutex::new(String::new()));
+    let (ended, wait_end) = std::sync::mpsc::channel::<()>();
+    if let Some(stderr) = child.stderr.take() {
+        let why = why.clone();
+        std::thread::spawn(move || {
+            for line in io::BufReader::new(stderr).lines().map_while(Result::ok) {
+                eprintln!("[thel] ssh: {line}");
+                let mut why = why.lock();
+                if why.len() < 2048 {
+                    why.push_str(&line);
+                    why.push('\n');
+                }
+            }
+            drop(ended);
+        });
+    }
+    let ssh = Ssh(child);
+    match handshake(&mut r, &mut w, Some(wait)) {
+        Ok(build) => Ok((r, w, build, ssh)),
+        Err(e) => {
+            drop(ssh);
+            // A process ssh left behind (a shared-connection master) can hold
+            // stderr open, so don't wait for its end for long.
+            let _ = wait_end.recv_timeout(Duration::from_millis(500));
+            let why = why.lock().trim().to_string();
+            Err(if (e == NO_ANSWER || e == CLOSED) && !why.is_empty() { why } else { e })
+        }
+    }
+}
+
+/// On a write/connection error, drop the machine's client `c` so the next
+/// call reconnects (and locally, respawns the daemon if it died). A newer
+/// client that already took its place stays.
+fn on_client_error(machine: Machine, c: &Arc<DaemonClient>, res: Result<(), String>) -> Result<(), String> {
     if res.is_err() {
-        *client_cell().lock() = None;
+        let cell = client_cell(machine);
+        let mut g = cell.lock();
+        if g.as_ref().is_some_and(|now| Arc::ptr_eq(now, c)) {
+            *g = None;
+        }
     }
     res
 }
@@ -2533,12 +3890,14 @@ fn on_client_error(res: Result<(), String>) -> Result<(), String> {
 /// Establish the daemon connection at GUI startup (spawning if needed) and keep
 /// it open for the GUI's lifetime. Returns the daemon's build string.
 pub fn ensure() -> Result<String, String> {
-    Ok(client()?.build.clone())
+    Ok(client(None)?.build.clone())
 }
 
-/// Open (or reattach to) a tab for `opts.id`, routing its output to `on_data`.
+/// Open (or reattach to) a tab for `opts.id` on `opts.machine`, routing its
+/// output to `on_data`.
 pub fn open(opts: &CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> {
-    let c = client()?;
+    let machine = opts.machine.as_deref();
+    let c = client(machine)?;
     c.routes.lock().insert(opts.id.clone(), on_data);
     let cmd = Command::Open {
         id: opts.id.clone(),
@@ -2555,43 +3914,62 @@ pub fn open(opts: &CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> 
     if res.is_err() {
         c.routes.lock().remove(&opts.id);
     }
-    on_client_error(res)
+    on_client_error(machine, &c, res)
 }
 
-pub fn input(id: &str, data: &[u8]) -> Result<(), String> {
-    let c = client()?;
-    on_client_error(c.send_frame(INPUT, &id_payload(id, data)))
+pub fn input(machine: Machine, id: &str, data: &[u8]) -> Result<(), String> {
+    let c = client_in_use(machine)?;
+    on_client_error(machine, &c, c.send_frame(INPUT, &id_payload(id, data)))
 }
 
-pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
-    let c = client()?;
+pub fn resize(machine: Machine, id: &str, cols: u16, rows: u16) -> Result<(), String> {
+    let c = client_in_use(machine)?;
     let cmd = Command::Resize {
         id: id.to_string(),
         cols,
         rows,
     };
-    on_client_error(c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
+    on_client_error(machine, &c, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
+}
+
+/// The user is back at tab `id` in this window, which gives the tab the
+/// window's size again.
+pub fn use_size(machine: Machine, id: &str) -> Result<(), String> {
+    let c = client_in_use(machine)?;
+    let cmd = Command::Use { id: id.to_string() };
+    on_client_error(machine, &c, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
 }
 
 /// Stop receiving a tab's output but leave it running (pane unmount / app quit).
-pub fn detach(id: &str) -> Result<(), String> {
-    let c = client()?;
+pub fn detach(machine: Machine, id: &str) -> Result<(), String> {
+    let c = client_in_use(machine)?;
     c.routes.lock().remove(id);
     let cmd = Command::Detach { id: id.to_string() };
-    on_client_error(c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
+    on_client_error(machine, &c, c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
 }
 
 /// Terminate a tab's process and forget it (the user closed the tab, or the
 /// window it belonged to). Without an established connection there is no daemon
 /// holding the tab, so this is a no-op rather than a reason to spawn one.
-pub fn kill(id: &str) -> Result<(), String> {
-    let cached = client_cell().lock().clone();
+/// A remote tab closed while its machine is unreachable is killed on the
+/// next connect to it.
+pub fn kill(machine: Machine, id: &str) -> Result<(), String> {
+    let cached = client_cell(machine).lock().clone();
     let Some(c) = cached else {
+        if let Some(m) = machine {
+            PENDING_KILLS.lock().entry(m.to_string()).or_default().push(id.to_string());
+        }
         return Ok(());
     };
     c.routes.lock().remove(id);
     let cmd = Command::Kill { id: id.to_string() };
-    on_client_error(c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default()))
+    let sent = c.send_frame(CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default());
+    match (&sent, machine) {
+        (Err(_), Some(m)) => PENDING_KILLS.lock().entry(m.to_string()).or_default().push(id.to_string()),
+        (Ok(()), Some(m)) => kill_sent(m, id),
+        _ => {}
+    }
+    on_client_error(machine, &c, sent)
 }
 
 /// Connect, handshake, send one command. A short-lived connection of its own
@@ -2602,11 +3980,7 @@ fn query_send(cmd: &Command) -> Result<UnixStream, String> {
     let hung_up = |_| "the thel daemon hung up".to_string();
     let mut stream =
         UnixStream::connect(socket_path()).map_err(|_| "no thel daemon to talk to; is thel running?")?;
-    let hello = serde_json::to_vec(&Hello {
-        protocol: PROTOCOL_VERSION,
-        build: build_version(),
-    })
-    .unwrap_or_default();
+    let hello = serde_json::to_vec(&Hello::new()).unwrap_or_default();
     write_frame(&mut stream, CONTROL, &hello).map_err(hung_up)?;
     match read_frame(&mut stream) {
         // A daemon speaking another protocol rejects the hello, so this returns
@@ -2633,37 +4007,60 @@ fn query<T: DeserializeOwned>(cmd: &Command) -> Result<T, String> {
     }
 }
 
+/// [`query`] on `machine`. A remote machine must be connected already, so a
+/// poll of one that is down doesn't start an `ssh` each time.
+// ponytail: one `ssh` per remote query, cheap over the shared SSH connection;
+// a second long-lived link per machine if the usage panel's poll shows up.
+fn query_on<T: DeserializeOwned>(machine: Machine, cmd: &Command) -> Result<T, String> {
+    let Some(target) = machine else { return query(cmd) };
+    if client_cell(machine).lock().is_none() {
+        return Err(format!("not connected to {target}"));
+    }
+    let (mut r, mut w, _, _ssh) = ssh_connect(target)?;
+    write_frame(&mut w, CONTROL, &serde_json::to_vec(cmd).unwrap_or_default()).map_err(|e| e.to_string())?;
+    match read_frame(&mut r) {
+        Ok((CONTROL, p)) => parse_json::<T>(&p).ok_or_else(|| "garbled reply".into()),
+        _ => Err(format!("thel on {target} hung up")),
+    }
+}
+
 /// Busy state of every daemon tab, for the GUI's working-dot poll. Empty on any
 /// error rather than failing the whole status poll.
-pub fn statuses() -> std::collections::HashMap<String, bool> {
-    query::<StatusReply>(&Command::Status)
+pub fn statuses(machine: Machine) -> std::collections::HashMap<String, bool> {
+    query_on::<StatusReply>(machine, &Command::Status)
         .map(|r| r.busy)
         .unwrap_or_default()
 }
 
-/// CPU time and memory of every daemon tab, for the GUI's session usage dialog.
-/// Empty on any error, so the dialog shows the terminals without numbers rather
-/// than failing.
-pub fn usages() -> std::collections::HashMap<String, crate::pty::Usage> {
-    query::<UsageReply>(&Command::Usage)
-        .map(|r| r.usage)
+/// CPU time and memory of every daemon tab, and the listening ports of the tabs
+/// with any, for the GUI's usage panel. Empty on any error, so the panel shows
+/// the terminals without numbers rather than failing.
+pub fn usages(
+    machine: Machine,
+) -> (
+    std::collections::HashMap<String, crate::pty::Usage>,
+    std::collections::HashMap<String, Vec<crate::pty::ListenPort>>,
+) {
+    query_on::<UsageReply>(machine, &Command::Usage)
+        .map(|r| (r.usage, r.ports))
         .unwrap_or_default()
 }
 
 /// Where a daemon-owned tab's shell currently is.
-pub fn cwd(id: &str) -> Option<String> {
-    query::<CwdReply>(&Command::Cwd { id: id.to_string() }).ok()?.cwd
+pub fn cwd(machine: Machine, id: &str) -> Option<String> {
+    query_on::<CwdReply>(machine, &Command::Cwd { id: id.to_string() }).ok()?.cwd
 }
 
 /// Stops (SIGTERM) `pid` if it listens on a port in tab `id`'s process tree.
 /// Errors carry a message for the user.
-pub fn stop_listener(id: &str, pid: u32) -> Result<(), String> {
+pub fn stop_listener(machine: Machine, id: &str, pid: u32) -> Result<(), String> {
     let cmd = Command::StopListener { id: id.to_string(), pid };
-    let reply = query::<StopReply>(&cmd).map_err(|_| "The terminal daemon did not answer")?;
+    let reply = query_on::<StopReply>(machine, &cmd).map_err(|_| "The terminal daemon did not answer")?;
     reply.error.map_or(Ok(()), Err)
 }
 
 /// Why a session can't close: sessions and their notes are the windows'.
+const NO_TERMINAL: &str = "no terminal by that id";
 const NO_WINDOW_TO_CLOSE: &str = "no thel window is open to close it";
 
 /// What `thel session` answers while the user has it turned off.
@@ -2714,8 +4111,8 @@ fn session_event(name: &'static str, payload: impl Serialize) {
 
 /// Sends `cmd` on the GUI's connection.
 fn send_command(cmd: &Command) -> Result<(), String> {
-    let c = client()?;
-    on_client_error(c.send_frame(CONTROL, &serde_json::to_vec(cmd).unwrap_or_default()))
+    let c = client(None)?;
+    on_client_error(None, &c, c.send_frame(CONTROL, &serde_json::to_vec(cmd).unwrap_or_default()))
 }
 
 /// Has the daemon send this GUI `thel session` events: every terminal started
@@ -2739,25 +4136,25 @@ pub fn report_sessions(window: String, sessions: Vec<DirSession>) -> Result<(), 
     // Sent under the replay lock, so two reports reach the daemon in the order
     // they were recorded and the last one wins on both sides. The client
     // comes first: a reconnect takes the replay lock after the client's.
-    let c = client()?;
+    let c = client(None)?;
     let mut replay = SESSION_REPLAY.lock();
     replay.directory.insert(window.clone(), sessions.clone());
     let res = c.send_frame(CONTROL, &serde_json::to_vec(&Command::Directory { window, sessions }).unwrap_or_default());
     drop(replay);
-    on_client_error(res)
+    on_client_error(None, &c, res)
 }
 
 /// Tells the daemon whether programs in the tabs may use `thel session`.
 pub fn allow_session_cli(enabled: bool) -> Result<(), String> {
     // Sent under the replay lock, for the same reason as report_sessions.
-    let c = client()?;
+    let c = client(None)?;
     let mut replay = SESSION_REPLAY.lock();
     replay.session_cli = enabled;
     let res = c.send_frame(CONTROL, &serde_json::to_vec(&Command::SessionCli { enabled }).unwrap_or_default());
     drop(replay);
     // It says what programs may do, so a failed send reconnects now, which
     // sends it again, rather than with whatever the GUI sends next.
-    on_client_error(res).or_else(|e| client().map(drop).map_err(|_| e))
+    on_client_error(None, &c, res).or_else(|e| client(None).map(drop).map_err(|_| e))
 }
 
 /// Send a `thel session` request and wait for the daemon's answer.
@@ -2765,13 +4162,172 @@ pub fn session_request(req: &Request) -> Result<Reply, String> {
     query(&Command::Session { req: req.clone() })
 }
 
+/// How long `thel attach` waits for the daemon's first answer. A daemon that
+/// predates attach ignores the command and never answers.
+const ATTACH_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+
+const OLD_DAEMON: &str = "the thel daemon did not answer; it may predate `thel attach`, so restart thel to update it";
+
+/// The daemon's first frame after a command `thel attach` sent, which an
+/// old daemon never sends.
+fn first_frame(fd: RawFd, r: &mut impl Read) -> Result<(u8, Vec<u8>), String> {
+    if !readable_within(fd, ATTACH_REPLY_TIMEOUT) {
+        return Err(OLD_DAEMON.into());
+    }
+    read_frame(r).map_err(|_| "the thel daemon hung up".to_string())
+}
+
+/// Every running tab, for `thel attach`. Never starts a daemon.
+pub fn terminals() -> Result<Vec<TerminalInfo>, String> {
+    let mut stream = query_send(&Command::Terminals)?;
+    match first_frame(stream.as_raw_fd(), &mut stream)? {
+        (CONTROL, p) => match parse_json::<TerminalsReply>(&p) {
+            Some(TerminalsReply { error: Some(e), .. }) => Err(e),
+            Some(r) => Ok(r.terminals),
+            None => Err("garbled reply".into()),
+        },
+        _ => Err("garbled reply".into()),
+    }
+}
+
+/// A `thel attach` connection to one tab. Dropping it detaches; the tab
+/// then fits the clients left.
+pub struct Attached {
+    to: Box<dyn Write + Send>,
+    from: Option<Box<dyn Link>>,
+    end: Ending,
+    id: String,
+}
+
+/// What an attached tab reads from.
+trait Link: Read + AsRawFd + Send {}
+impl<T: Read + AsRawFd + Send> Link for T {}
+
+/// What ends an attached tab's connection, and with it the reader's wait.
+enum Ending {
+    Here(UnixStream),
+    There { _ssh: Ssh },
+}
+
+/// What an attached tab sends that `thel attach` acts on.
+pub enum AttachEvent {
+    /// Bytes the program printed; the first ones redraw its screen.
+    Output(Vec<u8>),
+    /// The program ended, with its exit status if it had one.
+    Exited(Option<i32>),
+    /// The daemon refused the attach, e.g. for an id it doesn't run.
+    Error(String),
+    /// Whether the tab has this client's size, or another client's.
+    Fit(bool),
+}
+
+/// Subscribes to running tab `id` on `machine` at `cols` x `rows`. Never
+/// starts a daemon. Another machine must be one the window is connected to.
+pub fn attach(machine: Machine, id: &str, cols: u16, rows: u16) -> Result<Attached, String> {
+    let cmd = Command::Attach { id: id.to_string(), cols, rows };
+    let Some(target) = machine else {
+        let stream = query_send(&cmd)?;
+        let clone = |s: &UnixStream| s.try_clone().map_err(|e| e.to_string());
+        let (to, from) = (Box::new(clone(&stream)?), Box::new(clone(&stream)?));
+        return Ok(Attached { to, from: Some(from), end: Ending::Here(stream), id: id.to_string() });
+    };
+    // As in query_on: a machine the window lost is not dialed again from here.
+    if client_cell(machine).lock().is_none() {
+        return Err(format!("not connected to {target}"));
+    }
+    let (r, w, _, ssh) = ssh_connect(target)?;
+    attach_over(r, w, ssh, &cmd, id).map_err(|_| format!("thel on {target} hung up"))
+}
+
+fn attach_over(r: impl Link + 'static, mut w: impl Write + Send + 'static, ssh: Ssh, cmd: &Command, id: &str) -> io::Result<Attached> {
+    write_frame(&mut w, CONTROL, &serde_json::to_vec(cmd).unwrap_or_default())?;
+    Ok(Attached { to: Box::new(w), from: Some(Box::new(r)), end: Ending::There { _ssh: ssh }, id: id.to_string() })
+}
+
+impl Attached {
+    /// Types `data` into the tab.
+    pub fn input(&mut self, data: &[u8]) -> io::Result<()> {
+        write_frame(&mut self.to, INPUT, &id_payload(&self.id, data))
+    }
+
+    /// Tells the daemon this client's new size; see fit for how it counts.
+    pub fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
+        let cmd = Command::Resize { id: self.id.clone(), cols, rows };
+        write_frame(&mut self.to, CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default())
+    }
+
+    /// Gives the tab this client's size again, as typing would.
+    pub fn use_size(&mut self) -> io::Result<()> {
+        let cmd = Command::Use { id: self.id.clone() };
+        write_frame(&mut self.to, CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default())
+    }
+
+    /// The handle that reads what the tab sends, for another thread. Err
+    /// once taken.
+    pub fn reader(&mut self) -> io::Result<AttachReader> {
+        let stream = self.from.take().ok_or_else(|| io::Error::other("the reader was taken"))?;
+        Ok(AttachReader { stream, id: self.id.clone(), answered: false })
+    }
+}
+
+impl Drop for Attached {
+    fn drop(&mut self) {
+        // Dropping an Ssh kills it, which ends the reader's wait too.
+        if let Ending::Here(s) = &self.end {
+            let _ = s.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+/// Reads an attached tab's output and its end.
+pub struct AttachReader {
+    stream: Box<dyn Link>,
+    id: String,
+    answered: bool,
+}
+
+impl AttachReader {
+    /// The next output or end of the tab, skipping events attach doesn't
+    /// show. Err when the daemon hangs up, or doesn't answer at first.
+    pub fn next(&mut self) -> Result<AttachEvent, String> {
+        loop {
+            let frame = if self.answered {
+                read_frame(&mut self.stream).map_err(|_| "the thel daemon hung up".to_string())?
+            } else {
+                first_frame(self.stream.as_raw_fd(), &mut self.stream)?
+            };
+            self.answered = true;
+            match frame {
+                (OUTPUT, p) => match parse_id_payload(&p) {
+                    Some((id, data)) if id == self.id => return Ok(AttachEvent::Output(data.to_vec())),
+                    _ => {}
+                },
+                (CONTROL, p) => match parse_json::<Event>(&p) {
+                    Some(Event::TabExited { id, code }) if id == self.id => return Ok(AttachEvent::Exited(code)),
+                    Some(Event::Error { id, message }) if id == self.id => return Ok(AttachEvent::Error(message)),
+                    Some(Event::TabFit { id, fits }) if id == self.id => return Ok(AttachEvent::Fit(fits)),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+}
+
 /// Post a notification for `id` through the daemon (out-of-band, no tty needed).
 /// Returns whether it was handed off, which says the daemon accepted the frame,
 /// not that it owns the tab. Used by `thel notify` when a daemon is running.
 pub fn send_notify(id: &str, message: &str) -> bool {
+    send_agent_notify(id, message, "")
+}
+
+/// Like [`send_notify`], for an agent's hook that reports its turn `event`
+/// (see Command::Notify). A daemon too old to know events shows `message`.
+pub fn send_agent_notify(id: &str, message: &str, event: &str) -> bool {
     query_send(&Command::Notify {
         id: id.to_string(),
         message: message.to_string(),
+        turn: event.to_string(),
     })
     .is_ok()
 }
@@ -2805,9 +4361,39 @@ fn readable_within(fd: RawFd, timeout: Duration) -> bool {
     unsafe { libc::poll(&mut p, 1, ms) > 0 }
 }
 
-fn client_read_loop(r: UnixStream, routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>>, window: Duration) {
+/// A link's reader that fails with TimedOut once it has had nothing to
+/// read for `silence`, mid-frame too.
+struct Quiet<R> {
+    r: R,
+    silence: Option<Duration>,
+    /// The machine at the other end, for the log.
+    name: String,
+}
+
+impl<R: Read + AsRawFd> Read for Quiet<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(s) = self.silence.filter(|&s| !readable_within(self.r.as_raw_fd(), s)) {
+            eprintln!("[thel] {} silent for {s:?}; its link counts as lost", self.name);
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        self.r.read(buf)
+    }
+}
+
+/// Routes one daemon connection's frames to its terminals until it ends.
+/// `machine` is the SSH target for another machine's daemon, None for this
+/// one's.
+fn client_read_loop(
+    r: impl Read + AsRawFd,
+    routes: Arc<Mutex<HashMap<String, Channel<TermMsg>>>>,
+    window: Duration,
+    machine: Option<String>,
+    silence: Option<Duration>,
+) {
+    let local = machine.is_none();
     let fd = r.as_raw_fd();
-    let mut r = io::BufReader::with_capacity(COALESCE_MAX, r);
+    let name = machine.clone().unwrap_or_default();
+    let mut r = io::BufReader::with_capacity(COALESCE_MAX, Quiet { r, silence, name });
     let mut last_flush = Instant::now() - window;
     let mut first_pending = Instant::now();
     // Per-tab UTF-8 carry: tabs interleave on this one connection, so a
@@ -2870,9 +4456,9 @@ fn client_read_loop(r: UnixStream, routes: Arc<Mutex<HashMap<String, Channel<Ter
                         let _ = ch.send(TermMsg::Busy { busy });
                     }
                 }
-                Some(Event::TabNotify { id, message }) => {
+                Some(Event::TabNotify { id, message, turn }) => {
                     if let Some(ch) = routes.lock().get(&id) {
-                        let _ = ch.send(TermMsg::Notify { message });
+                        let _ = ch.send(TermMsg::Notify { message, event: turn });
                     }
                 }
                 Some(Event::TabPorts { id, ports }) => {
@@ -2885,9 +4471,24 @@ fn client_read_loop(r: UnixStream, routes: Arc<Mutex<HashMap<String, Channel<Ter
                         let _ = ch.send(TermMsg::Idle { idle });
                     }
                 }
+                Some(Event::TabFit { id, fits }) => {
+                    if let Some(ch) = routes.lock().get(&id) {
+                        let _ = ch.send(TermMsg::Fit { fits });
+                    }
+                }
                 Some(Event::Error { id, message }) => {
                     eprintln!("[thel] daemon error for {id}: {message}");
                 }
+                // `thel session` is this machine's alone; another machine's
+                // events would name sessions and notes this window doesn't have.
+                Some(
+                    Event::Adopt { .. }
+                    | Event::Claimed { .. }
+                    | Event::Approve { .. }
+                    | Event::Resolved { .. }
+                    | Event::Note(_)
+                    | Event::Close(_),
+                ) if !local => {}
                 Some(Event::Adopt { adopt }) => session_event("thel-session-adopt", adopt),
                 Some(Event::Claimed { terminal }) => session_event("thel-session-claimed", terminal),
                 Some(Event::Approve { approval }) => session_event("thel-session-approve", approval),
@@ -2899,14 +4500,22 @@ fn client_read_loop(r: UnixStream, routes: Arc<Mutex<HashMap<String, Channel<Ter
             _ => break, // EOF / error: daemon gone
         }
     }
+    if let Some(m) = machine {
+        link_lost(&m, &routes);
+    }
 }
 
 /// Result of probing the running daemon (if any) with a handshake.
 enum Probe {
     /// A compatible daemon accepted us; carries the live connection + its build.
     Ready(UnixStream, String),
-    /// A daemon is running but speaks a different protocol (incompatible version).
-    Skew,
+    /// A daemon of another version is running; None is one from before
+    /// DAEMON_VERSION.
+    Skew(Option<Version>),
+    /// A daemon took the connection but did not answer within
+    /// [`HELLO_TIMEOUT`]. It still holds the socket, so starting another
+    /// would not help.
+    Silent,
     /// No daemon reachable.
     None,
 }
@@ -2915,51 +4524,151 @@ fn probe_existing() -> Probe {
     let Ok(mut stream) = UnixStream::connect(socket_path()) else {
         return Probe::None;
     };
-    let hello = serde_json::to_vec(&Hello {
-        protocol: PROTOCOL_VERSION,
-        build: build_version(),
-    })
-    .unwrap_or_default();
-    if write_frame(&mut stream, CONTROL, &hello).is_err() {
+    let hello = serde_json::to_vec(&Hello::new()).unwrap_or_default();
+    if write_frame(&mut stream, CONTROL, &hello).is_err() || stream.set_read_timeout(Some(HELLO_TIMEOUT)).is_err() {
         return Probe::None;
     }
     match read_frame(&mut stream) {
         Ok((CONTROL, p)) => match parse_json::<HelloReply>(&p) {
-            Some(reply) if reply.ok => Probe::Ready(stream, reply.build),
-            // Reachable but rejected us with a different protocol: an older,
-            // incompatible daemon is still running.
-            Some(reply) if reply.protocol != PROTOCOL_VERSION => Probe::Skew,
+            Some(reply) if reply.ok && stream.set_read_timeout(None).is_ok() => Probe::Ready(stream, reply.build),
+            Some(reply) if reply.version != Some(DAEMON_VERSION) => Probe::Skew(reply.version),
             _ => Probe::None,
         },
+        Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Probe::Silent,
         _ => Probe::None,
     }
 }
+
+/// Why a daemon that is running can't be used: see [`Probe::Silent`].
+const SILENT_DAEMON: &str = "the thel daemon did not answer in 5 s";
 
 fn connect_or_spawn() -> Result<(UnixStream, String), String> {
     match probe_existing() {
         Probe::Ready(s, build) => return Ok((s, build)),
         // Don't spawn over an incompatible daemon (it holds the socket); the GUI
         // resolves this via the restart prompt.
-        Probe::Skew => return Err("thel daemon version mismatch".into()),
+        Probe::Skew(_) => return Err("thel daemon version mismatch".into()),
+        Probe::Silent => return Err(SILENT_DAEMON.into()),
         Probe::None => {}
     }
     spawn_daemon()?;
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(30));
-        if let Probe::Ready(s, build) = probe_existing() {
-            return Ok((s, build));
+        match probe_existing() {
+            Probe::Ready(s, build) => return Ok((s, build)),
+            Probe::Silent => return Err(SILENT_DAEMON.into()),
+            _ => {}
         }
     }
     Err("thel daemon did not become ready".into())
 }
 
-/// Probe the running daemon for the GUI's startup check: "ok", "skew" (an
-/// incompatible version is running), or "none" (nothing to talk to yet).
-pub fn check() -> &'static str {
-    match probe_existing() {
-        Probe::Ready(..) => "ok",
-        Probe::Skew => "skew",
-        Probe::None => "none",
+/// `thel bridge`: starts the daemon if none runs, then passes bytes both ways
+/// between stdin/stdout and a fresh connection to it. A thel window on
+/// another machine runs this over SSH and speaks the frame protocol through
+/// it, handshake included, so a version mismatch reaches that window as is.
+/// Returns the process exit code.
+pub fn bridge() -> i32 {
+    let ready = match probe_existing() {
+        Probe::None => connect_or_spawn().map(|_| ()),
+        Probe::Silent => Err(SILENT_DAEMON.to_string()),
+        Probe::Ready(..) | Probe::Skew(_) => Ok(()),
+    };
+    if let Err(e) = ready {
+        eprintln!("thel bridge: {e}");
+        return 1;
+    }
+    let sock = match UnixStream::connect(socket_path()) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("thel bridge: {e}");
+            return 1;
+        }
+    };
+    use std::os::fd::AsFd;
+    // Files on fds 0 and 1, not io::Stdout, which holds bytes back until a
+    // newline.
+    let (Ok(input), Ok(output)) = (io::stdin().as_fd().try_clone_to_owned(), io::stdout().as_fd().try_clone_to_owned())
+    else {
+        return 1;
+    };
+    let came_in = Arc::new(AtomicBool::new(false));
+    let went_out = Arc::new(AtomicBool::new(false));
+    let (i, o) = (came_in.clone(), went_out.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(BRIDGE_QUIET);
+        if !i.load(Ordering::Relaxed) {
+            eprintln!(
+                "thel bridge: nothing came in over SSH in {} s. A shell startup file here may read the input",
+                BRIDGE_QUIET.as_secs()
+            );
+        } else if !o.load(Ordering::Relaxed) {
+            eprintln!("thel bridge: the thel daemon did not answer in {} s", BRIDGE_QUIET.as_secs());
+        }
+    });
+    let input = Seen(std::fs::File::from(input), came_in);
+    let output = Seen(std::fs::File::from(output), went_out);
+    pipe(input, output, sock);
+    0
+}
+
+/// How long `thel bridge` waits for the first bytes each way before it says
+/// which end is silent. Below the window's wait for an answer, which also
+/// covers the SSH connect, so the window gets the reason.
+const BRIDGE_QUIET: Duration = Duration::from_secs(8);
+
+/// A file that notes when bytes first pass through it.
+struct Seen(std::fs::File, Arc<AtomicBool>);
+
+impl Read for Seen {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if n > 0 {
+            self.1.store(true, Ordering::Relaxed);
+        }
+        Ok(n)
+    }
+}
+
+impl Write for Seen {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.0.write(buf)?;
+        if n > 0 {
+            self.1.store(true, Ordering::Relaxed);
+        }
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
+/// Copies `input` to `sock` and `sock` to `output` until the daemon closes.
+/// The end of `input` half-closes `sock`, so the daemon sees its client
+/// leave and closes in turn.
+fn pipe(mut input: impl Read + Send + 'static, mut output: impl Write, sock: UnixStream) {
+    let Ok(mut w) = sock.try_clone() else { return };
+    std::thread::spawn(move || {
+        let _ = copy_plain(&mut input, &mut w);
+        let _ = w.shutdown(Shutdown::Write);
+    });
+    let _ = copy_plain(&mut &sock, &mut output);
+}
+
+/// Copies `r` to `w` until `r` ends, with plain reads and writes. Between
+/// a socket and a pipe, std's io::copy uses Linux splice, which holds the
+/// pipe's lock while it waits for more from the socket: a reply already in
+/// the pipe can't be read until the daemon sends something else.
+fn copy_plain(r: &mut impl Read, w: &mut impl Write) -> io::Result<()> {
+    let mut buf = vec![0u8; 64 * 1024];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => return Ok(()),
+            Ok(n) => w.write_all(&buf[..n])?,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -2995,7 +4704,7 @@ pub fn restart() -> Result<(), String> {
     kill_stray_daemons();
     let _ = std::fs::remove_file(socket_path());
     let _ = std::fs::remove_file(pid_path());
-    *client_cell().lock() = None; // force a fresh connect/spawn next time
+    *client_cell(None).lock() = None; // force a fresh connect/spawn next time
     Ok(())
 }
 
@@ -3239,6 +4948,86 @@ mod tests {
     }
 
     #[test]
+    fn strips_size_and_graphics_queries_keeps_other_window_operations() {
+        let input = b"a\x1b[14tb\x1b[16tc\x1b[18td\x1b[14;2te\x1b[?2;1;0Sf".to_vec();
+        assert_eq!(strip_queries(&input), b"abcdef");
+        // Saving the title, a resize and a scroll are not queries.
+        let kept = b"\x1b[22;0t\x1b[8;24;80t\x1b[3S\x1b[tok".to_vec();
+        assert_eq!(strip_queries(&kept), kept);
+    }
+
+    fn sixel(len: usize) -> Vec<u8> {
+        [b"\x1bPq", &vec![b'~'; len][..], b"\x1b\\"].concat()
+    }
+
+    /// Prints `data` into the tab in chunks, as tab_reader does.
+    fn print(sh: &mut TabShared, data: &[u8]) {
+        for chunk in data.chunks(8192) {
+            sh.parser.process(chunk);
+            sh.scrollback.push(chunk);
+        }
+    }
+
+    #[test]
+    fn an_image_on_screen_stays_in_the_replay_of_a_full_scrollback() {
+        let mut sh = blank_tab();
+        print(&mut sh, &b"some old line of output\r\n".repeat(60_000));
+        assert!(sh.scrollback.cut);
+        // Bigger than all the text the tab keeps.
+        let image = sixel(3 * sh.scrollback.cap());
+        print(&mut sh, &image);
+        print(&mut sh, b"\r\n$ ");
+        let snap = snapshot(&sh, 24, 80);
+        let end = [&image[..], b"\r\n$ "].concat();
+        let at = snap.len() - end.len() - sh.parser.screen().input_mode_formatted().len()
+            - sh.parser.callbacks().modes_formatted().len();
+        assert!(snap[at..].starts_with(&end), "nothing repaints over the image");
+        assert!(at > 500_000, "the text before it is kept: {at}");
+        // The image goes once enough text follows, and takes no text with it.
+        print(&mut sh, &b"some new line of output\r\n".repeat(60_000));
+        assert!(sh.scrollback.images.is_empty());
+        assert!(!snapshot(&sh, 24, 80).contains(&b'~'));
+        assert_eq!(sh.scrollback.bytes.len(), sh.scrollback.cap());
+    }
+
+    #[test]
+    fn an_image_in_a_cut_redraw_still_gets_the_repaint() {
+        let mut sh = cut_mid_redraw();
+        print(&mut sh, &sixel(10));
+        let mut client = new_parser(24, 80, 100);
+        client.process(&snapshot(&sh, 24, 80));
+        assert!(client.screen().contents().contains("project: thel"));
+    }
+
+    #[test]
+    fn finds_images_split_between_chunks() {
+        let iip = b"\x1b]1337;File=inline=1:iVBO\x07";
+        let out = [b"a\x1b]0;title\x07", &sixel(5)[..], b"b", iip, b"c\x1b]1337;CurrentDir=/\x07"].concat();
+        for size in 1..out.len() {
+            let mut sb = Scrollback::new(DEFAULT_SCROLLBACK_LINES);
+            out.chunks(size).for_each(|c| sb.push(c));
+            let found: Vec<&[u8]> = sb.images.iter().map(|i| &out[i.clone()]).collect();
+            // Without the `ESC \\` that ends the sixel.
+            assert_eq!(found, [&b"\x1bPq~~~~~"[..], iip], "{size}");
+        }
+        assert!(starts_image(&sixel(5)) && starts_image(iip));
+        assert!(!starts_image(b"\x1b]1337;CurrentDir=/\x07\x1b[0m"));
+    }
+
+    #[test]
+    fn an_image_too_big_to_keep_leaves_no_data_in_the_replay() {
+        let mut sh = blank_tab();
+        let mut data = sixel(MAX_SCROLLBACK_BYTES + 100_000);
+        let tail = data.split_off(MAX_SCROLLBACK_BYTES + 50_000);
+        print(&mut sh, &data);
+        assert!(!sh.scrollback.kept().contains(&b'~'), "while it arrives");
+        print(&mut sh, &tail);
+        print(&mut sh, b"after\r\n");
+        assert_eq!(sh.scrollback.kept(), b"\x1b\\after\r\n");
+        assert!(sh.scrollback.bytes.len() <= MAX_SCROLLBACK_BYTES);
+    }
+
+    #[test]
     fn keeps_non_query_osc_and_csi() {
         // A title-set OSC and an SGR must survive untouched.
         let input = b"\x1b]0;title\x07\x1b[31mred\x1b[0m".to_vec();
@@ -3282,13 +5071,18 @@ mod tests {
 
     fn blank_tab() -> TabShared {
         TabShared {
-            parser: vt100::Parser::new(24, 80, 100),
+            parser: new_parser(24, 80, 100),
             scrollback: Scrollback::new(DEFAULT_SCROLLBACK_LINES),
+            alt_image: false,
             subscribers: Vec::new(),
             busy: false,
             ports: Vec::new(),
             idle: false,
             ended: None,
+            last_output: Instant::now(),
+            answerer: None,
+            latest: None,
+            tail: Vec::new(),
         }
     }
 
@@ -3313,7 +5107,7 @@ mod tests {
         let sh = tab_with(normal, b"\x1b[?1049h\x1b[HPAGERTEXT");
         assert!(sh.parser.screen().alternate_screen());
 
-        let snap = snapshot(&sh);
+        let snap = snapshot(&sh, 24, 80);
         let scrollback = find(&snap, normal).expect("scrollback replayed");
         let enter = find(&snap, b"\x1b[?1049h").expect("alt screen entered");
         let alt = find(&snap, b"PAGERTEXT").expect("alt screen contents");
@@ -3335,14 +5129,11 @@ mod tests {
         assert_eq!(sb.bytes.len(), MAX_SCROLLBACK_BYTES);
         assert!(sb.bytes.capacity() <= MAX_SCROLLBACK_BYTES, "capacity {}", sb.bytes.capacity());
         assert!(sb.bytes.iter().eq(written[written.len() - MAX_SCROLLBACK_BYTES..].iter()));
-        let kept = &written[written.len() - MAX_SCROLLBACK_BYTES..];
-        assert_eq!(sb.newlines, kept.iter().filter(|&&b| b == b'\n').count());
 
         let big = vec![7u8; MAX_SCROLLBACK_BYTES + 10];
         sb.push(&big);
         assert_eq!(sb.bytes.len(), MAX_SCROLLBACK_BYTES);
         assert!(sb.bytes.iter().all(|&b| b == 7));
-        assert_eq!(sb.newlines, 0);
     }
 
     #[test]
@@ -3361,18 +5152,15 @@ mod tests {
     }
 
     #[test]
-    fn scrollback_keeps_the_newest_lines() {
-        let mut sb = Scrollback::new(3);
-        sb.push(b"\x1b[31mone\x1b[0m\r\ntwo\r\nthree\r\nfour\r\nfi");
-        assert!(sb.bytes.iter().eq(b"two\r\nthree\r\nfour\r\nfi".iter()));
-        sb.push(b"ve\r\n");
-        assert!(sb.bytes.iter().eq(b"three\r\nfour\r\nfive\r\n".iter()));
-        sb.set_lines(1);
-        assert!(sb.bytes.iter().eq(b"five\r\n".iter()));
-        assert_eq!(sb.newlines, 1);
-        sb.set_lines(10);
-        sb.push(b"six");
-        assert!(sb.bytes.iter().eq(b"five\r\nsix".iter()));
+    fn redrawn_lines_do_not_push_history_out() {
+        let history: Vec<u8> = (0..500).flat_map(|i| format!("history {i}\r\n").into_bytes()).collect();
+        // A spinner redrawn in place: newlines, but no new scrollback lines.
+        let spinner = b"\x1b[2A\r* Thinking\r\n\r\n".repeat(5000);
+        let mut sb = Scrollback::new(DEFAULT_SCROLLBACK_LINES);
+        sb.push(&history);
+        sb.push(&spinner);
+        assert!(history.len() + spinner.len() < sb.cap());
+        assert_eq!(sb.bytes.len(), history.len() + spinner.len());
     }
 
     #[test]
@@ -3381,8 +5169,725 @@ mod tests {
         let sh = tab_with(normal, b"\x1b[?1049h\x1b[HPAGERTEXT\x1b[?1049l");
         assert!(!sh.parser.screen().alternate_screen());
 
-        let snap = snapshot(&sh);
-        assert_eq!(snap, normal.to_vec());
+        assert_eq!(snapshot(&sh, 24, 80), normal.to_vec());
+    }
+
+    /// A tab whose scrollback was cut inside a program's redraws: a banner,
+    /// then frames that each rewrite only a counter, as a diffing renderer
+    /// does, all from a program that turned on bracketed paste first.
+    fn cut_mid_redraw() -> TabShared {
+        let mut sh = blank_tab();
+        let feed = |sh: &mut TabShared, b: &[u8]| {
+            sh.parser.process(b);
+            sh.scrollback.push(b);
+        };
+        feed(&mut sh, b"\x1b[?2004hClaude Code\r\nproject: thel\r\n\r\n");
+        for i in 0..20u32 {
+            feed(&mut sh, format!("\x1b[3;1H* Thinking {i}s").as_bytes());
+        }
+        let cut = sh.scrollback.bytes.len() - 40;
+        sh.scrollback.drop_front(cut);
+        sh
+    }
+
+    #[test]
+    fn a_replay_cut_inside_a_redraw_still_shows_the_whole_screen() {
+        let sh = cut_mid_redraw();
+        let mut client = new_parser(24, 80, 100);
+        client.process(&snapshot(&sh, 24, 80));
+        assert_eq!(client.screen().contents(), sh.parser.screen().contents());
+        assert!(client.screen().contents().contains("project: thel"));
+        assert!(client.screen().bracketed_paste(), "bracketed paste lost with the cut");
+    }
+
+    #[test]
+    fn alt_screen_snapshot_keeps_dim_text_the_title_and_modes_vt100_ignores() {
+        let program = b"\x1b]2;prog\x07\x1b[?1049h\x1b[?1004h\x1b[?7l\x1b[4h\x1b[?2004h\x1b[?2004l\x1b[2mfaint";
+        let sh = tab_with(b"$ prog\r\n", program);
+        assert_eq!(sh.parser.callbacks().title_formatted(), b"\x1b]2;prog\x07");
+
+        let mut client = new_parser(24, 80, 0);
+        client.process(&snapshot(&sh, 24, 80));
+        assert!(client.screen().cell(0, 0).unwrap().dim());
+        let t = client.callbacks();
+        assert!(t.focus_reports && t.no_wrap && t.insert);
+
+        let mut sh = sh;
+        sh.parser.process(b"\x1b[?1004l\x1b[?7h\x1b[4l");
+        let mut client = new_parser(24, 80, 0);
+        client.process(b"\x1b[?1004h\x1b[?7l\x1b[4h");
+        client.process(&snapshot(&sh, 24, 80));
+        let t = client.callbacks();
+        assert!(!t.focus_reports && !t.no_wrap && !t.insert);
+    }
+
+    #[test]
+    fn a_client_of_another_size_gets_no_repaint() {
+        let sh = cut_mid_redraw();
+        let snap = snapshot(&sh, 30, 100);
+        assert!(find(&snap, b"project: thel").is_none());
+        assert!(find(&snap, b"\x1b[?2004h").is_some());
+    }
+
+    /// A client of `d` over a socket pair, past the handshake.
+    fn connect(d: &Arc<Daemon>) -> UnixStream {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        let d = d.clone();
+        std::thread::spawn(move || handle_client(a, d));
+        b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let hello = Hello::new();
+        write_frame(&mut b, CONTROL, &serde_json::to_vec(&hello).unwrap()).unwrap();
+        let (_, p) = read_frame(&mut b).unwrap();
+        assert!(parse_json::<HelloReply>(&p).unwrap().ok);
+        b
+    }
+
+    fn send(c: &mut UnixStream, cmd: &Command) {
+        write_frame(c, CONTROL, &serde_json::to_vec(cmd).unwrap()).unwrap();
+    }
+
+    fn type_into(c: &mut UnixStream, id: &str, data: &[u8]) {
+        write_frame(c, INPUT, &id_payload(id, data)).unwrap();
+    }
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The tab's (rows, cols).
+    fn size_of(d: &Daemon, id: &str) -> (u16, u16) {
+        let (rows, cols) = d.tabs.lock()[id].shared.lock().parser.screen().size();
+        (rows.get(), cols.get())
+    }
+
+    fn printed(d: &Daemon, id: &str) -> String {
+        let bytes: Vec<u8> = d.tabs.lock()[id].shared.lock().scrollback.bytes.iter().copied().collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// A window's pane on tab `id` at `cols` x `rows`.
+    fn open_pane(c: &mut UnixStream, id: &str, cols: u16, rows: u16) {
+        send(
+            c,
+            &Command::Open {
+                id: id.into(),
+                command: "sh".into(),
+                args: Vec::new(),
+                cwd: None,
+                env: None,
+                cols,
+                rows,
+                replay: Replay::Screen,
+                scrollback: None,
+            },
+        );
+    }
+
+    #[test]
+    fn attach_names_a_running_tab_and_never_starts_one() {
+        let d = Daemon::new();
+        let mut c = connect(&d);
+        send(&mut c, &Command::Attach { id: "nope".into(), cols: 80, rows: 24 });
+        let (_, p) = read_frame(&mut c).unwrap();
+        assert!(matches!(parse_json::<Event>(&p), Some(Event::Error { id, .. }) if id == "nope"));
+        assert!(d.tabs.lock().is_empty());
+    }
+
+    /// A client of `d` through [`pipe`], as `thel bridge` gives a window on
+    /// another machine: the window's ends of the bridge's stdin and stdout.
+    fn bridged(d: &Arc<Daemon>) -> (UnixStream, UnixStream) {
+        let (a, b) = UnixStream::pair().unwrap();
+        let d = d.clone();
+        std::thread::spawn(move || handle_client(a, d));
+        let (stdin_w, stdin_r) = UnixStream::pair().unwrap();
+        let (stdout_w, stdout_r) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || pipe(stdin_r, stdout_w, b));
+        stdout_r.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        (stdin_w, stdout_r)
+    }
+
+    fn output_until(c: &mut UnixStream, text: &str) {
+        let mut seen = Vec::new();
+        while find(&seen, text.as_bytes()).is_none() {
+            let (ty, p) = read_frame(c).unwrap_or_else(|e| panic!("waiting for {text:?}: {e}"));
+            if let (OUTPUT, Some((_, data))) = (ty, parse_id_payload(&p)) {
+                seen.extend_from_slice(data);
+            }
+        }
+    }
+
+    fn os_pipe() -> (std::fs::File, std::fs::File) {
+        use std::os::fd::FromRawFd;
+        let mut fds = [0; 2];
+        // SAFETY: fds has room for the two fds pipe writes.
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        // SAFETY: pipe just opened both fds and nothing else owns them.
+        unsafe { (std::fs::File::from_raw_fd(fds[0]), std::fs::File::from_raw_fd(fds[1])) }
+    }
+
+    #[test]
+    fn the_bridge_answers_over_pipes_as_sshd_gives_them() {
+        // sshd hands `thel bridge` pipes. A copy that holds a pipe's lock
+        // while it waits leaves the reply in the pipe, unreadable.
+        let d = Daemon::new();
+        let (a, b) = UnixStream::pair().unwrap();
+        std::thread::spawn(move || handle_client(a, d));
+        let (stdin_r, mut stdin_w) = os_pipe();
+        let (stdout_r, stdout_w) = os_pipe();
+        std::thread::spawn(move || pipe(stdin_r, stdout_w, b));
+        let hello = Hello::new();
+        write_frame(&mut stdin_w, CONTROL, &serde_json::to_vec(&hello).unwrap()).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(read_frame(&mut &stdout_r).map(|(_, p)| p)));
+        let p = rx.recv_timeout(Duration::from_secs(5)).expect("the reply can't be read").unwrap();
+        assert!(parse_json::<HelloReply>(&p).unwrap().ok);
+    }
+
+    #[test]
+    fn a_window_through_the_bridge_shares_a_tab_with_a_local_one() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "read x; echo got-$x; sleep 30".to_string()];
+        d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
+        let (mut tx, mut rx) = bridged(&d);
+        let hello = Hello::new();
+        write_frame(&mut tx, CONTROL, &serde_json::to_vec(&hello).unwrap()).unwrap();
+        let (_, p) = read_frame(&mut rx).unwrap();
+        assert!(parse_json::<HelloReply>(&p).unwrap().ok);
+        open_pane(&mut tx, "t", 80, 24);
+        let mut local = connect(&d);
+        open_pane(&mut local, "t", 80, 24);
+
+        type_into(&mut tx, "t", b"hi\r");
+        output_until(&mut rx, "got-hi");
+        output_until(&mut local, "got-hi");
+
+        // The remote window going away (its SSH closing stdin) ends the
+        // bridge, and the tab keeps running for the local one.
+        drop(tx);
+        let end = loop {
+            if let Err(e) = read_frame(&mut rx) {
+                break e;
+            }
+        };
+        assert_eq!(end.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(d.tabs.lock().contains_key("t"));
+        d.kill("t");
+    }
+
+    #[test]
+    fn a_remote_machine_gets_its_own_client_once_connected() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "read x; echo got-$x; sleep 30".to_string()];
+        d.open("r", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
+        let mac = Some("test-mac");
+        // Typing doesn't connect a remote machine; only opening a terminal does.
+        assert!(input(mac, "r", b"x").unwrap_err().contains("not connected"));
+
+        // What ssh_connect hands over, with the bridge standing in for ssh.
+        let (mut tx, mut rx) = bridged(&d);
+        let link = tx.try_clone().unwrap();
+        let build = handshake(&mut rx, &mut tx, None).unwrap();
+        rx.set_read_timeout(None).unwrap();
+        *client_cell(mac).lock() = Some(start_client(rx, Box::new(tx), build, mac, None));
+        let got = Arc::new(Mutex::new(String::new()));
+        let sink = got.clone();
+        let ch = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                sink.lock().push_str(&json);
+            }
+            Ok(())
+        });
+        let opts = CreateOpts {
+            id: "r".into(),
+            command: "sh".into(),
+            args: Vec::new(),
+            cwd: None,
+            env: None,
+            cols: 80,
+            rows: 24,
+            replay: Replay::Screen,
+            scrollback: None,
+            machine: mac.map(String::from),
+        };
+        open(&opts, ch).unwrap();
+        input(mac, "r", b"hi\r").unwrap();
+        until("the remote tab's output", || got.lock().contains("got-hi"));
+        assert!(input(Some("another-mac"), "r", b"x").is_err());
+
+        // The link breaks, as when ssh dies: the tab hears of it, the
+        // machine is no longer connected, and the tab keeps running there.
+        link.shutdown(std::net::Shutdown::Both).unwrap();
+        until("the lost link", || got.lock().contains(r#"{"kind":"lost"}"#));
+        assert!(client_cell(mac).lock().is_none());
+        assert!(input(mac, "r", b"x").unwrap_err().contains("not connected"));
+        assert!(d.tabs.lock().contains_key("r"));
+
+        kill(mac, "r").unwrap();
+        assert_eq!(PENDING_KILLS.lock().remove("test-mac"), Some(vec!["r".to_string()]));
+        d.kill("r");
+    }
+
+    #[test]
+    fn a_silent_link_to_another_machine_counts_as_lost() {
+        let (r, _w) = UnixStream::pair().unwrap();
+        let got = Arc::new(Mutex::new(String::new()));
+        let sink = got.clone();
+        let ch = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                sink.lock().push_str(&json);
+            }
+            Ok(())
+        });
+        let routes = Arc::new(Mutex::new(HashMap::from([("t".to_string(), ch)])));
+        let started = Instant::now();
+        client_read_loop(r, routes, BURST_WINDOW, Some("test-silent".into()), Some(Duration::from_millis(200)));
+        assert!(started.elapsed() >= Duration::from_millis(200));
+        assert!(got.lock().contains(r#"{"kind":"lost"}"#));
+    }
+
+    #[test]
+    fn a_panic_while_serving_a_client_still_lets_it_go() {
+        let d = Daemon::new();
+        let (a, _b) = UnixStream::pair().unwrap();
+        let client = Client::spawn(&a).unwrap();
+        d.watchers.lock().push(client.clone());
+        let served = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _counted = Counted::new(d.clone());
+            let _leaving = Leaving { daemon: &d, client };
+            assert_eq!(d.clients.load(Ordering::SeqCst), 1);
+            panic!("a request panics");
+        }));
+        assert!(served.is_err());
+        assert_eq!(d.clients.load(Ordering::SeqCst), 0, "counted out, so the daemon can still exit when idle");
+        assert!(d.watchers.lock().is_empty(), "no longer sent events");
+    }
+
+    #[test]
+    fn a_kill_sent_just_before_its_link_is_lost_waits_for_the_next_connect() {
+        kill_sent("test-kill-mac", "k1");
+        link_lost("test-kill-mac", &Arc::new(Mutex::new(HashMap::new())));
+        assert_eq!(PENDING_KILLS.lock().remove("test-kill-mac"), Some(vec!["k1".to_string()]));
+        link_lost("test-kill-mac", &Arc::new(Mutex::new(HashMap::new())));
+        assert_eq!(PENDING_KILLS.lock().remove("test-kill-mac"), None, "once");
+    }
+
+    #[test]
+    fn a_link_silent_in_the_middle_of_a_frame_counts_as_lost() {
+        let (r, mut w) = UnixStream::pair().unwrap();
+        // A frame's header and part of its payload, then nothing.
+        let mut frame = Vec::new();
+        write_frame(&mut frame, OUTPUT, b"t\0hello").unwrap();
+        w.write_all(&frame[..frame.len() - 3]).unwrap();
+        let got = Arc::new(Mutex::new(String::new()));
+        let sink = got.clone();
+        let ch = Channel::new(move |body| {
+            if let tauri::ipc::InvokeResponseBody::Json(json) = body {
+                sink.lock().push_str(&json);
+            }
+            Ok(())
+        });
+        let routes = Arc::new(Mutex::new(HashMap::from([("t".to_string(), ch)])));
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            client_read_loop(r, routes, BURST_WINDOW, Some("test-silent-mid".into()), Some(Duration::from_millis(200)));
+            let _ = done.send(());
+        });
+        assert!(finished.recv_timeout(Duration::from_secs(3)).is_ok(), "the read loop still waits for the frame's end");
+        assert!(got.lock().contains(r#"{"kind":"lost"}"#));
+        drop(w);
+    }
+
+    fn sh(script: &str) -> std::process::Command {
+        let mut c = std::process::Command::new("sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    #[test]
+    fn an_error_names_the_port_and_key_from_ssh_setup() {
+        let note = |key, port| login_note(&SshSettings { key, port });
+        assert_eq!(note(None, None), "");
+        assert_eq!(note(Some(KeyChoice::Ssh), None), "");
+        assert_eq!(note(Some(KeyChoice::Own), Some(221)), " (port 221, thel's own key)");
+        assert_eq!(note(Some(KeyChoice::File("/k".into())), None), " (key /k)");
+    }
+
+    #[test]
+    fn a_bridge_that_fails_reports_what_ssh_printed() {
+        let started = Instant::now();
+        let e = bridge_over(sh("echo 'sh: thel: not found' >&2; exit 127"), Duration::from_secs(5)).err().unwrap();
+        assert_eq!(e, "sh: thel: not found");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_machine_key_is_made_once_and_installed_once() {
+        let mut template = std::env::temp_dir().join("thel-keys.XXXXXX").into_os_string().into_encoded_bytes();
+        template.push(0);
+        // SAFETY: template is a writable, NUL-terminated path ending in XXXXXX,
+        // which mkdtemp replaces in place.
+        assert!(!unsafe { libc::mkdtemp(template.as_mut_ptr().cast()) }.is_null());
+        template.pop();
+        let tmp = PathBuf::from(String::from_utf8(template).unwrap());
+        let keys = tmp.join("keys");
+        let home = tmp.join("home");
+        let bin = tmp.join("bin");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        // Stands in for ssh: runs the remote command here, in a fake home.
+        let ssh = bin.join("ssh");
+        std::fs::write(&ssh, "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift 2\nexec sh -c \"$1\"\n").unwrap();
+        std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let first = key_setup_in(&keys, "me@laptop.tail0.ts.net").unwrap();
+        assert!(first.key.ends_with("me@laptop.tail0.ts.net"), "{}", first.key);
+        assert_eq!(std::fs::metadata(&keys).unwrap().mode() & 0o777, 0o700);
+        assert_eq!(std::fs::metadata(&first.key).unwrap().mode() & 0o777, 0o600);
+        let again = key_setup_in(&keys, "me@laptop.tail0.ts.net").unwrap();
+        assert_eq!(first.command, again.command, "an existing key is kept");
+        assert!(key_setup_in(&keys, "-oProxyCommand=x").is_err());
+
+        let target = "me@laptop.tail0.ts.net";
+        let key = |t| ssh_settings_in(&keys, t).key.unwrap();
+        assert_eq!(key(target), KeyChoice::Own, "an existing own key is used");
+        set_ssh_settings_in(&keys, target, SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222) }).unwrap();
+        assert_eq!(ssh_settings_in(&keys, target), SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222) });
+        let file = |p: String| SshSettings { key: Some(KeyChoice::File(p)), port: None };
+        assert!(set_ssh_settings_in(&keys, target, file(tmp.join("none").display().to_string())).is_err());
+        assert!(set_ssh_settings_in(&keys, target, file("relative".into())).is_err());
+        set_ssh_settings_in(&keys, target, file(first.key.clone())).unwrap();
+        assert_eq!(key(target), KeyChoice::File(first.key.clone()));
+        assert_eq!(key("other"), KeyChoice::Ssh);
+        let found = ssh_keys_in(&keys);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!((found[0].path.as_str(), found[0].kind.as_str(), found[0].touch), (first.key.as_str(), "ssh-ed25519", false));
+
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        for _ in 0..2 {
+            let out = std::process::Command::new(&first.command[0])
+                .args(&first.command[1..])
+                .env("PATH", &path)
+                .env("HOME", &home)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let auth = std::fs::read_to_string(home.join(".ssh/authorized_keys")).unwrap();
+        let public = std::fs::read_to_string(format!("{}.pub", first.key)).unwrap();
+        assert_eq!(auth, format!("restrict,command=\"{BRIDGE_COMMAND}\" {}\n", public.trim()));
+        assert_eq!(std::fs::metadata(home.join(".ssh")).unwrap().mode() & 0o777, 0o700);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_tab_attached_over_a_bridge_shows_output_and_takes_typing() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "echo ready; cat".to_string()];
+        d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
+        until("the tab's first output", || printed(&d, "t").contains("ready"));
+        let link = connect(&d);
+        let cmd = Command::Attach { id: "t".into(), cols: 80, rows: 24 };
+        let ssh = Ssh(sh("exec sleep 30").spawn().unwrap());
+        let mut attached = attach_over(link.try_clone().unwrap(), link, ssh, &cmd, "t").unwrap();
+        let mut reader = attached.reader().unwrap();
+        let mut seen = String::new();
+        while !seen.contains("ready") {
+            if let AttachEvent::Output(b) = reader.next().unwrap() {
+                seen.push_str(&String::from_utf8_lossy(&b));
+            }
+        }
+        attached.input(b"typed\n").unwrap();
+        until("the typing", || printed(&d, "t").contains("typed"));
+    }
+
+    #[test]
+    fn typing_is_neither_a_reply_nor_a_focus_change() {
+        for keys in [&b"ls\r"[..], b"\x1b[A", b"\x1b[1;5A", b"\x03", b"\x1b[<0;10;5M"] {
+            assert!(is_typing(keys), "{keys:?}");
+        }
+        for not in [&b"\x1b[I"[..], b"\x1b[O", b"\x1b[12;40R", b"\x1b[?1;2c", b"\x1b]11;rgb:0/0/0\x1b\\"] {
+            assert!(!is_typing(not), "{not:?}");
+        }
+    }
+
+    #[test]
+    fn closing_a_tab_attached_over_ssh_ends_its_reader() {
+        let mut child = sh("exec sleep 30").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let (r, w) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+        let cmd = Command::Attach { id: "t".into(), cols: 80, rows: 24 };
+        let mut attached = attach_over(r, w, Ssh(child), &cmd, "t").unwrap();
+        let mut reader = attached.reader().unwrap();
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(reader.next().is_err()));
+        drop(attached);
+        assert_eq!(ended.recv_timeout(Duration::from_secs(3)), Ok(true));
+    }
+
+    #[test]
+    fn a_bridge_that_never_answers_gives_up_in_time() {
+        // A leftover process holding stdout and stderr open, as an ssh
+        // connection master may, must not keep the window waiting.
+        let started = Instant::now();
+        let e = bridge_over(sh("(sleep 5) & echo 'banner' >&2; exec sleep 5"), Duration::from_millis(300)).err().unwrap();
+        assert_eq!(e, "banner");
+        let e = bridge_over(sh("(sleep 5) & exec sleep 5"), Duration::from_millis(300)).err().unwrap();
+        assert_eq!(e, NO_ANSWER);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    /// The real thing: `THEL_TEST_SSH_HOST=mac cargo test --lib
+    /// connects_to_a_real_host -- --ignored`, with thel built from this
+    /// commit on that host.
+    #[test]
+    #[ignore]
+    fn connects_to_a_real_host() {
+        let host = std::env::var("THEL_TEST_SSH_HOST").expect("THEL_TEST_SSH_HOST");
+        let (mut r, mut w, build, _ssh) = ssh_connect(&host).unwrap();
+        assert!(!build.is_empty());
+        write_frame(&mut w, CONTROL, &serde_json::to_vec(&Command::Usage).unwrap()).unwrap();
+        let (ty, p) = read_frame(&mut r).unwrap();
+        assert_eq!(ty, CONTROL);
+        assert!(parse_json::<UsageReply>(&p).is_some());
+    }
+
+    #[test]
+    fn a_tab_takes_the_size_of_the_client_used_last() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
+        let mut pane = connect(&d);
+        open_pane(&mut pane, "t", 120, 40);
+        until("the window's first size", || size_of(&d, "t") == (40, 120));
+        let mut phone = connect(&d);
+        send(&mut phone, &Command::Attach { id: "t".into(), cols: 50, rows: 20 });
+        until("the phone's size", || size_of(&d, "t") == (20, 50));
+        // Typing in the window gives it its size back; typing on the phone
+        // takes it again. A query reply is no typing.
+        type_into(&mut pane, "t", b"x");
+        until("the window's size", || size_of(&d, "t") == (40, 120));
+        // The replies xterm.js makes on its own: cursor position, device
+        // attributes 1 and 2, a mode report, a colour, and a DCS.
+        for reply in [
+            &b"\x1b[1;1R"[..],
+            b"\x1b[?1;2c",
+            b"\x1b[>0;276;0c",
+            b"\x1b[?2004;1$y",
+            b"\x1b]11;rgb:1e1e/1e1e/1e1e\x1b\\",
+            b"\x1bP1$r0m\x1b\\",
+        ] {
+            type_into(&mut phone, "t", reply);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(size_of(&d, "t"), (40, 120));
+        type_into(&mut phone, "t", b"y");
+        until("the phone's size again", || size_of(&d, "t") == (20, 50));
+        // Resizing the window, or it losing focus, is no use of it.
+        send(&mut pane, &Command::Resize { id: "t".into(), cols: 100, rows: 30 });
+        type_into(&mut pane, "t", b"\x1b[O");
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(size_of(&d, "t"), (20, 50));
+        phone.shutdown(Shutdown::Both).unwrap();
+        until("the window's size back", || size_of(&d, "t") == (30, 100));
+        d.kill("t");
+    }
+
+    /// The next TabFit `c` hears for tab `id`, skipping output and other events.
+    fn next_fit(c: &mut UnixStream, id: &str) -> bool {
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        loop {
+            let (ty, p) = read_frame(c).expect("a TabFit in time");
+            if ty != CONTROL {
+                continue;
+            }
+            if let Some(Event::TabFit { id: tab, fits }) = parse_json::<Event>(&p) {
+                if tab == id {
+                    return fits;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn each_client_hears_whether_the_tab_has_its_size_and_can_take_it_back() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
+        let mut pane = connect(&d);
+        open_pane(&mut pane, "t", 120, 40);
+        assert!(next_fit(&mut pane, "t"));
+        let mut phone = connect(&d);
+        send(&mut phone, &Command::Attach { id: "t".into(), cols: 50, rows: 20 });
+        assert!(next_fit(&mut phone, "t"));
+        assert!(!next_fit(&mut pane, "t"));
+        // Coming back to the window takes the size without a key.
+        send(&mut pane, &Command::Use { id: "t".into() });
+        assert!(next_fit(&mut pane, "t"));
+        assert!(!next_fit(&mut phone, "t"));
+        assert_eq!(size_of(&d, "t"), (40, 120));
+        send(&mut phone, &Command::Use { id: "t".into() });
+        assert!(next_fit(&mut phone, "t"));
+        assert!(!next_fit(&mut pane, "t"));
+        phone.shutdown(Shutdown::Both).unwrap();
+        assert!(next_fit(&mut pane, "t"));
+        d.kill("t");
+    }
+
+    #[test]
+    fn a_window_that_stops_showing_a_tab_stops_sizing_it() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "sleep 30".to_string()];
+        d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
+        let mut window = connect(&d);
+        open_pane(&mut window, "t", 50, 20);
+        until("the window's first size", || size_of(&d, "t") == (20, 50));
+        let mut phone = connect(&d);
+        send(&mut phone, &Command::Attach { id: "t".into(), cols: 100, rows: 30 });
+        until("the phone's size", || size_of(&d, "t") == (30, 100));
+        type_into(&mut window, "t", b"x");
+        until("the window's size", || size_of(&d, "t") == (20, 50));
+        // The pane goes and the window's title watcher comes.
+        send(&mut window, &Command::Detach { id: "t".into() });
+        let watcher = Command::Open {
+            id: "t".into(),
+            command: "sh".into(),
+            args: Vec::new(),
+            cwd: None,
+            env: None,
+            cols: 80,
+            rows: 24,
+            replay: Replay::Title,
+            scrollback: None,
+        };
+        send(&mut window, &watcher);
+        until("the phone's size", || size_of(&d, "t") == (30, 100));
+        // With no one showing the tab, it keeps the phone's size until a
+        // pane opens it again.
+        phone.shutdown(Shutdown::Both).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(size_of(&d, "t"), (30, 100));
+        open_pane(&mut window, "t", 120, 40);
+        until("the pane's size", || size_of(&d, "t") == (40, 120));
+        d.kill("t");
+    }
+
+    #[test]
+    fn a_program_with_an_image_on_the_alternate_screen_redraws_it_for_a_new_client() {
+        let d = Daemon::new();
+        let script = "n=0; trap 'n=$((n+1)); printf \"drawn $n \"' WINCH; printf \"$0\"; echo ready; \
+                      while :; do sleep 0.05; done";
+        let shown = |id: &str| d.tabs.lock()[id].shared.lock().parser.screen().contents();
+        for (id, start) in [("img", "\\033[?1049h\\033Pq~~\\033\\\\"), ("txt", "\\033[?1049h")] {
+            d.open(id, "sh".into(), vec!["-c".into(), script.into(), start.into()], None, None, 80, 24, None, None).unwrap();
+            until("the program", || shown(id).contains("ready"));
+            let mut pane = connect(&d);
+            open_pane(&mut pane, id, 80, 24);
+            if id == "img" {
+                until("the redraw", || shown(id).contains("drawn 1"));
+            } else {
+                std::thread::sleep(Duration::from_millis(300));
+                assert!(!shown(id).contains("drawn"), "no image, no redraw");
+            }
+            d.kill(id);
+        }
+    }
+
+    #[test]
+    fn one_client_answers_the_programs_queries() {
+        let d = Daemon::new();
+        let script = "stty -echo -icanon; echo ready; exec cat -v";
+        d.open("q", "sh".into(), vec!["-c".into(), script.into()], None, None, 80, 24, None, None).unwrap();
+        until("the program", || printed(&d, "q").contains("ready"));
+        let mut pane = connect(&d);
+        open_pane(&mut pane, "q", 80, 24);
+        let mut phone = connect(&d);
+        send(&mut phone, &Command::Attach { id: "q".into(), cols: 80, rows: 24 });
+        until("the phone's subscription", || d.tabs.lock()["q"].shared.lock().subscribers.len() == 2);
+        type_into(&mut pane, "q", b"\x1b[1;1R");
+        until("the window's reply", || printed(&d, "q").contains("^[[1;1R"));
+        type_into(&mut phone, "q", b"\x1b[5;5R");
+        type_into(&mut phone, "q", b"x");
+        type_into(&mut pane, "q", b"\x1b[2;2R");
+        until("the keys and the second reply", || printed(&d, "q").contains('x') && printed(&d, "q").contains("^[[2;2R"));
+        assert!(!printed(&d, "q").contains("^[[5;5R"), "{:?}", printed(&d, "q"));
+        // Once the window has been silent long enough, the phone answers.
+        if let Some((_, at)) = d.tabs.lock()["q"].shared.lock().answerer.as_mut() {
+            *at = at.checked_sub(ANSWER_WINDOW * 2).expect("the clock is past the window");
+        }
+        type_into(&mut phone, "q", b"\x1b[6;6R");
+        until("the phone's reply", || printed(&d, "q").contains("^[[6;6R"));
+        // A client that leaves doesn't keep the say for its successor.
+        phone.shutdown(Shutdown::Both).unwrap();
+        until("the phone's answer forgotten", || d.tabs.lock()["q"].shared.lock().answerer.is_none());
+        d.kill("q");
+    }
+
+    #[test]
+    fn replies_to_queries_are_told_from_keys() {
+        for reply in [
+            &b"\x1b[12;40R"[..],
+            b"\x1b[0n",
+            b"\x1b[?62;22c",
+            b"\x1b[>1;10;0c",
+            b"\x1b[?2026;2$y",
+            b"\x1b[?1u",
+            b"\x1b[8;24;80t",
+            b"\x1b[?1;0;256S",
+            b"\x1b]11;rgb:0000/0000/0000\x07",
+            b"\x1b]10;rgb:ffff/ffff/ffff\x1b\\",
+            b"\x1bP>|xterm(390)\x1b\\",
+            b"\x1b[?62;22c\x1b[12;40R",
+        ] {
+            assert!(is_reply(reply), "{reply:?}");
+        }
+        for keys in [
+            &b""[..],
+            b"a",
+            b"\x1b[A",
+            b"\x1b[3~",
+            b"\x1bOP",
+            b"\x1b",
+            b"\x1b[c",
+            b"\x1b[12;40Rls\r",
+            b"\x1b]11;rgb:0000/0000/0000",
+            b"\x1b[97;5u",
+            b"\x1b[1;5S",
+        ] {
+            assert!(!is_reply(keys), "{keys:?}");
+        }
+    }
+
+    #[test]
+    fn a_sandboxed_program_can_neither_list_nor_attach() {
+        let (a, mut b) = UnixStream::pair().unwrap();
+        b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let client = Client::spawn(&a).unwrap();
+        assert!(!Command::Terminals.harmless(None));
+        assert!(!Command::Attach { id: "t".into(), cols: 1, rows: 1 }.harmless(Some("t")));
+        refuse(Command::Terminals, &client);
+        let (_, p) = read_frame(&mut b).unwrap();
+        assert!(parse_json::<TerminalsReply>(&p).unwrap().error.unwrap().contains("sandboxed"));
+        refuse(Command::Attach { id: "t".into(), cols: 1, rows: 1 }, &client);
+        let (_, p) = read_frame(&mut b).unwrap();
+        assert!(matches!(parse_json::<Event>(&p), Some(Event::Error { message, .. }) if message.contains("sandboxed")));
+    }
+
+    #[test]
+    fn terminals_lists_running_tabs_with_their_sessions_first() {
+        let d = Daemon::new();
+        let sleep = || vec!["-c".to_string(), "sleep 30".to_string()];
+        d.open("b", "sh".into(), sleep(), None, None, 80, 24, None, None).unwrap();
+        d.open("a", "sh".into(), sleep(), None, None, 80, 24, None, None).unwrap();
+        let s = crate::session::DirSession { id: "s1".into(), name: "web".into(), terminals: vec!["b".into()] };
+        d.directory.lock().insert("w".into(), vec![s]);
+        let list = d.terminals();
+        let shown: Vec<_> = list.iter().map(|t| (t.id.as_str(), t.session.as_deref())).collect();
+        assert_eq!(shown, [("b", Some("web")), ("a", None)]);
+        d.kill("a");
+        d.kill("b");
     }
 
     #[test]
@@ -3396,6 +5901,8 @@ mod tests {
         sh.subscribers.push(Subscriber {
             client: client.clone(),
             count: 1,
+            size: None,
+            fits: None,
         });
         assert_eq!(sh.subscribers.len(), 1);
         assert_eq!(sh.subscribers[0].count, 1);
@@ -3519,6 +6026,12 @@ mod tests {
     }
 
     #[test]
+    fn a_usage_reply_without_ports_still_parses() {
+        let r: UsageReply = serde_json::from_str(r#"{"usage":{}}"#).unwrap();
+        assert!(r.ports.is_empty());
+    }
+
+    #[test]
     fn reattach_queues_the_busy_state_and_ports_after_the_snapshot() {
         let (a, mut b) = std::os::unix::net::UnixStream::pair().unwrap();
         b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -3526,7 +6039,7 @@ mod tests {
         let port = crate::pty::ListenPort { port: 5173, pid: 42, name: "node".into() };
         let mut sh = TabShared { busy: true, ports: vec![port.clone()], ..blank_tab() };
 
-        reattach(&mut sh, "t1", &client, Replay::Screen);
+        reattach(&mut sh, "t1", &client, Replay::Screen, (24, 80));
 
         let (ty, p) = read_frame(&mut b).unwrap();
         assert_eq!((ty, parse_id_payload(&p).map(|(id, _)| id)), (OUTPUT, Some("t1".into())));
@@ -3556,7 +6069,7 @@ mod tests {
         let mut sh = blank_tab();
         sh.scrollback.bytes.extend(std::iter::repeat(b'x').take(MAX_SCROLLBACK_BYTES));
 
-        reattach(&mut sh, "t1", &client, Replay::Screen);
+        reattach(&mut sh, "t1", &client, Replay::Screen, (24, 80));
 
         let mut got = 0;
         while got < MAX_SCROLLBACK_BYTES {
@@ -3584,14 +6097,18 @@ mod tests {
     fn a_stuck_tab_stalls_no_other() {
         let d = Daemon::new();
         let sh = |script: &str| vec!["-c".to_string(), script.to_string()];
-        d.open("quiet", "sh".into(), sh("sleep 10"), None, None, 80, 24, None, None).unwrap();
+        // Not line by line: macOS takes and drops what a terminal in that mode
+        // has no room for, so nothing would wait.
+        d.open("quiet", "sh".into(), sh("stty -icanon -echo; echo ready; sleep 10"), None, None, 80, 24, None, None).unwrap();
         d.open("gone", "sh".into(), sh("echo ready; exec </dev/null >/dev/null 2>&1; sleep 10"), None, None, 80, 24, None, None)
             .unwrap();
-        let gone = d.tabs.lock()["gone"].shared.clone();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !gone.lock().scrollback.bytes.iter().copied().collect::<Vec<u8>>().ends_with(b"ready\r\n") {
-            assert!(std::time::Instant::now() < deadline, "the second tab never closed its terminal");
-            std::thread::sleep(Duration::from_millis(5));
+        for id in ["quiet", "gone"] {
+            let tab = d.tabs.lock()[id].shared.clone();
+            while !tab.lock().scrollback.bytes.iter().copied().collect::<Vec<u8>>().ends_with(b"ready\r\n") {
+                assert!(std::time::Instant::now() < deadline, "the {id} tab never got ready");
+                std::thread::sleep(Duration::from_millis(5));
+            }
         }
         let start = std::time::Instant::now();
         d.input("quiet", &vec![b'x'; 1 << 20]).unwrap();
@@ -3845,16 +6362,143 @@ mod tests {
             name: "dev".into(),
             terminals: vec![dev.clone()],
         });
-        assert_eq!(names(d.session(&peer, Request::List { all: false })), ["api", "dev"]);
+        for (id, title) in [("caller", "mine"), (&dev, "theirs")] {
+            let shared = d.tabs.lock()[id].shared.clone();
+            let mut sh = shared.lock();
+            sh.parser.process(format!("\x1b]2;{title}\x07").as_bytes());
+            sh.busy = id == dev;
+        }
+        fn titles(r: &Reply) -> Vec<(&str, Option<&str>, bool)> {
+            r.sessions.iter().flat_map(|l| &l.terminals).map(|t| (t.id.as_str(), t.title.as_deref(), t.busy)).collect()
+        }
+        let listed = d.session(&peer, Request::List { all: false });
+        assert_eq!(titles(&listed), [("caller", Some("mine"), false), (&dev, None, true)]);
+        assert_eq!(names(listed), ["api", "dev"]);
 
         let waiter = ask_bg(&d, &peer, Request::List { all: true });
         let a = first_approval(&d);
-        assert_eq!(a.summary, "list every session and its terminals");
+        assert_eq!(a.summary, "list every session and its terminals, with their titles");
         d.answer(a.req, true, false);
-        assert_eq!(names(waiter.join().unwrap()), ["api", "web", "dev"]);
+        let all = waiter.join().unwrap();
+        assert_eq!(titles(&all), [("caller", Some("mine"), false), ("t2", None, false), (&dev, Some("theirs"), true)]);
+        assert_eq!(names(all), ["api", "web", "dev"]);
         d.kill(&dev);
         d.kill("caller");
         assert!(d.started.lock().is_empty());
+    }
+
+    #[test]
+    fn screen_text_reads_the_screen_and_reaches_back_one_screen() {
+        let mut p = new_parser(3, 20, PARSER_SCROLLBACK_LINES);
+        p.process(b"l1\r\nl2\r\nl3\r\nl4\r\nl5\r\nl6\r\nl7\r\nl8  \r\n");
+        assert_eq!(screen_text(&mut p, None), "l7\nl8\n");
+        assert_eq!(screen_text(&mut p, Some(1)), "l8\n");
+        assert_eq!(screen_text(&mut p, Some(4)), "l5\nl6\nl7\nl8\n");
+        // One screen back at most, and the view is left where it was.
+        assert_eq!(screen_text(&mut p, Some(99)), "l4\nl5\nl6\nl7\nl8\n");
+        assert_eq!(p.screen().scrollback(), 0);
+    }
+
+    #[test]
+    fn a_taller_screen_shows_the_lines_above_it_again() {
+        let mut p = new_parser(4, 20, PARSER_SCROLLBACK_LINES);
+        for i in 0..10 {
+            p.process(format!("line {i}\r\n").as_bytes());
+        }
+        p.process(b"$ ");
+        p.set_size(nz(8), nz(20));
+        let rows: Vec<_> = p.screen().rows(0, 20).collect();
+        assert_eq!(rows, ["line 3", "line 4", "line 5", "line 6", "line 7", "line 8", "line 9", "$ "]);
+    }
+
+    /// Reads a tab the daemon opened itself, so it covers the parser real
+    /// terminals get.
+    #[test]
+    fn reading_a_terminal_reaches_back_past_its_screen() {
+        let d = session_daemon();
+        let pid = caller_tab(&d);
+        let inside = peer(&d, Some(pid), false);
+        let script = "i=0; while [ $i -lt 100 ]; do i=$((i+1)); echo $i; done; sleep 30";
+        let command = vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        let id = d
+            .session(&inside, Request::New { name: None, cwd: "/".into(), command })
+            .terminal
+            .expect("a terminal id");
+        let rows = d.tabs.lock().get(&id).unwrap().shared.lock().parser.screen().size().0.get() as usize;
+        let lines = rows + 5;
+        let want: String = (101 - lines..=100).map(|n| format!("{n}\n")).collect();
+        let read = Request::Read { terminal: id.clone(), lines: Some(lines) };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let got = d.session(&inside, read.clone()).output;
+            if got.as_deref() == Some(want.as_str()) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "read {got:?}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        d.kill(&id);
+        d.kill("caller");
+    }
+
+    /// A program in a thel terminal can wait on another until it goes quiet
+    /// or ends, then read what it printed. A sandboxed one asks first, except
+    /// about its own terminal and those it started.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_waits_on_another_terminal_and_reads_it() {
+        let d = session_daemon();
+        let pid = caller_tab(&d);
+        let inside = peer(&d, Some(pid), false);
+        let sh = |script: &str| vec!["sh".to_string(), "-c".to_string(), script.to_string()];
+        let req = Request::New { name: None, cwd: "/".into(), command: sh("echo hello; sleep 30") };
+        let id = d.session(&inside, req).terminal.expect("a terminal id");
+        let read = Request::Read { terminal: id.clone(), lines: None };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while d.session(&inside, read.clone()).output.as_deref() != Some("hello\n") {
+            assert!(std::time::Instant::now() < deadline, "it never printed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let wait = Request::Wait { terminal: id.clone(), idle: 1, timeout: 5 };
+        assert_eq!(d.session(&inside, wait).output.as_deref(), Some("idle\n"));
+        let busy = d.session(&inside, Request::Wait { terminal: id.clone(), idle: 30, timeout: 1 });
+        assert_eq!(busy.error.as_deref(), Some("the terminal was still busy after 1s"));
+
+        let sandboxed = peer(&d, None, true);
+        let waiter = ask_bg(&d, &sandboxed, read);
+        let a = first_approval(&d);
+        assert_eq!(a.summary, format!("read the screen of terminal {id}"));
+        assert_eq!(a.target.as_deref(), Some(id.as_str()));
+        d.answer(a.req, true, false);
+        assert_eq!(waiter.join().unwrap().output.as_deref(), Some("hello\n"));
+        let own = Request::Read { terminal: "caller".into(), lines: None };
+        assert!(d.session(&sandboxed, own).error.is_none());
+        assert!(d.approvals.lock().is_empty(), "its own terminal needs no yes");
+
+        // One it started runs outside its sandbox, so reading it asks.
+        let new = Request::New { name: None, cwd: "/".into(), command: sh("echo out; sleep 30") };
+        let waiter = ask_bg(&d, &sandboxed, new);
+        d.answer(first_approval(&d).req, true, false);
+        let started = waiter.join().unwrap().terminal.expect("a terminal id");
+        let waiter = ask_bg(&d, &sandboxed, Request::Wait { terminal: started.clone(), idle: 1, timeout: 5 });
+        assert_eq!(first_approval(&d).summary, format!("watch terminal {started} until it goes quiet"));
+        d.answer(first_approval(&d).req, false, false);
+        assert_eq!(waiter.join().unwrap().error.as_deref(), Some("denied in thel"));
+        d.kill(&started);
+
+        // A terminal closed during a wait ends it.
+        let waiter = {
+            let (d, inside, id) = (d.clone(), inside.clone(), id.clone());
+            std::thread::spawn(move || d.session(&inside, Request::Wait { terminal: id, idle: 30, timeout: 5 }))
+        };
+        std::thread::sleep(Duration::from_millis(200));
+        d.kill(&id);
+        assert_eq!(waiter.join().unwrap().output.as_deref(), Some("exited\n"));
+        let req = Request::New { name: None, cwd: "/".into(), command: sh("sleep 1; exit 3") };
+        let id = d.session(&inside, req).terminal.expect("a terminal id");
+        let ended = d.session(&inside, Request::Wait { terminal: id, idle: 30, timeout: 5 });
+        assert_eq!(ended.output.as_deref(), Some("exited 3\n"), "{ended:?}");
+        d.kill("caller");
     }
 
     /// The first question waiting for an answer, once one comes in.
@@ -4129,7 +6773,7 @@ mod tests {
         b.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let client = Client::spawn(&a).unwrap();
         let mut sh = TabShared { ended: Some(Some(3)), ..blank_tab() };
-        reattach(&mut sh, "t1", &client, Replay::Screen);
+        reattach(&mut sh, "t1", &client, Replay::Screen, (24, 80));
         let (ty, p) = read_frame(&mut b).unwrap();
         assert_eq!(ty, CONTROL);
         assert!(matches!(
@@ -4216,10 +6860,10 @@ mod tests {
     fn a_sandboxed_peer_may_only_notify_and_read() {
         let id = || "t".to_string();
         let own = Some("t");
-        assert!(Command::Notify { id: id(), message: "m".into() }.harmless(own));
+        assert!(Command::Notify { id: id(), message: "m".into(), turn: String::new() }.harmless(own));
         assert!(Command::Cwd { id: id() }.harmless(own));
         // Only for its own terminal.
-        assert!(!Command::Notify { id: "u".into(), message: "m".into() }.harmless(own));
+        assert!(!Command::Notify { id: "u".into(), message: "m".into(), turn: String::new() }.harmless(own));
         assert!(!Command::Cwd { id: "u".into() }.harmless(own));
         assert!(!Command::Cwd { id: id() }.harmless(None));
         assert!(!Command::Kill { id: id() }.harmless(own));
@@ -4405,7 +7049,7 @@ mod tests {
         let client = Client::spawn(&a).unwrap();
         let mut sh = tab_with(b"$ make\r\nlots of output\r\n\x1b]2;make\x07", b"");
 
-        reattach(&mut sh, "t1", &client, Replay::Title);
+        reattach(&mut sh, "t1", &client, Replay::Title, (24, 80));
 
         let (ty, p) = read_frame(&mut b).unwrap();
         let (_, data) = parse_id_payload(&p).unwrap();
@@ -4442,7 +7086,7 @@ mod tests {
         let (mut w, r) = UnixStream::pair().unwrap();
         w.write_all(&wire).unwrap();
         drop(w);
-        client_read_loop(r, routes, BURST_WINDOW);
+        client_read_loop(r, routes, BURST_WINDOW, None, None);
         let got = got.lock();
         let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
         assert_eq!(
@@ -4479,7 +7123,7 @@ mod tests {
         let count = frames.len();
         let writer = std::thread::spawn(move || frames.iter().for_each(|f| w.write_all(f).unwrap()));
         let t = Instant::now();
-        client_read_loop(r, routes, BURST_WINDOW);
+        client_read_loop(r, routes, BURST_WINDOW, None, None);
         writer.join().unwrap();
         eprintln!(
             "[bench_output_burst] {} MB in {count} frames: {} webview messages, {:?}",
@@ -4504,7 +7148,7 @@ mod tests {
         // Wide, so a sleep that overruns, as on macOS CI, can't move a write
         // across it.
         let window = Duration::from_secs(1);
-        let reader = std::thread::spawn(move || client_read_loop(r, routes, window));
+        let reader = std::thread::spawn(move || client_read_loop(r, routes, window, None, None));
         let mut send = |s: &str| w.write_all(&frame_bytes(OUTPUT, &id_payload("a", s.as_bytes()))).unwrap();
         let data = |s: &str| format!(r#"{{"kind":"data","data":"{s}"}}"#);
         send("1");
@@ -4556,31 +7200,24 @@ mod tests {
 
     #[test]
     fn hello_round_trips_over_a_control_frame() {
-        let frame = control_json(&Hello {
-            protocol: PROTOCOL_VERSION,
-            build: "test-build".into(),
-        });
+        let frame = control_json(&Hello { build: "test-build".into(), ..Hello::new() });
         let (ty, payload) = read_frame(&mut Cursor::new(frame)).unwrap();
         assert_eq!(ty, CONTROL);
         let hello: Hello = parse_json(&payload).unwrap();
-        assert_eq!(hello.protocol, PROTOCOL_VERSION);
+        assert_eq!(hello.version, Some(DAEMON_VERSION));
         assert_eq!(hello.build, "test-build");
     }
 
+    /// Windows and daemons from before DAEMON_VERSION send and read these.
     #[test]
-    fn hello_reply_exposes_protocol_skew_for_the_client_check() {
-        // A daemon on a different protocol replies ok:false; the client's probe
-        // compares reply.protocol against its own PROTOCOL_VERSION to detect skew.
-        let frame = control_json(&HelloReply {
-            protocol: PROTOCOL_VERSION + 1,
-            build: "other".into(),
-            ok: false,
-            error: Some("protocol mismatch".into()),
-        });
-        let (_, payload) = read_frame(&mut Cursor::new(frame)).unwrap();
-        let reply: HelloReply = parse_json(&payload).unwrap();
-        assert_ne!(reply.protocol, PROTOCOL_VERSION);
-        assert!(!reply.ok);
+    fn hello_and_its_reply_read_across_versions() {
+        let old: Hello = parse_json(br#"{"protocol":6,"build":"0.8.0"}"#).unwrap();
+        assert!(old.version.is_none() && old.handoff.is_none());
+        let old: HelloReply =
+            parse_json(br#"{"protocol":6,"build":"0.8.0","ok":false,"error":"protocol mismatch"}"#).unwrap();
+        assert!(old.version.is_none() && !old.ok);
+        let new: serde_json::Value = serde_json::to_value(Hello::new()).unwrap();
+        assert_eq!(new["protocol"], 7, "an old daemon must read it and refuse it");
     }
 
     #[test]

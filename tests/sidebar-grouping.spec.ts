@@ -34,6 +34,7 @@ async function open(
   grouping?: boolean,
   l: typeof layout = layout,
   branch?: string,
+  git: Record<string, unknown> = {},
 ) {
   await page.addInitScript(
     ([l, g]) => {
@@ -42,7 +43,7 @@ async function open(
     },
     [l, grouping] as const,
   );
-  await gotoApp(page, { git: { root: "/work/thel", branch } });
+  await gotoApp(page, { git: { root: "/work/thel", branch, ...git } });
 }
 
 const rows = (page: Page) => page.locator("[data-session-list] [data-row-id]");
@@ -520,4 +521,65 @@ test("a failed copy of a session's path says so", async ({ page }) => {
   await page.getByRole("menuitem", { name: "Copy path" }).click();
   await expect(page.getByText("Could not copy the path: clipboard unavailable")).toBeVisible();
   await expect(page.getByText("Copied path")).toBeHidden();
+});
+
+test("a group's menu makes all its sessions inactive", async ({ page }) => {
+  await open(page, true);
+  await expect(group(page).locator("[data-row-id]")).toHaveCount(2);
+  await header(page).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Make all inactive" }).click();
+  await expect(group(page)).toHaveCount(0);
+  const killed = () =>
+    page.evaluate(() => (window as never as { __MOCK__: { killed?: string[] } }).__MOCK__.killed ?? []);
+  await expect.poll(killed).toContain("t-s0");
+  await page.getByRole("button", { name: /^Inactive\s*2$/ }).click();
+  const folded = page.locator("[data-inactive-group='/work/thel']");
+  await expect(folded).toContainText("thel");
+  await expect(folded.locator("[data-row-id]")).toHaveCount(0);
+  await folded.getByRole("button", { name: /^thel\s*2$/ }).click();
+  await expect(folded.locator("[data-row-id]")).toHaveCount(2);
+  const sectionMenu = page.getByRole("button", { name: "Inactive options" });
+  await sectionMenu.click();
+  await page.getByRole("menuitem", { name: "Collapse all" }).click();
+  await expect(folded.locator("[data-row-id]")).toHaveCount(0);
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await sectionMenu.click();
+  await page.getByRole("menuitem", { name: "Expand all" }).click();
+  await expect(folded.locator("[data-row-id]")).toHaveCount(2);
+
+  await folded.locator("[data-row-id='s1']").click();
+  await expect(group(page).locator("[data-row-id]")).toHaveCount(1);
+  await expect(folded.locator("[data-row-id='s0']")).toHaveCount(1);
+  const own = group(page).getByRole("button", { name: /^Inactive\s*1$/ });
+  await own.click();
+  await expect(group(page).locator("[data-row-id='s0']")).toHaveCount(1);
+  await expect(folded.getByText("thel", { exact: true })).toHaveCount(2);
+  await expect(page.locator("[data-row-id='s0']")).toHaveCount(1);
+  await own.click();
+  await header(page).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Make all inactive" })).toBeVisible();
+});
+
+test("a session whose branch is merged shows a merge mark", async ({ page }) => {
+  await open(page, false, layout, "feature", {
+    states: { feature: { merged: true, ahead: 0, behind: 3 } },
+  });
+  const feature = page.locator("[data-row-id='s1']");
+  await expect(feature.getByLabel("Merged")).toBeVisible();
+  await expect(feature.locator("[data-branch-icon]")).toHaveAttribute("aria-label", "Merged");
+  await expect(rows(page).filter({ hasText: "notes" }).getByLabel("Merged")).toHaveCount(0);
+});
+
+test("a session in a GitHub repo can open the repo's page", async ({ page }) => {
+  const url = "https://github.com/o/thel";
+  await open(page, false, layout, "feature", { github: url });
+  await rows(page).filter({ hasText: "notes" }).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "Copy path" })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Open on GitHub" })).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await page.locator("[data-row-id='s1']").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Open on GitHub" }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { __MOCK__: { lastOpenedUrl?: string } }).__MOCK__.lastOpenedUrl))
+    .toBe(url);
 });

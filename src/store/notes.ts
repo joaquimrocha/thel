@@ -1,11 +1,13 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
+import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { debouncedWriter } from "@/lib/persistDebounce";
+import { renameWikilinks } from "@/lib/markdown";
 
-// Markdown notes, one file per session under thel's config dir. Plain .md
-// rather than a store file: they are the user's own text, so they stay
-// readable and editable outside the app. A note is read when its panel first
-// opens, and closing a session removes its file.
+// Markdown notes, one file per session, repo or profile under thel's config
+// dir. Plain .md rather than a store file: they are the user's own text, so
+// they stay readable and editable outside the app. A note is read when its
+// panel first opens, and closing a session removes its own file.
 interface NotesState {
   /** Loaded notes. A missing key means "not read from disk yet", not "empty". */
   notes: Record<string, string>;
@@ -22,6 +24,9 @@ interface NotesState {
   releaseNote: (sessionId: string) => Promise<void>;
   /** Read a session's note into the store, once. */
   loadNote: (sessionId: string) => Promise<void>;
+  /** Point the [[from]] links of every loaded note at `to` (a session was
+   * renamed). Notes not loaded in this window keep the old name. */
+  renameLinks: (from: string, to: string) => void;
 }
 
 /** How `thel session note` changed a note (session::NoteEdit). */
@@ -42,6 +47,13 @@ const saving = new Map<string, Promise<unknown>>();
 // Each session's note as this window last read, saved or heard it is on disk,
 // to tell unsaved typing from a note that already has a change it hears of.
 const disk = new Map<string, string>();
+// Repo and profile notes are shared by every window, so a save tells the
+// others, and their next save starts from it rather than overwriting it.
+const SAVED_EVENT = "thel://shared-note-saved";
+const shared = (id: string) => id.startsWith("repo-") || id.startsWith("profile-");
+const self = crypto.randomUUID();
+type Saved = { id: string; text: string; from: string };
+
 // How long a save that found the note changed waits for the event of the
 // `thel session note` edit that changed it.
 const CHANGE_WAIT_MS = 1000;
@@ -56,8 +68,10 @@ function writerFor(sessionId: string) {
         const changed = await done;
         // An event heard meanwhile moved `disk` on already.
         if (disk.get(sessionId) !== base) return;
-        if (changed === null) disk.set(sessionId, text);
-        else setTimeout(() => overwrite(sessionId, base, changed), CHANGE_WAIT_MS);
+        if (changed === null) {
+          disk.set(sessionId, text);
+          if (shared(sessionId)) void emit(SAVED_EVENT, { id: sessionId, text, from: self } satisfies Saved).catch(() => {});
+        } else setTimeout(() => overwrite(sessionId, base, changed), CHANGE_WAIT_MS);
       } catch (e) {
         console.error("failed to save notes", e);
       } finally {
@@ -99,8 +113,10 @@ export const useNotes = create<NotesState>((set, get) => ({
     // the delete and put the file back.
     writers.get(sessionId)?.cancel();
     writers.delete(sessionId);
+    // A shared note is deleted only if no other window wrote it since.
+    const base = shared(sessionId) ? (disk.get(sessionId) ?? "") : null;
     disk.delete(sessionId);
-    void invoke("write_note", { sessionId, text: "" }).catch((e) =>
+    void invoke("write_note", { sessionId, text: "", base }).catch((e) =>
       console.error("failed to delete notes", e),
     );
     forget(sessionId);
@@ -125,6 +141,14 @@ export const useNotes = create<NotesState>((set, get) => ({
     await writer?.flush();
     await inFlight?.catch(() => {});
   },
+  renameLinks: (from, to) => {
+    // A link can't hold these, so the old links stay as they are.
+    if (/[[\]|\n]/.test(to)) return;
+    for (const [id, text] of Object.entries(get().notes)) {
+      const next = renameWikilinks(text, from, to);
+      if (next !== text) get().setNote(id, next);
+    }
+  },
   loadNote: async (sessionId) => {
     if (get().notes[sessionId] !== undefined) return;
     try {
@@ -148,3 +172,55 @@ export const useNotes = create<NotesState>((set, get) => ({
 export const flushNotes = async (): Promise<void> => {
   await Promise.all([...writers.values()].map((w) => w.flush()));
 };
+
+/**
+ * The note id of a repo's shared note, from its main checkout's path. A hash,
+ * since the backend only takes [A-Za-z0-9_-] ids, and it never clashes with a
+ * session id, which has no "repo-" prefix.
+ */
+export function repoNoteId(repoMain: string): string {
+  // 64-bit FNV-1a: stable across runs and windows, and collisions between the
+  // handful of repos one user has are negligible.
+  let h = 0xcbf29ce484222325n;
+  for (const byte of new TextEncoder().encode(repoMain)) {
+    h = ((h ^ BigInt(byte)) * 0x100000001b3n) & 0xffffffffffffffffn;
+  }
+  return `repo-${h.toString(16).padStart(16, "0")}`;
+}
+
+/** Whose note the notes panel shows: the session's own, the one its repo's
+ * sessions share, or the one of the window's profile. */
+export type NoteScope = "session" | "repo" | "profile";
+
+/** The note id of a profile's note. Profile ids are UUIDs or "default", so
+ * the backend takes it, and the prefix keeps it apart from other notes. */
+export const profileNoteId = (profileId: string) => `profile-${profileId}`;
+
+/** A repo's name as the sidebar shows it: its main checkout's folder. */
+export const repoName = (repoMain: string) =>
+  repoMain.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || repoMain;
+
+/** The repos `sessions` belong to, once each, with the first session of each
+ * as the way to open its note (the notes panel shows a repo note through one
+ * of its sessions). */
+export function reposOf<S extends { repoMain?: string }>(
+  sessions: S[],
+): { noteId: string; name: string; via: S }[] {
+  const seen = new Map<string, { noteId: string; name: string; via: S }>();
+  for (const s of sessions) {
+    if (s.repoMain && !seen.has(s.repoMain)) {
+      seen.set(s.repoMain, { noteId: repoNoteId(s.repoMain), name: repoName(s.repoMain), via: s });
+    }
+  }
+  return [...seen.values()];
+}
+
+/** Takes the repo and profile notes other windows save, once per window.
+ * ponytail: typing not yet saved here when one comes in is dropped, as for
+ * a replace by `thel session note`; merge the two if that bites. */
+export function startSharedNoteSync(): Promise<UnlistenFn> {
+  return listen<Saved>(SAVED_EVENT, ({ payload: p }) => {
+    if (p.from === self || useNotes.getState().notes[p.id] === undefined) return;
+    useNotes.getState().receiveNote(p.id, p.text, { kind: "set", text: p.text });
+  });
+}

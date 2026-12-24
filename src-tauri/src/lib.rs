@@ -1,3 +1,6 @@
+mod agents;
+#[cfg(unix)]
+mod attach;
 #[cfg(target_os = "linux")]
 mod cgroup;
 #[cfg(unix)]
@@ -8,6 +11,8 @@ mod notify_cmd;
 mod opener;
 mod pty;
 mod session;
+#[cfg(unix)]
+mod web;
 
 use pty::{CreateOpts, TermMsg, TermStatus};
 use tauri::ipc::Channel;
@@ -62,39 +67,156 @@ async fn create_session(opts: CreateOpts, on_data: Channel<TermMsg>) -> Result<(
     blocking(move || pty::create(opts, on_data)).await
 }
 
+// In the terminal commands, `machine` is the SSH target of the machine whose
+// daemon runs the terminal, left out for this machine.
+
 #[tauri::command]
-async fn write_session(id: String, data: String) -> Result<(), String> {
-    blocking(move || pty::write(&id, &data)).await
+async fn write_session(machine: Option<String>, id: String, data: String) -> Result<(), String> {
+    blocking(move || pty::write(machine.as_deref(), &id, &data)).await
 }
 
 #[tauri::command]
-async fn resize_session(id: String, cols: u16, rows: u16) -> Result<(), String> {
-    blocking(move || pty::resize(&id, cols, rows)).await
+async fn resize_session(machine: Option<String>, id: String, cols: u16, rows: u16) -> Result<(), String> {
+    blocking(move || pty::resize(machine.as_deref(), &id, cols, rows)).await
 }
 
 #[tauri::command]
-async fn close_session(id: String) -> Result<(), String> {
-    blocking(move || pty::close(&id)).await
+async fn use_session_size(machine: Option<String>, id: String) -> Result<(), String> {
+    blocking(move || pty::use_size(machine.as_deref(), &id)).await
 }
 
 #[tauri::command]
-async fn terminal_status(id: String) -> TermStatus {
-    blocking(move || pty::status(&id)).await
+async fn close_session(machine: Option<String>, id: String) -> Result<(), String> {
+    blocking(move || pty::close(machine.as_deref(), &id)).await
 }
 
-/// CPU time and memory of each terminal's process tree. Sampled only while the
-/// session usage dialog is open; the /proc walk runs off the main thread, where
-/// it would compete with terminal input.
 #[tauri::command]
-async fn session_usage(ids: Vec<String>) -> std::collections::HashMap<String, pty::Usage> {
-    blocking(move || pty::usage(&ids)).await
+async fn terminal_status(machine: Option<String>, id: String) -> TermStatus {
+    blocking(move || pty::status(machine.as_deref(), &id)).await
+}
+
+/// The ones among `ids` the daemon is running. A restored terminal left out
+/// would start a new process on attach, so the GUI waits until it is shown.
+#[tauri::command]
+async fn live_terminals(machine: Option<String>, ids: Vec<String>) -> Vec<String> {
+    #[cfg(unix)]
+    return blocking(move || {
+        let live = daemon::statuses(machine.as_deref());
+        ids.into_iter().filter(|id| live.contains_key(id)).collect()
+    })
+    .await;
+    #[cfg(not(unix))]
+    {
+        let _ = (machine, ids);
+        Vec::new()
+    }
+}
+
+/// Connects to the machine at SSH target `target`, if not connected yet, and
+/// returns the thel version there. The window calls it to bring a lost
+/// machine back.
+#[tauri::command]
+async fn connect_machine(target: String) -> Result<String, String> {
+    #[cfg(unix)]
+    return blocking(move || daemon::connect(&target)).await;
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        Err("remote machines need the session daemon, which this platform lacks".into())
+    }
+}
+
+/// Makes thel's own SSH key for `target` and returns the command that puts
+/// it on the machine (daemon::machine_key_setup).
+#[cfg(unix)]
+#[tauri::command]
+async fn machine_key_setup(target: String) -> Result<daemon::KeySetup, String> {
+    blocking(move || daemon::machine_key_setup(&target)).await
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+async fn machine_key_setup(target: String) -> Result<(), String> {
+    let _ = target;
+    Err("remote machines need the session daemon, which this platform lacks".into())
+}
+
+/// How thel logs in to `target` (daemon::machine_ssh).
+#[cfg(unix)]
+#[tauri::command]
+async fn machine_ssh(target: String) -> Result<daemon::MachineSsh, String> {
+    blocking(move || daemon::machine_ssh(&target)).await
+}
+
+/// Sets how thel logs in to `target` (daemon::set_machine_ssh).
+#[cfg(unix)]
+#[tauri::command]
+async fn set_machine_ssh(target: String, settings: daemon::SshSettings) -> Result<(), String> {
+    blocking(move || daemon::set_machine_ssh(&target, settings)).await
+}
+
+/// The key pairs in the user's ~/.ssh (daemon::ssh_keys).
+#[cfg(unix)]
+#[tauri::command]
+async fn ssh_keys() -> Vec<daemon::SshKey> {
+    blocking(daemon::ssh_keys).await
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+async fn machine_ssh(target: String) -> Result<(), String> {
+    let _ = target;
+    Err("remote machines need the session daemon, which this platform lacks".into())
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+async fn set_machine_ssh(target: String, settings: serde_json::Value) -> Result<(), String> {
+    let _ = (target, settings);
+    Err("remote machines need the session daemon, which this platform lacks".into())
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+async fn ssh_keys() -> Vec<()> {
+    vec![]
+}
+
+/// The version of thel on a machine, and of this one.
+#[derive(serde::Serialize)]
+struct Versions {
+    there: String,
+    here: String,
+}
+
+/// Reaches thel on the machine at SSH target `target` and returns its version.
+#[tauri::command]
+async fn test_machine(target: String) -> Result<Versions, String> {
+    #[cfg(unix)]
+    return blocking(move || daemon::test_machine(&target)).await.map(|there| Versions { there, here: version() });
+    #[cfg(not(unix))]
+    {
+        let _ = target;
+        Err("remote machines need the session daemon, which this platform lacks".into())
+    }
+}
+
+/// CPU time, memory and listening ports of each terminal's process tree.
+/// Sampled only while the usage panel is open; the /proc walk runs off the
+/// main thread, where it would compete with terminal input.
+#[tauri::command]
+async fn session_usage(
+    machine: Option<String>,
+    ids: Vec<String>,
+) -> std::collections::HashMap<String, pty::TabUsage> {
+    blocking(move || pty::usage(machine.as_deref(), &ids)).await
 }
 
 /// Stops (SIGTERM) a process listening on a port in `terminal`'s tree, from the
 /// session usage dialog. Errors when the pid no longer listens there.
 #[tauri::command]
-async fn stop_port_process(terminal: String, pid: u32) -> Result<(), String> {
-    blocking(move || pty::stop_listener(&terminal, pid)).await
+async fn stop_port_process(machine: Option<String>, terminal: String, pid: u32) -> Result<(), String> {
+    blocking(move || pty::stop_listener(machine.as_deref(), &terminal, pid)).await
 }
 
 /// Has the daemon send this GUI its `thel session` events: the terminals it
@@ -151,17 +273,27 @@ fn report_sessions(window: tauri::Window, sessions: Vec<session::DirSession>) ->
     }
 }
 
+/// Tells the browser page what the calling window shows: its profile, and its
+/// sessions with their groups, tabs and splits. None forgets the window.
+#[tauri::command]
+fn report_window(window: tauri::Window, report: Option<serde_json::Value>) {
+    #[cfg(unix)]
+    web::report_window(window.label().to_string(), report);
+    #[cfg(not(unix))]
+    let _ = (window, report);
+}
+
 /// Permanently destroy a terminal (the user closed the tab, or its window).
 #[tauri::command]
-async fn kill_terminal_window(id: String) {
-    blocking(move || pty::kill_window(&id)).await
+async fn kill_terminal_window(machine: Option<String>, id: String) {
+    blocking(move || pty::kill_window(machine.as_deref(), &id)).await
 }
 
 /// Where a terminal's shell currently is, so a new terminal can open there.
 /// Means a round trip to the daemon over the socket.
 #[tauri::command]
-async fn terminal_cwd(id: String) -> Option<String> {
-    blocking(move || pty::cwd(&id)).await
+async fn terminal_cwd(machine: Option<String>, id: String) -> Option<String> {
+    blocking(move || pty::cwd(machine.as_deref(), &id)).await
 }
 
 /// (Re)build the native macOS menu bar from the frontend's current profile list.
@@ -176,18 +308,210 @@ fn update_app_menu(app: tauri::AppHandle, profiles: Vec<menu::ProfileItem>, curr
     let _ = (app, profiles, current);
 }
 
-/// Probe the running session daemon at startup: "ok", "skew" (an incompatible
-/// version is still running), or "none".
+/// Turns on browser access: serves the page on loopback and this machine's
+/// Tailscale addresses, and returns its status (web::WebStatus).
 #[tauri::command]
-async fn check_daemon() -> &'static str {
-    blocking(|| {
+async fn web_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    #[cfg(unix)]
+    {
+        let assets = app.asset_resolver();
+        let dir = web_dir(&app)?;
+        let notes = notes_dir(&app)?;
+        let notify = Box::new(move |window: Option<String>, event: &'static str, payload: serde_json::Value| {
+            let _ = match window {
+                Some(label) => tauri::Emitter::emit_to(&app, label.as_str(), event, payload),
+                None => tauri::Emitter::emit(&app, event, payload),
+            };
+        });
+        let status = web::start(
+            Box::new(move |path: &str| assets.get(path.to_string()).map(|a| (a.bytes, a.mime_type))),
+            notify,
+            dir,
+            notes,
+        )
+        .await?;
+        serde_json::to_value(status).map_err(|e| e.to_string())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = app;
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Where browser access keeps its HTTPS certificate and linked devices. A
+/// dev run shares them with the installed app: both serve the same machine.
+#[cfg(unix)]
+fn web_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path().app_config_dir().map_err(|e| e.to_string())
+}
+
+/// Gets an HTTPS certificate for this machine's Tailscale name, asking for
+/// the user's password (web::get_cert). Browser access uses it once it
+/// restarts.
+#[tauri::command]
+async fn web_get_cert(app: tauri::AppHandle, on_authorized: Channel<()>) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        web::get_cert(web_dir(&app)?, move || {
+            let _ = on_authorized.send(());
+        })
+        .await
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (app, on_authorized);
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Turns off browser access, ending the terminals open on the page, and
+/// waits for its ports to free up.
+#[tauri::command]
+async fn web_stop() {
+    #[cfg(unix)]
+    web::stop_and_wait().await;
+}
+
+/// Starts linking a device: a one-time code for the QR, which with
+/// `passkey` takes a device with a passkey only (web::link_start).
+#[tauri::command]
+fn web_link_start(passkey: bool) -> Result<String, String> {
+    #[cfg(unix)]
+    {
+        web::link_start(passkey)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = passkey;
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Starts linking a browser on this computer: the page's local address
+/// with a one-time code, for the GUI to open (web::link_here).
+#[tauri::command]
+fn web_link_here() -> Result<String, String> {
+    #[cfg(unix)]
+    {
+        web::link_here()
+    }
+    #[cfg(not(unix))]
+    {
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Links the device that asked, after the user checked its code.
+#[tauri::command]
+fn web_link_confirm(code: String) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        web::link_confirm(&code)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = code;
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// Ends linking, refusing the device that asked.
+#[tauri::command]
+fn web_link_cancel() {
+    #[cfg(unix)]
+    web::link_cancel();
+}
+
+/// Forgets a linked device and ends its terminals on the page.
+#[tauri::command]
+fn web_unlink(id: String) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        web::unlink(&id)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = id;
+        Err("browser access needs the thel daemon (Linux, macOS)".into())
+    }
+}
+
+/// The computers on the tailnet that could run thel, for Settings >
+/// Machines (web::tailnet_machines).
+#[cfg(unix)]
+#[tauri::command]
+async fn tailnet_machines() -> Result<Vec<web::TailnetMachine>, String> {
+    blocking(web::tailnet_machines).await
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+async fn tailnet_machines() -> Result<Vec<()>, String> {
+    Err("Tailscale lookups need the session daemon, which this platform lacks".into())
+}
+
+/// The user typed into a terminal in this window, which takes over from a
+/// browser page's device that drove (web::window_typed).
+#[tauri::command]
+fn window_typed() {
+    #[cfg(unix)]
+    web::window_typed();
+}
+
+/// Sends a notification thel shows to the browser page's device that
+/// drives, if one does (web::push_notification).
+#[cfg(unix)]
+#[tauri::command]
+fn web_push(title: String, body: String, terminal: String) {
+    web::push_notification(&title, &body, &terminal);
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+fn web_push(title: String, body: String, terminal: String) {
+    let _ = (title, body, terminal);
+}
+
+#[cfg(unix)]
+#[tauri::command]
+fn web_status() -> web::WebStatus {
+    web::status()
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+fn web_status() -> serde_json::Value {
+    serde_json::json!({ "url": null, "local_url": null, "error": null, "https_until": null, "devices": [], "link_request": null })
+}
+
+/// Look at the running session daemon at startup (see daemon::Health). An older
+/// one hands its terminals over to this build where it can.
+#[cfg(unix)]
+#[tauri::command]
+async fn check_daemon() -> daemon::Health {
+    blocking(daemon::check).await
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+fn check_daemon() -> serde_json::Value {
+    serde_json::json!({ "state": "none", "exe": null, "error": null, "usable": true, "build": version() })
+}
+
+/// Have the running daemon hand its terminals over to `exe`, this program, as
+/// check_daemon named it and the user confirmed.
+#[tauri::command]
+async fn hand_off_daemon(exe: std::path::PathBuf) -> Result<(), String> {
+    blocking(move || {
         #[cfg(unix)]
         {
-            daemon::check()
+            daemon::hand_off(exe)
         }
         #[cfg(not(unix))]
         {
-            "none"
+            let _ = exe;
+            Ok(())
         }
     })
     .await
@@ -607,6 +931,32 @@ fn read_note(app: tauri::AppHandle, session_id: String) -> Result<String, String
     session::read_note(&session::note_file(&notes_dir(&app)?, &session_id)?)
 }
 
+/// Largest Markdown file the viewer reads.
+const MARKDOWN_MAX: u64 = 2 << 20;
+
+/// The text of the Markdown file at `path`, for the viewer. Refuses other
+/// extensions, so the page can read nothing else, and files over
+/// MARKDOWN_MAX. Invalid UTF-8 is replaced.
+#[tauri::command]
+async fn read_markdown(path: String) -> Result<String, String> {
+    blocking(move || {
+        let p = std::path::Path::new(&path);
+        let ext = p.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        if !matches!(ext.as_deref(), Some("md" | "markdown" | "mdx")) {
+            return Err(format!("{path} is not a Markdown file"));
+        }
+        let f = std::fs::File::open(p).map_err(|e| format!("{path}: {e}"))?;
+        if f.metadata().map_err(|e| e.to_string())?.len() > MARKDOWN_MAX {
+            return Err(format!("{path} is over 2 MB"));
+        }
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(f, MARKDOWN_MAX), &mut bytes)
+            .map_err(|e| format!("{path}: {e}"))?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })
+    .await
+}
+
 /// Save a session's notes. Emptying them removes the file. With `base`, what
 /// the window last saw on disk, a note that changed since is left alone and
 /// returned (see session::save_note).
@@ -618,6 +968,29 @@ fn write_note(
     base: Option<String>,
 ) -> Result<Option<String>, String> {
     session::save_note(&session::note_file(&notes_dir(&app)?, &session_id)?, base.as_deref(), &text)
+}
+
+/// Puts `text` on the clipboard.
+///
+/// On Linux it goes through GTK, so it is offered on the clipboard of the
+/// session thel's window is on. arboard, which the clipboard plugin uses,
+/// falls back to X11 where the compositor has no data-control protocol
+/// (GNOME), and Chromium on Wayland can't paste text that comes over that
+/// bridge.
+#[tauri::command]
+fn copy_text(app: tauri::AppHandle, text: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        app.run_on_main_thread(move || {
+            gtk::Clipboard::get(&gtk::gdk::SELECTION_CLIPBOARD).set_text(&text);
+        })
+        .map_err(|e| e.to_string())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+        app.clipboard().write_text(text).map_err(|e| e.to_string())
+    }
 }
 
 /// The files on the clipboard (a file-manager "Copy"), as paths. Empty when
@@ -646,6 +1019,11 @@ Usage:
   thel session CMD    Open, list, type into and take notes on sessions from
                       inside a thel terminal, e.g. from an agent
                       (see `thel session --help`)
+  thel attach [TERM]  Show a running terminal in this one and type into it,
+                      e.g. over SSH from a phone (see `thel attach --help`)
+  thel bridge         Connect stdin and stdout to this machine's session
+                      daemon, for a thel window on another machine that
+                      runs it over SSH (run by hand to test that SSH works)
 
 Options:
   -h, --help          Show this help and exit
@@ -725,6 +1103,16 @@ mod tests {
     }
 }
 
+/// The release version and, when built from git, the commit, as in
+/// "0.9.0 (9ccf29d8)". `thel --version` prints it, and a window shows the
+/// one a machine runs.
+pub fn version() -> String {
+    match env!("THEL_COMMIT") {
+        "" => env!("THEL_VERSION").to_string(),
+        commit => format!("{} ({commit})", env!("THEL_VERSION")),
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // CLI dispatch, handled before any GUI/daemon work so these exit immediately.
@@ -735,14 +1123,32 @@ pub fn run() {
             notify_cmd::run(&argv[2..]);
             return;
         }
+        // `thel hook <agent>`: what thel's agent plugins run, not for people.
+        Some("hook") => std::process::exit(argv.get(2).map_or(2, |a| agents::hook(a))),
         // `thel session ...`: drive sessions and their notes from a terminal.
         Some("session") => std::process::exit(session::run(&argv[2..])),
+        // `thel attach [TERMINAL]`: show a running terminal here, e.g. over SSH.
+        #[cfg(unix)]
+        Some("attach") => std::process::exit(attach::run(&argv[2..])),
+        #[cfg(not(unix))]
+        Some("attach") => {
+            eprintln!("thel attach needs the thel daemon (Linux, macOS)");
+            std::process::exit(1);
+        }
+        // `thel bridge`: the daemon over stdin/stdout, for a window elsewhere.
+        #[cfg(unix)]
+        Some("bridge") => std::process::exit(daemon::bridge()),
+        #[cfg(not(unix))]
+        Some("bridge") => {
+            eprintln!("thel bridge needs the thel daemon (Linux, macOS)");
+            std::process::exit(1);
+        }
         Some("-h" | "--help") => {
             print_help();
             return;
         }
         Some("-V" | "--version") => {
-            println!("thel {}", env!("CARGO_PKG_VERSION"));
+            println!("thel {}", version());
             return;
         }
         _ => {}
@@ -755,6 +1161,8 @@ pub fn run() {
         daemon::run();
         return;
     }
+
+    agents::write_plugins();
 
     tauri::Builder::default()
         .plugin(tauri_plugin_store::Builder::new().build())
@@ -779,6 +1187,10 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            #[cfg(unix)]
+            if let Ok(dir) = app.path().app_config_dir() {
+                daemon::set_machine_keys_dir(dir.join("machine-keys"));
+            }
             // Without an app set, mac-notification-sys asks AppleScript for
             // the id of an app named "use_default" before the first
             // notification, and macOS shows a picker to find that app.
@@ -814,11 +1226,24 @@ pub fn run() {
             let _ = (app, event);
         })
         .invoke_handler(tauri::generate_handler![
+            agents::agy_plugin,
+            agents::set_agy_plugin,
             create_session,
             write_session,
             resize_session,
+            use_session_size,
             close_session,
             terminal_status,
+            live_terminals,
+            test_machine,
+            tailnet_machines,
+            machine_key_setup,
+            web_push,
+            window_typed,
+            machine_ssh,
+            set_machine_ssh,
+            ssh_keys,
+            connect_machine,
             session_usage,
             stop_port_process,
             watch_sessions,
@@ -829,7 +1254,18 @@ pub fn run() {
             terminal_cwd,
             update_app_menu,
             check_daemon,
+            web_start,
+            web_get_cert,
+            report_window,
+            web_stop,
+            web_status,
+            web_link_start,
+            web_link_here,
+            web_link_confirm,
+            web_link_cancel,
+            web_unlink,
             restart_daemon,
+            hand_off_daemon,
             default_shell,
             home_dir,
             dir_exists,
@@ -840,17 +1276,32 @@ pub fn run() {
             notify,
             open_url,
             clipboard_files,
+            copy_text,
             read_note,
+            read_markdown,
             write_note,
             git::git_info,
             git::worktree_info,
             git::list_worktrees,
             git::branches,
             git::fetch_remote,
+            git::branch_states,
+            git::github_url,
+            git::delete_merged_branch,
+            git::update_base,
+            git::fetch_pull,
             git::create_worktree,
             git::remove_worktree,
             git::create_folder,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_, event| {
+            #[cfg(unix)]
+            if let tauri::RunEvent::Exit = event {
+                web::stop();
+            }
+            #[cfg(not(unix))]
+            let _ = event;
+        });
 }

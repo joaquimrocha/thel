@@ -1,0 +1,26 @@
+/** What to do about a failed connection to another machine, from what ssh
+ * (or thel there) printed, or null when the message says it already. */
+export function sshHint(error: string): string | null {
+  const e = error.toLowerCase();
+  if (e.includes("remote host identification has changed"))
+    return "The other computer's host key changed since you last logged in. If you did not reinstall it, someone may be in between; check before you trust it.";
+  if (e.includes("agent refused operation") || /-sk\b|security key|confirm user presence/.test(e))
+    return "Your key needs a touch or a confirmation, which thel can't ask for. Press SSH setup to give thel a key of its own.";
+  if (e.includes("host key verification failed"))
+    return "ssh does not know this computer yet. Set up key in SSH setup asks you to trust it, or log in once with ssh.";
+  if (e.includes("permission denied"))
+    return "The other computer did not accept a key without a prompt. Press SSH setup to pick your key or give thel one.";
+  if (e.includes("could not resolve hostname"))
+    return "ssh can't find this host name. Check it, or pick the computer from your tailnet.";
+  if (e.includes("connection refused"))
+    return "SSH logins are off on the other computer, or its SSH server listens on another port: set it in SSH setup. On a Mac: System Settings > General > Sharing > Remote Login.";
+  if (/timed out|no route to host|network is unreachable/.test(e))
+    return "The other computer can't be reached. Is it awake, and on the same network or tailnet?";
+  if (/thel: (command )?not found|command not found: thel/.test(e))
+    return "thel is not installed on the other computer, or not in ~/.local/bin, /opt/homebrew/bin, /usr/local/bin or /Applications.";
+  if (e.includes("nothing came in over ssh"))
+    return "ssh starts thel there through your login shell. Look in its startup files (~/.bashrc, ~/.zshenv, ~/.config/fish/config.fish) for a command that reads input, and run it only in an interactive shell.";
+  if (e.includes("daemon did not answer"))
+    return "thel's daemon on the other computer is stuck. Ending its `thel __daemon` process there lets the next connection start a fresh one, and ends the terminals it runs.";
+  return null;
+}

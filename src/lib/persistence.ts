@@ -7,10 +7,12 @@ import { load } from "@/lib/storeFile";
 import {
   useSessions,
   sessionTerminals,
+  withFreePorts,
   type SessionState,
   type LayoutNode,
   type Session,
   type Terminal,
+  type TabView,
 } from "@/store/sessions";
 import { useUI } from "@/store/ui";
 import { useNotes } from "@/store/notes";
@@ -59,6 +61,18 @@ interface PersistedTerminal {
   cwd?: string;
   zoom?: number;
   muted?: boolean;
+  view?: TabView;
+}
+
+// A saved view as this version knows it, or undefined.
+function restoreView(v: unknown): TabView | undefined {
+  const o = v as { kind?: unknown; scope?: unknown; path?: unknown; session?: unknown } | null;
+  if (o?.kind === "notes")
+    return { kind: "notes", scope: o.scope === "repo" || o.scope === "profile" ? o.scope : undefined };
+  if (o?.kind === "shortcuts") return { kind: o.kind };
+  if (o?.kind === "usage") return { kind: "usage", session: typeof o.session === "string" ? o.session : null };
+  if (o?.kind === "markdown" && typeof o.path === "string") return { kind: "markdown", path: o.path };
+  return undefined;
 }
 
 // Project a live terminal down to just its persisted fields, dropping runtime
@@ -75,6 +89,7 @@ export function toPersistedTerminal(t: Terminal): PersistedTerminal {
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,
+    view: t.view,
   };
 }
 
@@ -91,6 +106,8 @@ interface PersistedSession {
   repoRoot?: string;
   repoMain?: string;
   icon?: string;
+  port?: number;
+  machine?: string;
   groups?: PersistedGroup[];
   layout?: LayoutNode;
   activeGroupId?: string;
@@ -115,6 +132,7 @@ function restoreTerminal(t: PersistedTerminal): Terminal {
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,
+    view: restoreView(t.view),
   };
 }
 
@@ -128,11 +146,13 @@ function restoreSession(s: PersistedSession): Session {
         activeTerminalId: s.activeTerminalId,
       },
     ]
-  ).map((g) => ({
-    id: g.id,
-    activeTerminalId: g.activeTerminalId,
-    terminals: g.terminals.map(restoreTerminal),
-  }));
+  ).map((g) => {
+    // A view tab of a kind this build doesn't know would come back as a
+    // terminal with no command.
+    const terminals = g.terminals.map(restoreTerminal).filter((t, i) => t.view || !g.terminals[i].view);
+    const active = terminals.some((t) => t.id === g.activeTerminalId) ? g.activeTerminalId : terminals[0]?.id;
+    return { id: g.id, activeTerminalId: active, terminals };
+  });
   // Use the saved split tree, or build a left-to-right row from the panes for
   // layouts saved before splits existed.
   const layout: LayoutNode =
@@ -151,6 +171,8 @@ function restoreSession(s: PersistedSession): Session {
     repoRoot: s.repoRoot,
     repoMain: s.repoMain,
     icon: s.icon,
+    port: s.port,
+    machine: s.machine,
     groups,
     layout,
     activeGroupId: s.activeGroupId ?? groups[0].id,
@@ -165,6 +187,8 @@ function persistSession(s: Session): PersistedSession {
     repoRoot: s.repoRoot,
     repoMain: s.repoMain,
     icon: s.icon,
+    port: s.port,
+    machine: s.machine,
     layout: s.layout,
     activeGroupId: s.activeGroupId,
     groups: s.groups.map((g) => ({
@@ -197,7 +221,7 @@ export async function hydrateSessions(): Promise<void> {
     if (!raw?.sessions?.length) return;
     useSessions.setState({
       activeSessionId: raw.activeSessionId,
-      sessions: raw.sessions.map(restoreSession),
+      sessions: withFreePorts(raw.sessions.map(restoreSession)),
     });
   } catch (e) {
     console.error("failed to restore layout", e);
@@ -297,12 +321,54 @@ function clonePersisted(sessions: Session[]): PersistedLayout {
       repoRoot: s.repoRoot,
       repoMain: s.repoMain,
       icon: s.icon,
+      machine: s.machine,
       layout: remapLayout(s.layout, groupIds),
       activeGroupId: groupIds.get(s.activeGroupId),
       groups,
     };
   });
   return { sessions: out, activeSessionId: out[0]?.id };
+}
+
+/** A terminal another profile has saved, with the names to show it by. */
+export interface SavedTerminal {
+  id: string;
+  session: string;
+  title: string;
+}
+
+/** The terminals another profile has saved. Its window may be closed while its
+ * terminals keep running in the daemon. Empty when the file can't be read. */
+export async function savedTerminals(profileId: string): Promise<SavedTerminal[]> {
+  try {
+    const store = await load(layoutFileFor(profileId), { autoSave: false, defaults: {} });
+    const raw = await store.get<PersistedLayout>(KEY);
+    return (raw?.sessions ?? []).flatMap((s) =>
+      (s.groups?.flatMap((g) => g.terminals) ?? s.terminals ?? []).filter((t) => !t.view).map((t) => ({
+        id: t.id,
+        session: s.name,
+        title: t.title,
+      })),
+    );
+  } catch {
+    return [];
+  }
+}
+
+/** Another profile's saved sessions, each with the folders it was
+ * started in. Empty when the file can't be read. */
+export async function savedSessionDirs(profileId: string): Promise<{ name: string; dirs: string[] }[]> {
+  try {
+    const store = await load(layoutFileFor(profileId), { autoSave: false, defaults: {} });
+    const raw = await store.get<PersistedLayout>(KEY);
+    return (raw?.sessions ?? []).map((s) => ({
+      name: s.name,
+      dirs: [s.cwd, s.repoRoot, ...(s.groups?.flatMap((g) => g.terminals) ?? s.terminals ?? []).map((t) => t.cwd)]
+        .filter((d): d is string => !!d),
+    }));
+  } catch {
+    return [];
+  }
 }
 
 /** Copy this window's current session layout into another profile's file. */

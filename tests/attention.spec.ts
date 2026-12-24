@@ -217,4 +217,175 @@ test("a session that notifies moves to the top when the setting is on", async ({
   await page.keyboard.press("Escape");
   await emitTerminal(page, middleTerminal!, "\x1b]9;second\x07");
   await expect(rows.first()).toHaveAttribute("data-row-id", order[1]!);
+  // It slides up from where it was, and so does the one it passed.
+  await expect(rows.first()).toHaveCSS("transition", /transform 0\.3s/);
+  await expect(rows.nth(1)).toHaveCSS("transition", /transform 0\.3s/);
+});
+
+test("the visual bell flashes the terminal only when turned on", async ({ page }) => {
+  await gotoApp(page);
+  await createSession(page);
+  const id = (await page.getByTestId("terminal-tab").first().getAttribute("data-tab-id"))!;
+  await waitTerminalListener(page, id);
+  // The flash lasts 200ms, so count the animations it starts.
+  await page.evaluate(() => {
+    const el = document.querySelector("[data-bell-flash]") as HTMLElement;
+    const animate = el.animate.bind(el);
+    (window as unknown as { flashes: number }).flashes = 0;
+    el.animate = (...args) => {
+      (window as unknown as { flashes: number }).flashes++;
+      return animate(...args);
+    };
+  });
+  const flashes = () => page.evaluate(() => (window as unknown as { flashes: number }).flashes);
+
+  await emitTerminal(page, id, "\x07");
+  await page.waitForTimeout(100);
+  expect(await flashes()).toBe(0);
+
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Terminal" }).click();
+  await page.getByText("Flash the terminal on a bell").click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await emitTerminal(page, id, "\x07");
+  await expect.poll(flashes).toBe(1);
+});
+
+test("a notification plays the chime, at the volume set, unless turned off", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __chimes: number[] };
+    w.__chimes = [];
+    // The volume of each chime started, from the gain it goes through.
+    const connect = AudioNode.prototype.connect;
+    AudioBufferSourceNode.prototype.start = function (this: AudioBufferSourceNode & { __gain?: number }) {
+      w.__chimes.push(Math.round((this.__gain ?? -1) * 100) / 100);
+    };
+    AudioNode.prototype.connect = function (this: AudioNode, to: AudioNode, ...rest: number[]) {
+      if (this instanceof AudioBufferSourceNode && to instanceof GainNode)
+        (this as AudioBufferSourceNode & { __gain?: number }).__gain = to.gain.value;
+      return (connect as (...a: unknown[]) => AudioNode).call(this, to, ...rest);
+    } as typeof connect;
+  });
+  const chimes = () => page.evaluate(() => (window as unknown as { __chimes: number[] }).__chimes);
+  await gotoApp(page);
+  await createSession(page);
+  const background = await page.getByTestId("terminal-tab").first().getAttribute("data-tab-id");
+  await engageActiveTerminal(page);
+  await createSession(page);
+  await waitTerminalListener(page, background!);
+
+  await emitTerminal(page, background!, "\x1b]9;first\x07");
+  await expect.poll(chimes).toEqual([0.6]);
+
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Notifications" }).click();
+  await page.getByText("Play a chime for each notification").click();
+  await expect(page.getByLabel("Chime volume")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  // Past the gap that folds a burst into one chime.
+  await page.waitForTimeout(2100);
+  await emitTerminal(page, background!, "\x1b]9;second\x07");
+  await page.waitForTimeout(300);
+  expect(await chimes()).toEqual([0.6]);
+});
+
+test("a question and a bell play the attention chime, also right after another chime", async ({ page }) => {
+  await page.addInitScript(() => {
+    const w = window as unknown as { __played: string[] };
+    w.__played = [];
+    const names = new WeakMap<ArrayBuffer, string>();
+    const sounds = new WeakMap<AudioBuffer, string>();
+    const read = Response.prototype.arrayBuffer;
+    Response.prototype.arrayBuffer = async function () {
+      const data = await read.call(this);
+      names.set(data, this.url.includes("chime-attention") ? "attention" : "done");
+      return data;
+    };
+    const decode = AudioContext.prototype.decodeAudioData;
+    AudioContext.prototype.decodeAudioData = async function (data: ArrayBuffer) {
+      const name = names.get(data)!;
+      const sound = await decode.call(this, data);
+      sounds.set(sound, name);
+      return sound;
+    };
+    AudioBufferSourceNode.prototype.start = function () {
+      w.__played.push(sounds.get(this.buffer!)!);
+    };
+  });
+  const played = () => page.evaluate(() => (window as unknown as { __played: string[] }).__played.slice().sort());
+  await gotoApp(page);
+  await createSession(page);
+  const background = (await page.getByTestId("terminal-tab").first().getAttribute("data-tab-id"))!;
+  await engageActiveTerminal(page);
+  await createSession(page);
+  await waitTerminalListener(page, background);
+
+  await emitTerminal(page, background, "\x07");
+  await expect.poll(played).toEqual(["attention"]);
+  await page.waitForTimeout(2100);
+  await page.evaluate((id) => {
+    const mock = (window as unknown as { __TAURI_INTERNALS__: { __agentNotifyById: (i: string, e: string, m: string) => void } })
+      .__TAURI_INTERNALS__;
+    mock.__agentNotifyById(id, "finished", "");
+    mock.__agentNotifyById(id, "asking", "Needs permission");
+    mock.__agentNotifyById(id, "asking", "Asks a question");
+  }, background);
+  await expect.poll(played).toEqual(["attention", "attention", "done"]);
+  // The second question came too soon after the first to play again.
+  await page.waitForTimeout(300);
+  expect(await played()).toHaveLength(3);
+
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Notifications" }).click();
+  const preview = page.getByRole("button", { name: "Play the chime for questions and bells" });
+  await preview.click();
+  await preview.click();
+  await expect.poll(async () => (await played()).length).toBe(5);
+});
+
+test("an agent's hooks tell a finished turn from a question", async ({ page }) => {
+  const hook = (id: string, event: string, message: string) =>
+    page.evaluate(
+      ([i, e, m]) =>
+        (
+          window as unknown as {
+            __TAURI_INTERNALS__: { __agentNotifyById: (id: string, event: string, message: string) => boolean };
+          }
+        ).__TAURI_INTERNALS__.__agentNotifyById(i, e, m),
+      [id, event, message] as const,
+    );
+  await gotoApp(page);
+  const id = await createBackgroundSession(page);
+  await hook(id, "asking", "Asks a question");
+  await hook(id, "finished", "Finished");
+  await expect(firstSessionDot(page)).toBeVisible();
+  await page.getByRole("button", { name: "Notifications" }).click();
+  const list = page.getByRole("dialog");
+  await expect(list.getByText("Asks a question")).toBeVisible();
+  await expect(list.getByText("Finished")).toBeVisible();
+});
+
+test("the window tells the page what a tab that wants attention asks", async ({ page }) => {
+  await gotoApp(page);
+  const id = await createBackgroundSession(page);
+  await page.evaluate(
+    (i) =>
+      (window as unknown as { __TAURI_INTERNALS__: { __agentNotifyById: (id: string, event: string, message: string) => boolean } }).__TAURI_INTERNALS__.__agentNotifyById(
+        i,
+        "asking",
+        "Needs permission for Bash",
+      ),
+    id,
+  );
+  type Tab = { id: string; asks?: { text: string; at: number } };
+  const asks = () =>
+    page.evaluate(
+      (i) =>
+        (window as unknown as { __MOCK__: { windowReport?: { sessions: { groups: { tabs: Tab[] }[] }[] } } }).__MOCK__.windowReport?.sessions
+          .flatMap((s) => s.groups.flatMap((g) => g.tabs))
+          .find((t) => t.id === i)?.asks?.text,
+      id,
+    );
+  await expect.poll(asks).toBe("Needs permission for Bash");
 });

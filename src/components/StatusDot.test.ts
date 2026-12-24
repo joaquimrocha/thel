@@ -60,3 +60,17 @@ describe("a muted terminal doesn't pulse", () => {
     expect(sessionDotState(s)).toBe("busy");
   });
 });
+
+describe("a restored terminal nothing has started yet", () => {
+  test("is dormant, and so is a session of only such terminals", () => {
+    expect(terminalDotState(term("t1", { dormant: true }))).toBe("dormant");
+    expect(sessionDotState(session([term("t1", { dormant: true })]))).toBe("dormant");
+  });
+
+  test("leaves the session to its started terminals", () => {
+    const s = session([term("t1", { dormant: true }), term("t2", { idle: true })]);
+    expect(sessionDotState(s)).toBe("idle");
+    const busy = session([term("t1", { dormant: true }), term("t2", { busy: true })]);
+    expect(sessionDotState(busy)).toBe("busy");
+  });
+});

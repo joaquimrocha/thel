@@ -14,6 +14,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+/// The longest `thel session wait`, in seconds: a day.
+pub const MAX_WAIT: u64 = 24 * 60 * 60;
+
 /// What the CLI asks the daemon for.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(tag = "op", rename_all = "snake_case")]
@@ -37,6 +40,11 @@ pub enum Request {
         terminal: String,
         data: Vec<u8>,
     },
+    /// The text on `terminal`'s screen, or its last `lines` lines.
+    Read { terminal: String, lines: Option<usize> },
+    /// Waits until `terminal` has printed nothing for `idle` seconds, or has
+    /// ended. Fails after `timeout` seconds.
+    Wait { terminal: String, idle: u64, timeout: u64 },
     /// Read the notes of `session` (an id or a name, by default the
     /// caller's), or change them when `edit` is set.
     Note {
@@ -228,6 +236,11 @@ impl Request {
             Request::New { cwd, .. } | Request::Terminal { cwd, .. } if !Path::new(cwd).is_absolute() => {
                 Err(format!("the directory {} is not an absolute path", shown(cwd)))
             }
+            // A wait holds a daemon thread, and for a sandboxed caller one of
+            // its few connections.
+            Request::Wait { idle, timeout, .. } if *idle > MAX_WAIT || *timeout > MAX_WAIT => {
+                Err(format!("--idle and --timeout take at most {MAX_WAIT} seconds"))
+            }
             _ => Ok(()),
         }
     }
@@ -258,6 +271,9 @@ pub struct Reply {
     pub sessions: Vec<Listed>,
     /// The notes a Note request read. An edit leaves them out.
     pub note: Option<String>,
+    /// What a Read or Wait request prints: the screen text, or how the wait
+    /// ended.
+    pub output: Option<String>,
 }
 
 /// A session as `thel session list` shows it.
@@ -274,6 +290,20 @@ pub struct Listed {
 pub struct ListedTerminal {
     pub id: String,
     pub state: TerminalState,
+    /// The title its program set. None for one that ended, and for one whose
+    /// title a sandboxed caller needs a yes to see.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// A command runs in it on top of the shell or CMD it was started with, so
+    /// this stays false for one that runs only its CMD, such as an agent.
+    #[serde(default)]
+    pub busy: bool,
+}
+
+impl ListedTerminal {
+    fn new(id: &str, state: TerminalState) -> Self {
+        Self { id: id.into(), state, title: None, busy: false }
+    }
 }
 
 /// Whether a listed terminal runs.
@@ -308,7 +338,8 @@ pub struct Approval {
     pub caller_session: Option<String>,
     /// What it asks for, in words.
     pub summary: String,
-    /// The terminal a SendKeys or Close request acts on, for the GUI to name.
+    /// The terminal a SendKeys, Read, Wait or Close request acts on, for the
+    /// GUI to name.
     pub target: Option<String>,
     /// How the prompt names the session showing `target` (see session_label).
     pub target_session: Option<String>,
@@ -350,11 +381,13 @@ pub fn describe(req: &Request, session: &str) -> String {
         Request::Terminal { cwd, command, .. } => {
             format!("open a terminal running {} in {}, in {session}", cmd(command), shown(cwd))
         }
-        Request::List { all: true } => "list every session and its terminals".into(),
+        Request::List { all: true } => "list every session and its terminals, with their titles".into(),
         Request::List { all: false } => "list the sessions".into(),
         Request::SendKeys { terminal, data } => {
             format!("type into terminal {}: {}", shown(terminal), shown_bytes(data))
         }
+        Request::Read { terminal, .. } => format!("read the screen of terminal {}", shown(terminal)),
+        Request::Wait { terminal, .. } => format!("watch terminal {} until it goes quiet", shown(terminal)),
         Request::Note { edit, .. } => match edit {
             None => format!("read the notes of {session}"),
             Some(NoteEdit::Set { text }) if text.is_empty() => format!("clear the notes of {session}"),
@@ -524,7 +557,8 @@ fn name_in(cwd: &str, home: Option<&Path>) -> String {
     path.file_name().map_or_else(|| cwd.to_string(), |n| n.to_string_lossy().into_owned())
 }
 
-/// Every session the windows report plus the ones still waiting for one.
+/// Every session the windows report plus the ones still waiting for one. The
+/// terminals' titles and whether they are busy are left for the daemon to add.
 pub fn list<'a>(dir: &Directory, alive: &HashSet<String>, adopts: impl IntoIterator<Item = &'a Adopt>) -> Vec<Listed> {
     let state = |id: &str| if alive.contains(id) { TerminalState::Running } else { TerminalState::Exited };
     let mut out: Vec<Listed> = dir
@@ -536,13 +570,13 @@ pub fn list<'a>(dir: &Directory, alive: &HashSet<String>, adopts: impl IntoItera
             terminals: s
                 .terminals
                 .iter()
-                .map(|t| ListedTerminal { id: t.clone(), state: state(t) })
+                .map(|t| ListedTerminal::new(t, state(t)))
                 .collect(),
         })
         .collect();
     for a in adopts {
         let state = if alive.contains(&a.terminal) { TerminalState::Starting } else { TerminalState::Exited };
-        let t = ListedTerminal { id: a.terminal.clone(), state };
+        let t = ListedTerminal::new(&a.terminal, state);
         match &a.place {
             Place::Session { id } => match out.iter_mut().find(|l| l.id.as_deref() == Some(id)) {
                 Some(l) => l.terminals.push(t),
@@ -622,7 +656,7 @@ Commands:
   terminal [-t SESSION] [-c DIR] [-- CMD [ARG...]]
         Open a terminal in SESSION, an id or a name (default: this terminal's
         session). Prints the terminal's id.
-  list [-a] [--json]
+  list [-a]
         List the sessions and their terminals. A sandboxed caller sees only
         its own session and those it started; -a asks to see all of them.
   note [-t SESSION] [-w | -a [TEXT...]]
@@ -641,11 +675,33 @@ Commands:
         M-<char>. Control characters in text are dropped; -l sends every KEY
         as it is, with no key names. Put -- before a first KEY that starts
         with -.
+  read -t TERMINAL [-n LINES]
+        Print the text on a terminal's screen, or its last LINES lines, which
+        reach back at most one screen into the scrollback.
+  wait -t TERMINAL [--idle SECS] [--timeout SECS]
+        Wait until a terminal has printed nothing for SECS (default 5), or
+        has ended. Prints `idle` or `exited [CODE]`. Fails after --timeout
+        (default 600). Both take at most a day.
+
+Every command takes --json, before any KEY, TEXT or CMD, and then prints:
+  new, terminal  {\"terminal\": ID}
+  list           [{\"id\", \"name\",
+                   \"terminals\": [{\"id\", \"state\", \"title\", \"busy\"}]}]
+  read           {\"text\": SCREEN}
+  wait           {\"state\": \"idle\"} or {\"state\": \"exited\", \"code\": CODE}
+  note           {\"note\": NOTES}, or {} after -w or -a
+  the others     {}
+CODE is null when it is not known. title is null for a terminal that ended,
+and for a sandboxed caller's list without -a, for any but its own. busy is
+true while a shell runs a command, and false in a terminal that runs only the
+CMD it was started with, such as an agent; use wait for those. Errors stay plain text on stderr, with a
+nonzero exit code.
 
 Example:
-  id=$(thel session new -n tests -- npm test --watch)
-  thel session send-keys -t \"$id\" q
-  thel session note -a \"- [ ] fix the flaky login test\"
+  id=$(thel session new -n reviewer -- codex)
+  thel session send-keys -t \"$id\" \"review the diff on this branch\" Enter
+  thel session wait -t \"$id\" --idle 10
+  thel session read -t \"$id\" -n 80
 ";
 
 /// `path` with its `.` and `..` parts folded away without reading the
@@ -692,7 +748,7 @@ fn parse(
                 tail.extend(it.by_ref().cloned());
                 break;
             }
-            "-n" | "-c" | "-t" => {
+            "-n" | "-c" | "-t" | "--idle" | "--timeout" => {
                 let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
                 opts.insert(a.as_str(), v.clone());
             }
@@ -713,14 +769,16 @@ fn parse(
     let takes: &[&str] = match sub.as_str() {
         "new" => &["-n", "-c"],
         "terminal" => &["-t", "-c"],
-        "list" => &["-a", "--json"],
+        "list" => &["-a"],
         "send-keys" => &["-t", "-l"],
+        "read" => &["-t", "-n"],
+        "wait" => &["-t", "--idle", "--timeout"],
         "note" => &["-t", "-w", "-a"],
         "close" | "close-session" => &["-t"],
         "help" | "-h" | "--help" => return Ok(Parsed::Help),
         other => return Err(format!("unknown command {other}")),
     };
-    if let Some(bad) = opts.keys().chain(flags.iter()).find(|o| !takes.contains(o)) {
+    if let Some(bad) = opts.keys().chain(flags.iter()).find(|o| **o != "--json" && !takes.contains(o)) {
         return Err(format!("{sub} takes no {bad}"));
     }
     // `cwd` is empty when the CLI can't read its own.
@@ -752,6 +810,16 @@ fn parse(
             terminal: opts.get("-t").cloned().ok_or("send-keys needs -t TERMINAL")?,
             data: keys(&tail, flags.contains("-l")),
         },
+        "read" | "wait" if !tail.is_empty() => return Err(format!("unexpected argument {}", tail[0])),
+        "read" => Request::Read {
+            terminal: opts.get("-t").cloned().ok_or("read needs -t TERMINAL")?,
+            lines: opts.get("-n").map(|n| positive("-n", n)).transpose()?,
+        },
+        "wait" => Request::Wait {
+            terminal: opts.get("-t").cloned().ok_or("wait needs -t TERMINAL")?,
+            idle: opts.get("--idle").map_or(Ok(5), |n| positive("--idle", n))?,
+            timeout: opts.get("--timeout").map_or(Ok(600), |n| positive("--timeout", n))?,
+        },
         "note" => {
             let edit = match (flags.contains("-w"), flags.contains("-a")) {
                 (true, true) => return Err("note takes -w or -a, not both".into()),
@@ -774,6 +842,14 @@ fn parse(
         _ => unreachable!("takes already turned away the rest"),
     };
     Ok(Parsed::Ask { req, json: flags.contains("--json") })
+}
+
+/// `value` of option `opt` as a whole number above zero.
+fn positive<T: std::str::FromStr + PartialOrd + Default>(opt: &str, value: &str) -> Result<T, String> {
+    match value.parse::<T>() {
+        Ok(n) if n > T::default() => Ok(n),
+        _ => Err(format!("{opt} needs a whole number above 0")),
+    }
 }
 
 /// Runs `thel session ARGS...` and returns the process exit code.
@@ -811,20 +887,47 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("thel session: {e}");
         return 1;
     }
+    if json {
+        println!("{:#}", to_json(&req, &reply));
+        return 0;
+    }
     if let Some(t) = reply.terminal {
         println!("{t}");
     }
     if let Some(note) = reply.note {
         print!("{note}");
     }
+    if let Some(output) = reply.output {
+        print!("{output}");
+    }
     if matches!(req, Request::List { .. }) {
-        if json {
-            println!("{}", serde_json::to_string_pretty(&reply.sessions).unwrap_or_default());
-        } else {
-            print!("{}", format_list(&reply.sessions));
-        }
+        print!("{}", format_list(&reply.sessions));
     }
     0
+}
+
+/// What `--json` prints for the `reply` to `req`: an empty object for a
+/// request that has nothing to tell.
+fn to_json(req: &Request, reply: &Reply) -> serde_json::Value {
+    use serde_json::json;
+    match req {
+        Request::New { .. } | Request::Terminal { .. } => json!({ "terminal": reply.terminal }),
+        Request::List { .. } => json!(reply.sessions),
+        Request::Read { .. } => json!({ "text": reply.output }),
+        Request::Wait { .. } => {
+            let mut words = reply.output.as_deref().unwrap_or_default().split_whitespace();
+            match words.next() {
+                Some("exited") => {
+                    json!({ "state": "exited", "code": words.next().and_then(|c| c.parse::<i64>().ok()) })
+                }
+                state => json!({ "state": state }),
+            }
+        }
+        Request::Note { edit: None, .. } => json!({ "note": reply.note }),
+        Request::Note { .. } | Request::SendKeys { .. } | Request::Close { .. } | Request::CloseSession { .. } => {
+            json!({})
+        }
+    }
 }
 
 /// `thel session list` for people: each session, then its terminals indented.
@@ -911,7 +1014,6 @@ mod tests {
         assert_eq!(note(&["note", "-w", "-a"]).unwrap_err(), "note takes -w or -a, not both");
         assert_eq!(note(&["note", "-w", "text"]).unwrap_err(), "note -w reads stdin; use -a to pass TEXT");
         assert_eq!(note(&["note", "stray"]).unwrap_err(), "unexpected argument stray");
-        assert_eq!(note(&["note", "--json"]).unwrap_err(), "note takes no --json");
         // A plain read never touches stdin.
         assert!(parse(&args(&["note", "-t", "api"]), "/w", no_stdin).is_ok());
     }
@@ -1054,6 +1156,39 @@ mod tests {
     }
 
     #[test]
+    fn every_command_prints_json() {
+        let json = |a: &[&str], reply: Reply| match parse(&args(a), "/w", no_stdin).unwrap() {
+            Parsed::Ask { req, json: true } => to_json(&req, &reply).to_string(),
+            other => panic!("{other:?}"),
+        };
+        let started = || Reply { terminal: Some("t1".into()), ..Reply::default() };
+        let printed = |s: &str| Reply { output: Some(s.into()), ..Reply::default() };
+        assert_eq!(json(&["new", "--json", "--", "ls"], started()), r#"{"terminal":"t1"}"#);
+        assert_eq!(json(&["terminal", "--json"], started()), r#"{"terminal":"t1"}"#);
+        assert_eq!(json(&["list", "--json"], Reply::default()), "[]");
+        assert_eq!(json(&["read", "-t", "t1", "--json"], printed("a\n\"b\"\n")), r#"{"text":"a\n\"b\"\n"}"#);
+        let wait = ["wait", "-t", "t1", "--json"];
+        assert_eq!(json(&wait, printed("idle\n")), r#"{"state":"idle"}"#);
+        let ended: serde_json::Value = serde_json::from_str(&json(&wait, printed("exited 3\n"))).unwrap();
+        assert_eq!(ended, serde_json::json!({ "state": "exited", "code": 3 }));
+        let unknown: serde_json::Value = serde_json::from_str(&json(&wait, printed("exited\n"))).unwrap();
+        assert_eq!(unknown, serde_json::json!({ "state": "exited", "code": null }));
+        let note = Reply { note: Some("- [ ] x\n".into()), ..Reply::default() };
+        assert_eq!(json(&["note", "--json"], note), r#"{"note":"- [ ] x\n"}"#);
+        assert_eq!(json(&["note", "--json", "-a", "x"], Reply::default()), "{}");
+        assert_eq!(json(&["send-keys", "--json", "-t", "t1", "Enter"], Reply::default()), "{}");
+        assert_eq!(json(&["close", "--json", "-t", "t1"], Reply::default()), "{}");
+        assert_eq!(json(&["close-session", "--json"], Reply::default()), "{}");
+        // After the first KEY it is text to type.
+        let Parsed::Ask { req: Request::SendKeys { data, .. }, json: false } =
+            parse(&args(&["send-keys", "-t", "t1", "ls ", "--json"]), "/w", no_stdin).unwrap()
+        else {
+            panic!("keys")
+        };
+        assert_eq!(data, b"ls --json");
+    }
+
+    #[test]
     fn types_keys_and_strips_control_characters_from_text() {
         assert_eq!(keys(&args(&["make test", "Enter"]), false), b"make test\r");
         assert_eq!(keys(&args(&["C-c", "C-D", "M-x", "Up"]), false), b"\x03\x04\x1bx\x1b[A");
@@ -1161,6 +1296,39 @@ mod tests {
         );
         let r = Request::Note { session: None, edit: Some(NoteEdit::Set { text: String::new() }) };
         assert_eq!(describe(&r, "session \"api\""), "clear the notes of session \"api\"");
+    }
+
+    #[test]
+    fn parses_read_and_wait() {
+        let ask = |a: &[&str]| match parse(&args(a), "/w", no_stdin) {
+            Ok(Parsed::Ask { req, .. }) => Ok(req),
+            Ok(other) => panic!("{other:?}"),
+            Err(e) => Err(e),
+        };
+        assert_eq!(ask(&["read", "-t", "t1"]).unwrap(), Request::Read { terminal: "t1".into(), lines: None });
+        assert_eq!(ask(&["read", "-t", "t1", "-n", "80"]).unwrap(), Request::Read { terminal: "t1".into(), lines: Some(80) });
+        assert_eq!(ask(&["read"]).unwrap_err(), "read needs -t TERMINAL");
+        assert_eq!(ask(&["read", "-t", "t1", "-n", "0"]).unwrap_err(), "-n needs a whole number above 0");
+        assert_eq!(ask(&["read", "-t", "t1", "x"]).unwrap_err(), "unexpected argument x");
+        assert_eq!(ask(&["wait", "-t", "t1"]).unwrap(), Request::Wait { terminal: "t1".into(), idle: 5, timeout: 600 });
+        assert_eq!(
+            ask(&["wait", "-t", "t1", "--idle", "10", "--timeout", "60"]).unwrap(),
+            Request::Wait { terminal: "t1".into(), idle: 10, timeout: 60 }
+        );
+        assert_eq!(ask(&["wait", "-t", "t1", "--idle", "-1"]).unwrap_err(), "--idle needs a whole number above 0");
+        assert_eq!(ask(&["wait", "-t", "t1", "-n", "3"]).unwrap_err(), "wait takes no -n");
+        let long = Request::Wait { terminal: "t1".into(), idle: 5, timeout: MAX_WAIT + 1 };
+        assert_eq!(long.check().unwrap_err(), "--idle and --timeout take at most 86400 seconds");
+        assert!(Request::Wait { terminal: "t1".into(), idle: MAX_WAIT, timeout: MAX_WAIT }.check().is_ok());
+        assert_eq!(ask(&["send-keys", "-t", "t1", "--idle", "3"]).unwrap_err(), "send-keys takes no --idle");
+    }
+
+    #[test]
+    fn describes_read_and_wait_for_the_prompt() {
+        let r = Request::Read { terminal: "t1".into(), lines: Some(5) };
+        assert_eq!(describe(&r, ""), "read the screen of terminal t1");
+        let r = Request::Wait { terminal: "t1\u{202e}x".into(), idle: 5, timeout: 60 };
+        assert_eq!(describe(&r, ""), "watch terminal \"t1\\u{202e}x\" until it goes quiet");
     }
 
     #[test]

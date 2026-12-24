@@ -1,7 +1,8 @@
 # `thel session`
 
 `thel session` lets a program running in a thel terminal open sessions and
-terminals, list them, type into them, close them and edit their notes. It is
+terminals, list them, type into them, read them, wait on them, close them and
+edit their notes. It is
 meant for coding agents and scripts: an agent can start a dev server in its
 own session, or a test watcher beside itself, and you see it in the sidebar
 like any other session.
@@ -9,8 +10,10 @@ like any other session.
 ```
 thel session new [-n NAME] [-c DIR] [-- CMD [ARG...]]
 thel session terminal [-t SESSION] [-c DIR] [-- CMD [ARG...]]
-thel session list [-a] [--json]
+thel session list [-a]
 thel session send-keys -t TERMINAL [-l] KEY...
+thel session read -t TERMINAL [-n LINES]
+thel session wait -t TERMINAL [--idle SECS] [--timeout SECS]
 thel session note [-t SESSION] [-w | -a [TEXT...]]
 thel session close -t TERMINAL
 thel session close-session [-t SESSION]
@@ -25,8 +28,10 @@ asking you.
 |---|---|
 | `new` | Opens a session with one terminal running CMD (default: `$SHELL`) in DIR (default: the current directory). The name defaults to DIR's last component, or `~` for your home folder. Prints the terminal's id. |
 | `terminal` | Opens a terminal in SESSION, given as an id or a unique name. Without `-t`, the caller's own session. Prints the terminal's id. |
-| `list` | Lists sessions and their terminals: `running`, `exited`, or `starting` (no window has shown it yet). `-a` shows every session to a sandboxed caller, which otherwise sees only its own session and those it started. `--json` for scripts. |
+| `list` | Lists sessions and their terminals: `running`, `exited`, or `starting` (no window has shown it yet). `-a` shows every session to a sandboxed caller, which otherwise sees only its own session and those it started. |
 | `send-keys` | Types into a terminal. Each KEY is text or a key name: `Enter`, `Tab`, `Escape`, `BSpace`, `Space`, `Up`, `Down`, `Left`, `Right`, `Home`, `End`, `C-<letter>`, `M-<char>`. |
+| `read` | Prints the text on a terminal's screen, trailing blank lines left out. `-n` prints the last LINES lines instead, which reach back at most one screen into the scrollback. |
+| `wait` | Waits until a terminal has printed nothing for `--idle` seconds (default 5), or has ended. Prints `idle`, or `exited` and the exit code. Fails after `--timeout` seconds (default 600). Both take at most a day. |
 | `close` | Closes a terminal, as its tab's close button does. Always asks you first. |
 | `close-session` | Closes SESSION (an id or a unique name; without `-t`, the caller's own session) with all its terminals and its notes, as the sidebar's Close session does. Always asks you first, and needs a thel window open. |
 | `note` | Prints the notes of SESSION (an id or a unique name; without `-t`, the caller's own session). `-w` replaces them with stdin, and an empty stdin clears them. `-a` adds TEXT, or stdin when there is no TEXT, as new lines at the end. |
@@ -34,12 +39,49 @@ asking you.
 `send-keys` drops control characters from text, so an argument can't carry its
 own escape sequences. `-l` sends every KEY as it is and turns key names off.
 
+Every command takes `--json`, for agents and scripts. It goes before any KEY,
+TEXT or CMD, since what follows the first of those is taken as it is.
+
+| Command | Prints with `--json` |
+|---|---|
+| `new`, `terminal` | `{"terminal": ID}` |
+| `list` | `[{"id", "name", "terminals": [{"id", "state", "title", "busy"}]}]`; a session's `id` is null until a window shows it |
+| `read` | `{"text": SCREEN}` |
+| `wait` | `{"state": "idle"}`, or `{"state": "exited", "code": CODE}` with a null CODE when it is not known |
+| `note` | `{"note": NOTES}`, or `{}` after `-w` or `-a` |
+| `send-keys`, `close`, `close-session` | `{}` |
+
+`busy` is true while a shell runs a command. A terminal that runs only the CMD
+it was started with, such as `new -- codex`, always reads false; use `wait`
+for it.
+
+A `title` is what the program set, or null once the terminal ended. A
+sandboxed caller's list has only its own terminal's title, since a title can
+show what a program works on; `list -a`, which asks you, has them all.
+
+Errors stay plain text on stderr, with a nonzero exit code.
+
 New terminals open in the background: the window adds them without switching
 away from what you are looking at.
 
 A note change shows up at once in an open notes panel. If you were typing in
 that panel in the same moment, `-w` replaces what you typed, and `-a` adds
 its lines after it.
+
+`send-keys`, `wait` and `read` together let one program drive another, such
+as an agent asking a second agent for a review. They work with any program
+that runs in a terminal, so nothing is specific to one agent:
+
+```sh
+id=$(thel session new -n reviewer -- codex)
+thel session send-keys -t "$id" "review the diff on this branch" Enter
+thel session wait -t "$id" --idle 10
+thel session read -t "$id" -n 80
+```
+
+`wait` knows only that the terminal went quiet, not why: an agent that stops
+to ask a question looks the same as one that is done. Pick an `--idle` longer
+than the pauses the program makes while it works.
 
 ```sh
 thel session note -a "- [ ] fix the flaky login test"
@@ -98,7 +140,9 @@ and a check of the caller's uid). On top of that, `thel session`:
   this way comes back as a plain shell when thel restores it, so a yes runs
   the command once. A sandboxed caller's list shows its own session and those
   it started without asking; `list -a`, for the rest, asks. Reading notes
-  asks too, since they can hold anything you wrote.
+  asks too, since they can hold anything you wrote. So do `read` and `wait`
+  of any terminal but the caller's own, since a screen can show anything.
+  That includes terminals the caller started: they run outside its sandbox.
 - **Asks you before closing anything.** `close` and `close-session` wait for
   your yes whoever asks, sandboxed or not, even a program you allowed
   everything, unless you allowed its session for an hour and the close is in

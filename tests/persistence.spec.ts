@@ -84,3 +84,35 @@ test("Escape cancels an in-progress rename", async ({ page }) => {
     page.locator('[title="Double-click to rename"]', { hasText: "Discarded" }),
   ).toHaveCount(0);
 });
+
+test("a saved view tab this build does not know is left out", async ({ page }) => {
+  await page.addInitScript(() => {
+    const t = (id: string, extra = {}) => ({ id, title: id, command: "bash", args: [], ...extra });
+    localStorage.setItem(
+      "__store__thel-layout.json",
+      JSON.stringify({
+        layout: {
+          activeSessionId: "s0",
+          sessions: [
+            {
+              id: "s0",
+              name: "app",
+              groups: [
+                {
+                  id: "g0",
+                  activeTerminalId: "later",
+                  terminals: [t("shell"), t("later", { command: "", view: { kind: "from-a-later-build" } })],
+                },
+              ],
+              layout: { t: "leaf", group: "g0" },
+              activeGroupId: "g0",
+            },
+          ],
+        },
+      }),
+    );
+  });
+  await gotoApp(page);
+  await expect(page.locator('[data-tab-id="shell"]')).toBeVisible();
+  await expect(page.locator('[data-tab-id="later"]')).toHaveCount(0);
+});

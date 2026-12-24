@@ -15,7 +15,7 @@ describe("findHints", () => {
   it("finds URLs and paths in reading order, without a URL's own path", () => {
     const hints = findHints(
       ["see https://example.com/a/b.ts, and src/app.ts:12", "nothing here", "/etc/hosts"].map(
-        (t, row) => ({ row, parts: [t] }),
+        (t, row) => ({ row, parts: [t], cols: [0] }),
       ),
       3,
     );
@@ -29,15 +29,15 @@ describe("findHints", () => {
   });
 
   it("finds a link across the rows it wraps over, on the row it starts", () => {
-    const hints = findHints([{ row: 1, parts: ["go to https://exa", "mple.com/x now"] }], 3);
+    const hints = findHints([{ row: 1, parts: ["go to https://exa", "mple.com/x now"], cols: [0, 0] }], 3);
     expect(hints.map((h) => [h.row, h.col, h.text])).toEqual([[1, 6, "https://example.com/x"]]);
   });
 
   it("labels a link from above the screen at the top, and skips one below it", () => {
     const hints = findHints(
       [
-        { row: -1, parts: ["https://exa", "mple.com/up"] },
-        { row: 1, parts: ["see ", "https://example.com/down"] },
+        { row: -1, parts: ["https://exa", "mple.com/up"], cols: [0, 0] },
+        { row: 1, parts: ["see ", "https://example.com/down"], cols: [0, 0] },
       ],
       2,
     );
@@ -48,7 +48,7 @@ describe("findHints", () => {
 describe("findHints with more matches than labels", () => {
   it("leaves out the matches it has no label for", () => {
     const row = Array.from({ length: 1000 }, (_, i) => `src/f${i}.ts`).join(" ");
-    const hints = findHints([{ row: 0, parts: [row] }], 1);
+    const hints = findHints([{ row: 0, parts: [row], cols: [0] }], 1);
     expect(hints.length).toBe(hintLabels(1000).length);
     expect(hints.every((h) => typeof h.label === "string")).toBe(true);
   });

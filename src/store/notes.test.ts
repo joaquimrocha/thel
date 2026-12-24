@@ -4,7 +4,13 @@ if (typeof window === "undefined") {
 
 import { test, expect, describe, beforeEach, afterEach, vi } from "vitest";
 import { invoke } from "@tauri-apps/api/core";
-import { useNotes } from "./notes";
+import { emit, listen } from "@tauri-apps/api/event";
+import { useNotes, repoNoteId, repoName, reposOf, startSharedNoteSync } from "./notes";
+
+vi.mock("@tauri-apps/api/event", () => ({
+  emit: vi.fn(async () => {}),
+  listen: vi.fn(async () => () => {}),
+}));
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (cmd: string, args: Record<string, unknown>) => {
@@ -201,5 +207,56 @@ describe("useNotes store", () => {
   test("loadNote leaves a failed read unset so it can retry", async () => {
     await useNotes.getState().loadNote("s-error");
     expect(useNotes.getState().notes["s-error"]).toBeUndefined();
+  });
+});
+
+describe("repo notes", () => {
+  test("a repo's note id is stable, distinct, and a valid note id", () => {
+    const id = repoNoteId("/work/thel");
+    expect(id).toBe(repoNoteId("/work/thel"));
+    expect(id).not.toBe(repoNoteId("/work/thel2"));
+    expect(id).toMatch(/^repo-[0-9a-f]{16}$/);
+  });
+
+  test("each repo once, through its first session", () => {
+    const repos = reposOf([
+      { id: "a", repoMain: "/w/thel" },
+      { id: "b" },
+      { id: "c", repoMain: "/w/thel" },
+      { id: "d", repoMain: "/w/web" },
+    ]);
+    expect(repos.map((r) => [r.name, r.via.id])).toEqual([
+      ["thel", "a"],
+      ["web", "d"],
+    ]);
+    expect(repos[0].noteId).toBe(repoNoteId("/w/thel"));
+  });
+
+  test("a repo's name is its folder", () => {
+    expect(repoName("/work/thel/")).toBe("thel");
+    expect(repoName("C:\\src\\thel")).toBe("thel");
+  });
+});
+
+describe("shared notes", () => {
+  test("a saved repo note reaches other windows, and theirs replaces it here", async () => {
+    vi.useFakeTimers();
+    useNotes.getState().setNote("repo-1", "mine");
+    await vi.advanceTimersByTimeAsync(500);
+    const [event, saved] = vi.mocked(emit).mock.calls.at(-1)!;
+    expect(saved).toMatchObject({ id: "repo-1", text: "mine" });
+
+    await startSharedNoteSync();
+    const take = vi.mocked(listen).mock.calls.at(-1)![1] as (e: { payload: unknown }) => void;
+    expect(vi.mocked(listen).mock.calls.at(-1)![0]).toBe(event);
+    take({ payload: { ...(saved as object), text: "ignored: from this window" } });
+    expect(useNotes.getState().notes["repo-1"]).toBe("mine");
+    take({ payload: { id: "repo-1", text: "theirs", from: "other" } });
+    expect(useNotes.getState().notes["repo-1"]).toBe("theirs");
+  });
+
+  test("a blank shared note is deleted only if no window wrote it since", () => {
+    useNotes.getState().removeNote("profile-p");
+    expect(invoke).toHaveBeenCalledWith("write_note", { sessionId: "profile-p", text: "", base: "" });
   });
 });

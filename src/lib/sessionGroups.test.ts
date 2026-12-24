@@ -6,6 +6,10 @@ import {
   sessionNameInGroup,
   sessionsInDisplayOrder,
   raisedToTop,
+  isInactive,
+  inactiveItems,
+  LOOSE_INACTIVE,
+  sectionGroupKey,
 } from "./sessionGroups";
 
 function session(id: string, repo: Partial<Pick<Session, "repoMain" | "repoRoot">> = {}): Session {
@@ -105,6 +109,34 @@ describe("sessionsInDisplayOrder", () => {
     ).toEqual(["a1", "a2", "plain", "b1"]);
   });
 
+  it("shows inactive sessions in their group and at the end, only while open", () => {
+    const live = (id: string, repoMain?: string): Session => ({
+      ...session(id, { repoMain }),
+      groups: [{ id: "g", terminals: [{ id: `${id}-t`, title: "", command: "sh", args: [] }] }],
+    });
+    const sessions = [a1, live("a3", "/work/thel"), plain, live("p2"), a2];
+    const order = (open: string[], grouping = true) =>
+      sessionsInDisplayOrder(sessions, grouping, [], { activeId: "a2", open }).map((s) => s.id);
+    expect(isInactive(a1, null)).toBe(true);
+    const ended = { id: "e", title: "", command: "sh", args: [], exited: true };
+    expect(isInactive({ ...a1, groups: [{ id: "g", terminals: [ended] }] }, null)).toBe(true);
+    expect(isInactive({ ...a1, groups: [{ id: "g", terminals: [{ ...ended, attention: true }] }] }, null)).toBe(false);
+    expect(order([])).toEqual(["a3", "a2", "p2"]);
+    expect(order(["/work/thel"])).toEqual(["a3", "a2", "a1", "p2"]);
+    expect(order(["/work/thel", LOOSE_INACTIVE])).toEqual(["a3", "a2", "a1", "p2", "plain"]);
+    expect(order([LOOSE_INACTIVE])).toEqual(["a3", "a2", "p2", "plain"]);
+    expect(order([LOOSE_INACTIVE, sectionGroupKey("/work/thel")])).toEqual(["a3", "a2", "p2", "a1", "plain"]);
+    expect(order([], false)).toEqual(["a3", "p2", "a2"]);
+    expect(order([LOOSE_INACTIVE], false)).toEqual(["a3", "p2", "a2", "a1", "plain"]);
+    const b2 = session("b2", { repoMain: "/work/other" });
+    const idle = (s: Session) => isInactive(s, "a2");
+    expect(
+      inactiveItems(sidebarItems([...sessions, b2]), idle).map((it) =>
+        it.t === "group" ? `${it.group.name}(${it.group.sessions.map((s) => s.id).join(",")})` : it.session.id,
+      ),
+    ).toEqual(["thel(a1)", "plain", "other(b2)"]);
+  });
+
   it("skips a folded group's sessions", () => {
     expect(
       sessionsInDisplayOrder([a1, b1, plain, a2], true, ["/work/thel"]).map(
@@ -151,9 +183,9 @@ describe("raisedToTop", () => {
     expect(ids(raisedToTop([b, a1, c, a2], "a2", true))).toEqual(["a2", "a1", "b", "c"]);
   });
 
-  it("leaves the session the user is in where it is, with its repo group", () => {
+  it("leaves the session the user is in where it is, but not its repo group", () => {
     const list = [b, a1, c, a2];
-    expect(raisedToTop(list, "a2", true, "a1")).toBe(list);
+    expect(ids(raisedToTop(list, "a2", true, "a1"))).toEqual(["a2", "a1", "b", "c"]);
     expect(raisedToTop(list, "a2", false, "a2")).toBe(list);
     expect(ids(raisedToTop(list, "a2", false, "a1"))).toEqual(["a2", "b", "a1", "c"]);
   });

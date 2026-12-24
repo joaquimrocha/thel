@@ -7,6 +7,7 @@ import {
   Check,
   Plus,
   FolderGit2,
+  NotebookText,
   Settings,
   Users,
 } from "lucide-react";
@@ -14,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { useSessions } from "@/store/sessions";
 import { useProfiles } from "@/store/profiles";
 import { useUI } from "@/store/ui";
+import { showNotes } from "@/lib/views";
 import { ActionTooltip } from "@/components/ActionTooltip";
 import {
   DropdownMenu,
@@ -24,6 +26,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Logo } from "@/components/Logo";
 import { SvgIcon } from "@/components/SvgIcon";
+import { DevicesButton } from "@/components/RemoteDevices";
 
 // Custom titlebar (the OS one is disabled via decorations:false). The bar is a
 // drag region; the window controls and the profile menu sit on top and stay
@@ -50,6 +53,7 @@ export function Titlebar() {
       style={color ? { borderBottomColor: color } : undefined}
     >
       <ProfileMenu />
+      <DevicesButton />
       {/* Centered on the window regardless of the side widths. pointer-events-none
           lets a drag started here fall through to the bar. */}
       {name && (
@@ -108,6 +112,8 @@ export function ProfileMenu({ withName = true }: { withName?: boolean }) {
   const showName =
     withName && (profiles.length > 1 || currentName !== "Default");
   const switchProfile = useProfiles((s) => s.switchProfile);
+  // Notes show beside a session, so there is nowhere for them without one.
+  const activeSessionId = useSessions((s) => s.activeSessionId);
   // Open state lives in the UI store so a global shortcut can toggle it.
   const open = useUI((s) => s.profileMenuOpen);
   const setOpen = useUI((s) => s.setProfileMenuOpen);
@@ -188,6 +194,17 @@ export function ProfileMenu({ withName = true }: { withName?: boolean }) {
           <Plus className="size-3.5 shrink-0" /> New profile
         </DropdownMenuItem>
         <DropdownMenuSeparator />
+        <DropdownMenuItem
+          disabled={!activeSessionId}
+          // Deferred past the menu's close, which would take the focus back
+          // from the notes.
+          onSelect={() =>
+            setTimeout(() => activeSessionId && showNotes(activeSessionId, undefined, "profile"), 0)
+          }
+          className="justify-start"
+        >
+          <NotebookText className="size-3.5 shrink-0" /> Profile notes
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => openSettings()} className="justify-start">
           <Settings className="size-3.5 shrink-0" /> Settings
         </DropdownMenuItem>
