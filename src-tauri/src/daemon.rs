@@ -1073,6 +1073,12 @@ fn is_focus_report(data: &[u8]) -> bool {
     matches!(data, b"\x1b[I" | b"\x1b[O")
 }
 
+/// Whether `data`, from a client, is the user's typing: neither a terminal's
+/// reply to a program's query nor a focus change, which come with no key.
+pub(crate) fn is_typing(data: &[u8]) -> bool {
+    !is_reply(data) && !is_focus_report(data)
+}
+
 /// Whether `data` is only a terminal's replies to a program's queries: status
 /// and cursor reports (CSI ... n/R), device attributes (CSI ? or > ... c),
 /// mode reports (CSI ... $y), keyboard flags (CSI ? ... u), window reports
@@ -5596,6 +5602,16 @@ mod tests {
         }
         attached.input(b"typed\n").unwrap();
         until("the typing", || printed(&d, "t").contains("typed"));
+    }
+
+    #[test]
+    fn typing_is_neither_a_reply_nor_a_focus_change() {
+        for keys in [&b"ls\r"[..], b"\x1b[A", b"\x1b[1;5A", b"\x03", b"\x1b[<0;10;5M"] {
+            assert!(is_typing(keys), "{keys:?}");
+        }
+        for not in [&b"\x1b[I"[..], b"\x1b[O", b"\x1b[12;40R", b"\x1b[?1;2c", b"\x1b]11;rgb:0/0/0\x1b\\"] {
+            assert!(!is_typing(not), "{not:?}");
+        }
     }
 
     #[test]

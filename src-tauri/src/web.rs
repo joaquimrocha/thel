@@ -50,6 +50,9 @@ use tokio::task::JoinHandle;
 
 use crate::daemon::{self, AttachEvent};
 
+#[path = "webpush.rs"]
+mod push;
+
 /// Looks up a file of the built frontend by its path, without the leading
 /// slash: its bytes and MIME type.
 pub type Assets = Box<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
@@ -161,6 +164,9 @@ struct Device {
     key_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     passkey: Option<Passkey>,
+    /// Where its browser takes notifications, once the page turned them on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    push: Option<push::Subscription>,
 }
 
 /// A device's passkey (WebAuthn, ES256 only).
@@ -187,13 +193,22 @@ fn connected(id: &str) -> bool {
     open || SEEN.lock().as_ref().and_then(|s| s.get(id)).is_some_and(|t| t.elapsed() < CONNECTED_WITHIN)
 }
 
-/// Counts one of a device's terminals as open while it lives.
-struct Open(String);
+/// Each device's open terminals on the page, by device and terminal.
+static ATTACHED: Mutex<Option<std::collections::HashMap<(String, String), usize>>> = Mutex::new(None);
+
+fn attached(device: &str, terminal: &str) -> bool {
+    ATTACHED.lock().as_ref().and_then(|a| a.get(&(device.to_string(), terminal.to_string())).copied()).unwrap_or(0) > 0
+}
+
+/// Counts a device's terminal as open while it lives.
+struct Open(String, String);
 
 impl Open {
-    fn new(id: &str) -> Open {
-        *OPEN.lock().get_or_insert_with(Default::default).entry(id.to_string()).or_default() += 1;
-        Open(id.to_string())
+    fn new(device: &str, terminal: &str) -> Open {
+        *OPEN.lock().get_or_insert_with(Default::default).entry(device.to_string()).or_default() += 1;
+        let key = (device.to_string(), terminal.to_string());
+        *ATTACHED.lock().get_or_insert_with(Default::default).entry(key).or_default() += 1;
+        Open(device.to_string(), terminal.to_string())
     }
 }
 
@@ -201,6 +216,15 @@ impl Drop for Open {
     fn drop(&mut self) {
         if let Some(n) = OPEN.lock().as_mut().and_then(|o| o.get_mut(&self.0)) {
             *n -= 1;
+        }
+        let key = (self.0.clone(), self.1.clone());
+        if let Some(a) = ATTACHED.lock().as_mut() {
+            if let Some(n) = a.get_mut(&key) {
+                *n -= 1;
+                if *n == 0 {
+                    a.remove(&key);
+                }
+            }
         }
     }
 }
@@ -330,6 +354,10 @@ async fn launch(assets: Assets, notify: Notify, dir: PathBuf, notes: PathBuf) ->
         }
     };
     *DEVICES.lock() = load_devices(&dir)?;
+    *VAPID.lock() = push::Vapid::in_dir(&dir, |path, data| write_private(&dir, path, data))
+        .map(Arc::new)
+        .inspect_err(|e| eprintln!("[thel] no notifications for the page: {e}"))
+        .ok();
     let bind = |ip: IpAddr| async move {
         let addr = SocketAddr::new(ip, port);
         TcpListener::bind(addr).await.map_err(|e| format!("can't listen on {addr}: {e}"))
@@ -443,6 +471,7 @@ pub async fn stop_and_wait() {
 const STOP_WITHIN: Duration = Duration::from_secs(3);
 
 fn halt() -> Vec<JoinHandle<()>> {
+    end_driving(|_| true);
     *LAST_ERROR.lock() = None;
     *LINKING.lock() = None;
     SESSIONS.lock().clear();
@@ -564,6 +593,7 @@ pub fn link_confirm(code: &str) -> Result<(), String> {
         node: ask.node.clone(),
         key_hash: if ask.passkey.is_some() { String::new() } else { sha256_hex(&key) },
         passkey: ask.passkey.clone(),
+        push: None,
     };
     if device.passkey.is_some() {
         add_session(&key, &device.id, &device.node);
@@ -1279,6 +1309,7 @@ fn router(state: Arc<Shared>) -> Router {
         .route("/action", axum::routing::post(page_action))
         .route("/attach/{id}", get(attach))
         .route("/notes/{session}", get(session_note))
+        .route("/push", get(push_status).post(push_on).delete(push_off))
         .route("/lock", axum::routing::post(lock))
         .route(
             "/upload/{session}/{terminal}",
@@ -1425,6 +1456,7 @@ async fn lock(State(s): State<Arc<Shared>>, axum::Extension(caller): axum::Exten
         SESSIONS.lock().remove(hash);
         s.stop.send_modify(|_| {});
     }
+    end_driving(|id| id == caller.0);
     StatusCode::NO_CONTENT
 }
 
@@ -2173,7 +2205,7 @@ async fn bridge(mut socket: WebSocket, id: String, size: Size, mut stop: watch::
     if let Some(why) = cut_off(&stop, &caller) {
         return end(socket, End::Error(why.into())).await;
     }
-    let _open = Open::new(&caller.0);
+    let _open = Open::new(&caller.0, &id);
     // The machine comes from the window, never the page, which so picks no SSH host.
     let machine = WINDOWS.lock().as_ref().and_then(|w| machine_of(w.values(), &id));
     let mut attached = match blocking(move || daemon::attach(machine.as_deref(), &id, size.cols, size.rows)).await {
@@ -2229,7 +2261,7 @@ async fn bridge(mut socket: WebSocket, id: String, size: Size, mut stop: watch::
             }
             msg = socket.recv() => {
                 heard = Instant::now();
-                if !forward(msg, &attached).await {
+                if !forward(msg, &attached, &caller.0).await {
                     break;
                 }
             }
@@ -2239,20 +2271,187 @@ async fn bridge(mut socket: WebSocket, id: String, size: Size, mut stop: watch::
 
 /// Passes one message from the page to the terminal. False once the page is
 /// gone or the daemon stops taking input.
-async fn forward(msg: Option<Result<Message, axum::Error>>, attached: &Arc<Mutex<daemon::Attached>>) -> bool {
+async fn forward(msg: Option<Result<Message, axum::Error>>, attached: &Arc<Mutex<daemon::Attached>>, device: &str) -> bool {
     let a = attached.clone();
     match msg {
-        Some(Ok(Message::Binary(b))) => blocking(move || a.lock().input(&b).map_err(|e| e.to_string())).await.is_ok(),
+        Some(Ok(Message::Binary(b))) => {
+            if daemon::is_typing(&b) {
+                drove(Driver::Device(device.to_string()));
+            }
+            blocking(move || a.lock().input(&b).map_err(|e| e.to_string())).await.is_ok()
+        }
         Some(Ok(Message::Text(t))) => {
             if let Ok(r) = serde_json::from_str::<Size>(&t) {
                 let _ = blocking(move || a.lock().resize(r.cols, r.rows).map_err(|e| e.to_string())).await;
             } else if serde_json::from_str::<Claim>(&t).is_ok_and(|c| c.r#use) {
+                drove(Driver::Device(device.to_string()));
                 let _ = blocking(move || a.lock().use_size().map_err(|e| e.to_string())).await;
             }
             true
         }
         Some(Ok(Message::Close(_))) | Some(Err(_)) | None => false,
         Some(Ok(_)) => true,
+    }
+}
+
+/// thel's key for the page's notifications, once browser access started.
+static VAPID: Mutex<Option<Arc<push::Vapid>>> = Mutex::new(None);
+
+/// Where the user types: a thel window, or a linked device's page.
+#[derive(Clone, PartialEq, Debug)]
+enum Driver {
+    Window,
+    Device(String),
+}
+
+/// Who typed into a terminal last, when, and when the windows last heard
+/// that a device drives.
+struct Drive {
+    by: Driver,
+    at: Instant,
+    told: Instant,
+}
+
+static DRIVER: Mutex<Option<Drive>> = Mutex::new(None);
+
+/// How long a device keeps getting notifications after it last typed,
+/// unless a window or another device types first.
+const DRIVES_FOR: Duration = Duration::from_secs(15 * 60);
+
+// How often the windows hear again that a device still drives, which moves
+// its end along. Each keystroke would be an event to every window.
+const RETELL_DRIVING: Duration = Duration::from_secs(60);
+
+/// Notes that `by` typed into a terminal. The windows hear when a device
+/// starts or keeps driving, as an end time in milliseconds since the epoch,
+/// and 0 once a window takes over: while a device drives, a terminal on
+/// screen in a focused window still notifies.
+fn drove(by: Driver) {
+    let now = Instant::now();
+    let tell = {
+        let mut drive = DRIVER.lock();
+        let was = drive.take();
+        let tell = match (&by, &was) {
+            (Driver::Device(_), Some(w)) if w.by == by && w.told.elapsed() < RETELL_DRIVING => None,
+            (Driver::Device(_), _) => Some(now_ms() + DRIVES_FOR.as_millis() as u64),
+            (Driver::Window, Some(w)) if w.by != Driver::Window => Some(0),
+            (Driver::Window, _) => None,
+        };
+        let told = if tell.is_some() { now } else { was.map_or(now, |w| w.told) };
+        *drive = Some(Drive { by, at: now, told });
+        tell
+    };
+    if let Some(until) = tell {
+        if let Some(r) = RUNNING.lock().as_ref() {
+            (r.state.notify)(None, "page-driving", serde_json::json!({ "until": until }));
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The device that drives, if one does, as `drive` tells.
+fn driving(drive: Option<&Drive>) -> Option<String> {
+    match drive? {
+        Drive { by: Driver::Device(id), at, .. } if at.elapsed() < DRIVES_FOR => Some(id.clone()),
+        _ => None,
+    }
+}
+
+/// The user typed into a terminal in a thel window.
+pub fn window_typed() {
+    drove(Driver::Window);
+}
+
+/// Ends a device's drive when `ends` says so of its id: it gets no more
+/// notifications, and the windows hear it.
+fn end_driving(ends: impl Fn(&str) -> bool) {
+    let ended = {
+        let mut drive = DRIVER.lock();
+        let ends = matches!(drive.as_ref(), Some(Drive { by: Driver::Device(id), .. }) if ends(id));
+        if ends {
+            *drive = None;
+        }
+        ends
+    };
+    if let (true, Some(r)) = (ended, RUNNING.lock().as_ref()) {
+        (r.state.notify)(None, "page-driving", serde_json::json!({ "until": 0 }));
+    }
+}
+
+/// Sends a notification to the device that drives, when one does and its
+/// page turned notifications on. `terminal` is the tab it is about, which
+/// the notification opens. Returns at once; the push goes in the background.
+pub fn push_notification(title: &str, body: &str, terminal: &str) {
+    let Some(id) = driving(DRIVER.lock().as_ref()) else { return };
+    // The device shows that terminal already, with its own banner for others.
+    if attached(&id, terminal) {
+        return;
+    }
+    let Some(sub) = DEVICES.lock().iter().find(|d| d.id == id).and_then(|d| d.push.clone()) else { return };
+    let Some(vapid) = VAPID.lock().clone() else { return };
+    // A push carries at most 4 KB, of which JSON may double what it quotes.
+    let cut = |s: &str, max: usize| {
+        let mut out = String::new();
+        for c in s.chars().filter(|c| !c.is_control()) {
+            if out.len() + c.len_utf8() > max {
+                break;
+            }
+            out.push(c);
+        }
+        out
+    };
+    let payload = serde_json::json!({ "title": cut(title, 300), "body": cut(body, 1200), "terminal": cut(terminal, 100) }).to_string();
+    std::thread::spawn(move || match push::send(&vapid, &sub, payload.as_bytes()) {
+        Ok(push::Sent::Ok) => {}
+        Ok(push::Sent::Gone) => {
+            let _ = set_push(&id, None);
+        }
+        Err(e) => eprintln!("[thel] a notification to a linked device failed: {e}"),
+    });
+}
+
+/// Sets or clears device `id`'s push subscription, and saves it.
+fn set_push(id: &str, sub: Option<push::Subscription>) -> Result<(), String> {
+    let running = RUNNING.lock();
+    let mut devices = DEVICES.lock();
+    let mut next = devices.clone();
+    let device = next.iter_mut().find(|d| d.id == id).ok_or("This device is no longer linked.")?;
+    device.push = sub;
+    // Tests call the routes with no server running, so nothing to save to.
+    if let Some(r) = running.as_ref() {
+        save_devices(&r.dir, &next)?;
+    }
+    *devices = next;
+    Ok(())
+}
+
+/// The key the page subscribes with, and whether this device gets
+/// notifications.
+async fn push_status(axum::Extension(caller): axum::Extension<Caller>) -> Response {
+    let Some(vapid) = VAPID.lock().clone() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "thel can't send notifications: it has no key for them.").into_response();
+    };
+    let on = DEVICES.lock().iter().any(|d| d.id == caller.0 && d.push.is_some());
+    Json(serde_json::json!({ "key": base64url(&vapid.public()), "on": on })).into_response()
+}
+
+async fn push_on(axum::Extension(caller): axum::Extension<Caller>, Json(sub): Json<push::Subscription>) -> Response {
+    if let Err(e) = sub.check() {
+        return (StatusCode::BAD_REQUEST, e).into_response();
+    }
+    match set_push(&caller.0, Some(sub)) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    }
+}
+
+async fn push_off(axum::Extension(caller): axum::Extension<Caller>) -> Response {
+    match set_push(&caller.0, None) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     }
 }
 
@@ -2492,6 +2691,66 @@ mod tests {
     }
 
     #[test]
+    fn the_device_that_typed_last_drives_for_15_minutes() {
+        let drive = |by: Driver, ago: u64| Drive { by, at: Instant::now() - Duration::from_secs(ago), told: Instant::now() };
+        assert_eq!(driving(Some(&drive(Driver::Device("phone".into()), 0))).as_deref(), Some("phone"));
+        assert_eq!(driving(Some(&drive(Driver::Device("phone".into()), 14 * 60))).as_deref(), Some("phone"));
+        assert_eq!(driving(Some(&drive(Driver::Device("phone".into()), 15 * 60))), None);
+        assert_eq!(driving(Some(&drive(Driver::Window, 0))), None);
+        assert_eq!(driving(None), None);
+
+        let _one = LINK_TESTS.lock();
+        drove(Driver::Device("phone".into()));
+        assert_eq!(driving(DRIVER.lock().as_ref()).as_deref(), Some("phone"));
+        window_typed();
+        assert_eq!(driving(DRIVER.lock().as_ref()), None);
+        drove(Driver::Device("tablet".into()));
+        assert_eq!(driving(DRIVER.lock().as_ref()).as_deref(), Some("tablet"));
+        // Locking the phone's page ends only the phone's drive.
+        end_driving(|id| id == "phone");
+        assert_eq!(driving(DRIVER.lock().as_ref()).as_deref(), Some("tablet"));
+        end_driving(|id| id == "tablet");
+        assert_eq!(driving(DRIVER.lock().as_ref()), None);
+    }
+
+    #[test]
+    fn a_device_turns_its_notifications_on_and_off() {
+        let _one = LINK_TESTS.lock();
+        let dir = crate::session::TestDir::new("thel-push");
+        *VAPID.lock() = Some(Arc::new(push::Vapid::in_dir(&dir.0, |p, b| std::fs::write(p, b).map_err(|e| e.to_string())).unwrap()));
+        let app = router(shared());
+        DEVICES.lock().push(Device {
+            id: "dev-push".into(),
+            name: "phone".into(),
+            linked: 0,
+            node: "nPUSH".into(),
+            key_hash: sha256_hex("push-key"),
+            passkey: None,
+            push: None,
+        });
+        let push_of = || DEVICES.lock().iter().find(|d| d.id == "dev-push").and_then(|d| d.push.clone());
+        let phone = device("nPUSH");
+        rt().block_on(async {
+            let (status, body) = call(&app, "GET", "/api/push", &phone, Some("push-key"), "").await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(body.contains(r#""on":false"#) && body.contains(r#""key":"B"#), "{body}");
+            let sub = |endpoint: &str| format!(r#"{{"endpoint":"{endpoint}","p256dh":"04{}","auth":"{}"}}"#, "11".repeat(64), "22".repeat(16));
+            let bad = call(&app, "POST", "/api/push", &phone, Some("push-key"), &sub("https://evil.example/x")).await;
+            assert_eq!(bad.0, StatusCode::BAD_REQUEST);
+            assert_eq!(push_of(), None);
+            let ok = call(&app, "POST", "/api/push", &phone, Some("push-key"), &sub("https://fcm.googleapis.com/fcm/send/x")).await;
+            assert_eq!(ok.0, StatusCode::NO_CONTENT);
+            assert_eq!(push_of().unwrap().endpoint, "https://fcm.googleapis.com/fcm/send/x");
+            assert!(call(&app, "GET", "/api/push", &phone, Some("push-key"), "").await.1.contains(r#""on":true"#));
+            assert_eq!(call(&app, "DELETE", "/api/push", &phone, Some("push-key"), "").await.0, StatusCode::NO_CONTENT);
+            assert_eq!(push_of(), None);
+            assert_eq!(call(&app, "POST", "/api/push", &phone, None, &sub("https://fcm.googleapis.com/x")).await.0, StatusCode::UNAUTHORIZED);
+        });
+        DEVICES.lock().retain(|d| d.id != "dev-push");
+        let _ = std::fs::remove_dir_all(&dir.0);
+    }
+
+    #[test]
     fn every_api_call_needs_a_key_linked_from_where_it_comes() {
         let _one = LINK_TESTS.lock();
         let app = router(shared());
@@ -2502,6 +2761,7 @@ mod tests {
             node: node.into(),
             key_hash: sha256_hex(key),
             passkey: None,
+            push: None,
         };
         DEVICES.lock().extend([linked("dev-routes", "nROUTES", "routes-key"), linked("dev-here", HERE_NODE, "here-key")]);
         let routes = [
@@ -2650,7 +2910,7 @@ mod tests {
             assert!(is_connected(), "an API call counts");
             let id = status().devices.into_iter().find(|d| d.name == "Firefox on this computer").unwrap().id;
             SEEN.lock().as_mut().unwrap().remove(&id);
-            let open = Open::new(&id);
+            let open = Open::new(&id, "t1");
             assert!(is_connected(), "an open terminal counts");
             drop(open);
             assert!(!is_connected());
@@ -3197,6 +3457,7 @@ cpF5GGk/CWThBpsX3Mb+lK3O7/0XbO2hIQ==
                 node: "nHTTP".into(),
                 key_hash: String::new(),
                 passkey: Some(Passkey { id: "c0ffee".into(), point: "04".into() }),
+                push: None,
             });
             assert_eq!(call(&app, "POST", "/unlock", &device("nHTTP"), None, "").await.0, StatusCode::CONFLICT);
         });
