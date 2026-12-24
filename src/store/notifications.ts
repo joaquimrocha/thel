@@ -3,6 +3,7 @@ import { useSessions, sessionTerminals, terminalDisplayTitle } from "./sessions"
 import { usePrefs } from "./prefs";
 import { systemNotify } from "@/lib/systemNotify";
 import { appFocused } from "@/lib/focus";
+import { pushToPage } from "@/lib/pageDriving";
 import { raisedToTop } from "@/lib/sessionGroups";
 import { playChime } from "@/lib/chime";
 
@@ -147,6 +148,7 @@ export function notify(
       // Mirror to the OS only when the app isn't focused and desktop
       // notifications are enabled; otherwise the in-app dot/panel is enough.
       // Pass the target so a click jumps to this terminal.
+      pushToPage(`${s.name} › ${title}`, kindLabel(kind, detail), terminalId);
       if (!appFocused() && p.notifyDesktop) {
         systemNotify(`${s.name} › ${title}`, kindLabel(kind, detail), {
           sessionId: s.id,

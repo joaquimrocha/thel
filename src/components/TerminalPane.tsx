@@ -42,6 +42,7 @@ import {
   AGENT_QUIET_MS,
   type TerminalActivity,
 } from "@/lib/termActivity";
+import { noteWindowTyped, pageDriving } from "@/lib/pageDriving";
 import { appFocused, onFocusGained } from "@/lib/focus";
 import { isMac } from "@/lib/platform";
 import { findPaths, isMarkdown, linkRange, openPath, urlElsewhere, wrappedLine } from "@/lib/pathLinks";
@@ -467,7 +468,7 @@ export const TerminalPane = memo(function TerminalPane({
   const zoom = tab.zoom ?? defaultZoom;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
-  const watched = () => visibleRef.current && appFocused();
+  const watched = () => visibleRef.current && appFocused() && !pageDriving();
   // The shared notification state machine (replay gate, bell debounce, idle
   // "finished" alert, busy→working edge). Created in the mount effect and fed by
   // the session callbacks; the visibility/resize effects also reach it.
@@ -1152,6 +1153,7 @@ export const TerminalPane = memo(function TerminalPane({
       const fromKeys = typed && !wheeling && !/^\x1b\[(<|M)/.test(d);
       typed = false;
       if (!fromKeys) return;
+      noteWindowTyped();
       const peers = broadcastPeers(
         useSessions.getState().sessions,
         useUI.getState().broadcastSessionId,

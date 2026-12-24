@@ -158,6 +158,51 @@ const isRunning = (list: PageProfile[], id: string) =>
 const post = (path: string, body: unknown) =>
   api(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
+/** Why this browser can't get thel's notifications, or null when it can. */
+export function pushUnsupported(): string | null {
+  if (!window.isSecureContext) return "Notifications need HTTPS: turn on Use HTTPS in thel's Settings > Remote, then open the https:// address.";
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window))
+    return /iPhone|iPad|iPod/.test(navigator.userAgent)
+      ? "To get notifications on an iPhone, add this page to the Home Screen and open it from there."
+      : "This browser can't show notifications from the page.";
+  return null;
+}
+
+const hex = (b: ArrayBuffer | null) => [...new Uint8Array(b ?? new ArrayBuffer(0))].map((x) => x.toString(16).padStart(2, "0")).join("");
+
+/** Whether thel sends this device notifications. */
+export async function pushOn(): Promise<boolean> {
+  return ((await (await api("/api/push")).json()) as { on: boolean }).on;
+}
+
+/** Asks the browser for notifications and has thel send them to this
+ * device. Resolves to false when the user does not allow them. */
+export async function turnPushOn(): Promise<boolean> {
+  // Asked first: browsers allow the prompt only right after a tap.
+  if ((await Notification.requestPermission()) !== "granted") return false;
+  await navigator.serviceWorker.register("/sw.js");
+  const { key } = (await (await api("/api/push")).json()) as { key: string };
+  const appKey = Uint8Array.from(atob(key.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+  const { pushManager } = await navigator.serviceWorker.ready;
+  let sub = await pushManager.getSubscription();
+  // One made with another thel's key (another build serving this address) gets no pushes.
+  const sameKey = (k: ArrayBuffer | null | undefined) => !!k && hex(k) === hex(appKey.buffer);
+  if (sub && !sameKey(sub.options.applicationServerKey)) {
+    await sub.unsubscribe();
+    sub = null;
+  }
+  sub ??= await pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: appKey });
+  await post("/api/push", { endpoint: sub.endpoint, p256dh: hex(sub.getKey("p256dh")), auth: hex(sub.getKey("auth")) });
+  return true;
+}
+
+/** Stops thel's notifications to this device. */
+export async function turnPushOff(): Promise<void> {
+  await api("/api/push", { method: "DELETE" });
+  const reg = await navigator.serviceWorker?.getRegistration();
+  await (await reg?.pushManager.getSubscription())?.unsubscribe();
+}
+
 /** Polls until `done` holds for the profiles, or rejects with `failure`. */
 async function until(
   done: (l: PageProfile[]) => boolean,

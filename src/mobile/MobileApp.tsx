@@ -36,6 +36,7 @@ import { DesktopApp } from "./Desktop";
 import { AlertBanner, useTabAlert } from "./Alerts";
 import { Dot } from "./Dot";
 import { InstallHint } from "./Install";
+import { NotifyHint } from "./Notifications";
 import { NewSessionSheet } from "./NewSession";
 import {
   decoded,
@@ -595,6 +596,7 @@ function PhoneList({ page, where }: { page: ReturnType<typeof usePageSessions>; 
         {where.t === "top" && (
           <>
             <InstallHint />
+            <NotifyHint />
             <input
               type="search"
               value={query}

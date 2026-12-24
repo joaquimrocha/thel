@@ -451,6 +451,28 @@ async fn tailnet_machines() -> Result<Vec<()>, String> {
     Err("Tailscale lookups need the session daemon, which this platform lacks".into())
 }
 
+/// The user typed into a terminal in this window, which takes over from a
+/// browser page's device that drove (web::window_typed).
+#[tauri::command]
+fn window_typed() {
+    #[cfg(unix)]
+    web::window_typed();
+}
+
+/// Sends a notification thel shows to the browser page's device that
+/// drives, if one does (web::push_notification).
+#[cfg(unix)]
+#[tauri::command]
+fn web_push(title: String, body: String, terminal: String) {
+    web::push_notification(&title, &body, &terminal);
+}
+
+#[cfg(not(unix))]
+#[tauri::command]
+fn web_push(title: String, body: String, terminal: String) {
+    let _ = (title, body, terminal);
+}
+
 #[cfg(unix)]
 #[tauri::command]
 fn web_status() -> web::WebStatus {
@@ -1216,6 +1238,8 @@ pub fn run() {
             test_machine,
             tailnet_machines,
             machine_key_setup,
+            web_push,
+            window_typed,
             machine_ssh,
             set_machine_ssh,
             ssh_keys,
