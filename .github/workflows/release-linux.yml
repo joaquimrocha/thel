@@ -38,3 +38,13 @@ jobs:
           release: ${{ inputs.release }}
           path: ${{ steps.build.outputs.tarball }}
           name: ${{ steps.build.outputs.tarball }}
+
+      # Checked by the update a thel window runs on another machine.
+      - run: sha256sum "$TARBALL" > "$TARBALL.sha256"
+        env:
+          TARBALL: ${{ steps.build.outputs.tarball }}
+      - uses: ./.github/actions/attach-release-asset
+        with:
+          release: ${{ inputs.release }}
+          path: ${{ steps.build.outputs.tarball }}.sha256
+          name: ${{ steps.build.outputs.tarball }}.sha256
