@@ -310,6 +310,25 @@ test("the top of the page lists the tabs that need you, with what they ask", asy
   await expect(page).toHaveURL(/#\/t\/a$/);
 });
 
+test("a session on another machine shows with its machine, and its terminal opens", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.key", "k"));
+  const win = {
+    profile: { id: "p", name: "Default" },
+    profiles: [{ id: "p", name: "Default" }],
+    sessions: [{ id: "s1", name: "work", machine: "mac", group: null, layout: { t: "leaf", group: "g" }, groups: [{ id: "g", active: "m1", tabs: [{ id: "m1", name: "claude", state: "live" }] }] }],
+  };
+  await page.route("**/api/**", (r) => r.fulfill({ json: { windows: [win], running: [] } }));
+  await page.goto("/mobile.html");
+  const row = page.getByRole("button").filter({ hasText: "work" });
+  await expect(row.locator("[data-machine]")).toHaveText("mac");
+  await row.click();
+  const tab = page.getByRole("link").filter({ hasText: "claude" });
+  await expect(tab.getByRole("img", { name: "Not started" })).toHaveCount(0);
+  await tab.click();
+  await expect(page).toHaveURL(/#\/t\/m1$/);
+  await expect(page.getByRole("button", { name: "Send an image" })).toHaveCount(0);
+});
+
 test("a broken address shows the page's top instead of failing", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("thel.key", "k"));
   const win = {

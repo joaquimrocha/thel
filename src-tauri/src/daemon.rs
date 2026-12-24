@@ -4164,20 +4164,17 @@ const OLD_DAEMON: &str = "the thel daemon did not answer; it may predate `thel a
 
 /// The daemon's first frame after a command `thel attach` sent, which an
 /// old daemon never sends.
-fn first_frame(stream: &mut UnixStream) -> Result<(u8, Vec<u8>), String> {
-    stream.set_read_timeout(Some(ATTACH_REPLY_TIMEOUT)).map_err(|e| e.to_string())?;
-    let frame = read_frame(stream).map_err(|e| match e.kind() {
-        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => OLD_DAEMON.to_string(),
-        _ => "the thel daemon hung up".to_string(),
-    })?;
-    stream.set_read_timeout(None).map_err(|e| e.to_string())?;
-    Ok(frame)
+fn first_frame(fd: RawFd, r: &mut impl Read) -> Result<(u8, Vec<u8>), String> {
+    if !readable_within(fd, ATTACH_REPLY_TIMEOUT) {
+        return Err(OLD_DAEMON.into());
+    }
+    read_frame(r).map_err(|_| "the thel daemon hung up".to_string())
 }
 
 /// Every running tab, for `thel attach`. Never starts a daemon.
 pub fn terminals() -> Result<Vec<TerminalInfo>, String> {
     let mut stream = query_send(&Command::Terminals)?;
-    match first_frame(&mut stream)? {
+    match first_frame(stream.as_raw_fd(), &mut stream)? {
         (CONTROL, p) => match parse_json::<TerminalsReply>(&p) {
             Some(TerminalsReply { error: Some(e), .. }) => Err(e),
             Some(r) => Ok(r.terminals),
@@ -4190,8 +4187,20 @@ pub fn terminals() -> Result<Vec<TerminalInfo>, String> {
 /// A `thel attach` connection to one tab. Dropping it detaches; the tab
 /// then fits the clients left.
 pub struct Attached {
-    stream: UnixStream,
+    to: Box<dyn Write + Send>,
+    from: Option<Box<dyn Link>>,
+    end: Ending,
     id: String,
+}
+
+/// What an attached tab reads from.
+trait Link: Read + AsRawFd + Send {}
+impl<T: Read + AsRawFd + Send> Link for T {}
+
+/// What ends an attached tab's connection, and with it the reader's wait.
+enum Ending {
+    Here(UnixStream),
+    There { _ssh: Ssh },
 }
 
 /// What an attached tab sends that `thel attach` acts on.
@@ -4206,45 +4215,67 @@ pub enum AttachEvent {
     Fit(bool),
 }
 
-/// Subscribes to running tab `id` at `cols` x `rows`. Never starts a daemon.
-pub fn attach(id: &str, cols: u16, rows: u16) -> Result<Attached, String> {
-    let stream = query_send(&Command::Attach { id: id.to_string(), cols, rows })?;
-    Ok(Attached { stream, id: id.to_string() })
+/// Subscribes to running tab `id` on `machine` at `cols` x `rows`. Never
+/// starts a daemon. Another machine must be one the window is connected to.
+pub fn attach(machine: Machine, id: &str, cols: u16, rows: u16) -> Result<Attached, String> {
+    let cmd = Command::Attach { id: id.to_string(), cols, rows };
+    let Some(target) = machine else {
+        let stream = query_send(&cmd)?;
+        let clone = |s: &UnixStream| s.try_clone().map_err(|e| e.to_string());
+        let (to, from) = (Box::new(clone(&stream)?), Box::new(clone(&stream)?));
+        return Ok(Attached { to, from: Some(from), end: Ending::Here(stream), id: id.to_string() });
+    };
+    // As in query_on: a machine the window lost is not dialed again from here.
+    if client_cell(machine).lock().is_none() {
+        return Err(format!("not connected to {target}"));
+    }
+    let (r, w, _, ssh) = ssh_connect(target)?;
+    attach_over(r, w, ssh, &cmd, id).map_err(|_| format!("thel on {target} hung up"))
+}
+
+fn attach_over(r: impl Link + 'static, mut w: impl Write + Send + 'static, ssh: Ssh, cmd: &Command, id: &str) -> io::Result<Attached> {
+    write_frame(&mut w, CONTROL, &serde_json::to_vec(cmd).unwrap_or_default())?;
+    Ok(Attached { to: Box::new(w), from: Some(Box::new(r)), end: Ending::There { _ssh: ssh }, id: id.to_string() })
 }
 
 impl Attached {
     /// Types `data` into the tab.
     pub fn input(&mut self, data: &[u8]) -> io::Result<()> {
-        write_frame(&mut self.stream, INPUT, &id_payload(&self.id, data))
+        write_frame(&mut self.to, INPUT, &id_payload(&self.id, data))
     }
 
     /// Tells the daemon this client's new size; see fit for how it counts.
     pub fn resize(&mut self, cols: u16, rows: u16) -> io::Result<()> {
         let cmd = Command::Resize { id: self.id.clone(), cols, rows };
-        write_frame(&mut self.stream, CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default())
+        write_frame(&mut self.to, CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default())
     }
 
     /// Gives the tab this client's size again, as typing would.
     pub fn use_size(&mut self) -> io::Result<()> {
         let cmd = Command::Use { id: self.id.clone() };
-        write_frame(&mut self.stream, CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default())
+        write_frame(&mut self.to, CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default())
     }
 
-    /// A handle that reads what the tab sends, for another thread.
-    pub fn reader(&self) -> io::Result<AttachReader> {
-        Ok(AttachReader { stream: self.stream.try_clone()?, id: self.id.clone(), answered: false })
+    /// The handle that reads what the tab sends, for another thread. Err
+    /// once taken.
+    pub fn reader(&mut self) -> io::Result<AttachReader> {
+        let stream = self.from.take().ok_or_else(|| io::Error::other("the reader was taken"))?;
+        Ok(AttachReader { stream, id: self.id.clone(), answered: false })
     }
 }
 
 impl Drop for Attached {
     fn drop(&mut self) {
-        let _ = self.stream.shutdown(Shutdown::Both);
+        // Dropping an Ssh kills it, which ends the reader's wait too.
+        if let Ending::Here(s) = &self.end {
+            let _ = s.shutdown(Shutdown::Both);
+        }
     }
 }
 
 /// Reads an attached tab's output and its end.
 pub struct AttachReader {
-    stream: UnixStream,
+    stream: Box<dyn Link>,
     id: String,
     answered: bool,
 }
@@ -4257,7 +4288,7 @@ impl AttachReader {
             let frame = if self.answered {
                 read_frame(&mut self.stream).map_err(|_| "the thel daemon hung up".to_string())?
             } else {
-                first_frame(&mut self.stream)?
+                first_frame(self.stream.as_raw_fd(), &mut self.stream)?
             };
             self.answered = true;
             match frame {
@@ -5544,6 +5575,40 @@ mod tests {
         assert_eq!(auth, format!("restrict,command=\"{BRIDGE_COMMAND}\" {}\n", public.trim()));
         assert_eq!(std::fs::metadata(home.join(".ssh")).unwrap().mode() & 0o777, 0o700);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn a_tab_attached_over_a_bridge_shows_output_and_takes_typing() {
+        let d = Daemon::new();
+        let args = vec!["-c".to_string(), "echo ready; cat".to_string()];
+        d.open("t", "sh".into(), args, None, None, 80, 24, None, None).unwrap();
+        until("the tab's first output", || printed(&d, "t").contains("ready"));
+        let link = connect(&d);
+        let cmd = Command::Attach { id: "t".into(), cols: 80, rows: 24 };
+        let ssh = Ssh(sh("exec sleep 30").spawn().unwrap());
+        let mut attached = attach_over(link.try_clone().unwrap(), link, ssh, &cmd, "t").unwrap();
+        let mut reader = attached.reader().unwrap();
+        let mut seen = String::new();
+        while !seen.contains("ready") {
+            if let AttachEvent::Output(b) = reader.next().unwrap() {
+                seen.push_str(&String::from_utf8_lossy(&b));
+            }
+        }
+        attached.input(b"typed\n").unwrap();
+        until("the typing", || printed(&d, "t").contains("typed"));
+    }
+
+    #[test]
+    fn closing_a_tab_attached_over_ssh_ends_its_reader() {
+        let mut child = sh("exec sleep 30").stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let (r, w) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+        let cmd = Command::Attach { id: "t".into(), cols: 80, rows: 24 };
+        let mut attached = attach_over(r, w, Ssh(child), &cmd, "t").unwrap();
+        let mut reader = attached.reader().unwrap();
+        let (done, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || done.send(reader.next().is_err()));
+        drop(attached);
+        assert_eq!(ended.recv_timeout(Duration::from_secs(3)), Ok(true));
     }
 
     #[test]

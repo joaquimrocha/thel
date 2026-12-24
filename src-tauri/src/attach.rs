@@ -225,7 +225,7 @@ fn session(id: &str) -> End {
     let mut size = term_size();
     let mut lost: Vec<Instant> = Vec::new();
     loop {
-        let mut conn = match crate::daemon::attach(id, size.0, size.1) {
+        let mut conn = match crate::daemon::attach(None, id, size.0, size.1) {
             Ok(c) => c,
             Err(e) => return End::Failed(e),
         };

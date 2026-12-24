@@ -74,7 +74,6 @@ Non-goals for the first version:
 
 - Remote git, worktrees, path completion and file drops (see the table
   below: hidden for remote sessions at first).
-- Remote sessions on the phone and browser pages.
 - Windows, which has no daemon.
 - Anything that listens on a network port. SSH is the only way in.
 
@@ -270,7 +269,7 @@ clipboard itself, and would drop the waiting guess for those tabs.
 | Path links in output, Open folder | GUI (editor, file manager) | no path links, no Open folder |
 | Launchers | GUI starts them in the local daemon | run on the session's machine; the cwd is a remote path |
 | Resource panel | daemon usage | remote sessions under the machine's name |
-| Phone and browser pages | GUI web server | remote sessions not shown |
+| Phone and browser pages | GUI web server | shown; terminals attach over SSH, no image upload or new session beside them |
 
 Later versions can move git and path completion behind new daemon
 commands, so they work the same for every machine.
@@ -319,7 +318,6 @@ Gaps left by step 5, to close in later steps:
 - If the remote daemon restarted, every remote terminal starts its
   launcher again at restore, where local ones stay dormant until shown.
 - `thel session` does not list remote sessions.
-- The browser page does not list remote sessions.
 - A drop is noticed after 10 s without word from the machine. The window
   asks it something every 5 s, so a live link is never that quiet. Input
   typed in those 10 s may be lost: nothing tells whether it arrived, and

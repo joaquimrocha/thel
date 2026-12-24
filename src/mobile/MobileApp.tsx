@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeft, Check, ChevronDown, ChevronRight, GitBranch, GitMerge, MoreHorizontal, MoreVertical, NotebookPen, Plus } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, ChevronRight, GitBranch, GitMerge, MoreHorizontal, MoreVertical, NotebookPen, Plus, Server } from "lucide-react";
 import { NotesScreen } from "./Notes";
 import { ago } from "@/lib/ago";
 import { Logo } from "@/components/Logo";
@@ -174,7 +174,8 @@ export function MobileApp() {
         session={session?.name}
         tabs={session ? sessionTabs(session).filter((t) => t.running) : []}
         launchers={profile?.launchers}
-        onUpload={session && session.id !== LOOSE ? (image) => uploadImage(session.id, where.id, image) : undefined}
+        // The image is saved on thel's computer, which another machine's terminal can't read.
+        onUpload={session && session.id !== LOOSE && !session.machine ? (image) => uploadImage(session.id, where.id, image) : undefined}
         banner={<AlertBanner alert={alert} onDismiss={dismissAlert} />}
         profileMenu={profileMenu}
         onBack={() => history.back()}
@@ -742,6 +743,16 @@ function SessionRows({ sessions, empty = "No sessions here." }: { sessions: Page
   );
 }
 
+/** The machine a session runs on, as thel's sidebar shows it. */
+export function MachineLabel({ machine }: { machine: string }) {
+  return (
+    <span data-machine className="flex min-w-0 items-center gap-1">
+      <Server className="size-3 shrink-0" />
+      <span className="truncate">{machine}</span>
+    </span>
+  );
+}
+
 function SessionRow({ session }: { session: PageSession }) {
   const tabs = sessionTabs(session);
   const running = tabs.filter((t) => t.running).length;
@@ -751,6 +762,7 @@ function SessionRow({ session }: { session: PageSession }) {
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm">{session.name}</span>
         <span className="flex min-w-0 items-center gap-1 text-xs text-muted-foreground">
+          {session.machine && <MachineLabel machine={session.machine} />}
           {session.branch && (
             <>
               <GitBranch className="size-3 shrink-0" />

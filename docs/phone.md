@@ -17,6 +17,13 @@ window shows. A profile whose window is closed has **Open it in thel**,
 which opens its window. The filter box keeps the sessions whose name, repo
 or a tab's name matches.
 
+Sessions on [other machines](remote-machines.md) show too, marked with their
+machine. Their terminals open there, over thel's SSH connection to that
+machine, so a linked device can type on it as thel's window can. While thel
+has lost the machine, its tabs show as not started. The page sends no image
+to such a terminal, and starts no new session beside it, since both would
+use this computer's files.
+
 - **On a wide screen with a mouse** (768 px and up), the page looks like
   thel's window, in its theme, terminal font and colours: the sessions in a
   sidebar, and the picked one with its panes and tabs, every pane live.
