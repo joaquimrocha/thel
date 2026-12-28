@@ -505,3 +505,32 @@ test("SSH setup saves environment variables for terminals on a machine", async (
   await expect(dialog).toHaveCount(0);
   expect((await mock(page)).machineSsh.env).toEqual({ EDITOR: "vim" });
 });
+
+test("SSH setup can reuse the user's SSH config shared connection", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Machines" }).click();
+  await page.getByRole("button", { name: "More for mac" }).click();
+  await page.getByRole("menuitem", { name: "SSH setup" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "SSH setup for mac" });
+  const shared = dialog.getByRole("checkbox", { name: /Use your SSH config's shared connection/ });
+  await expect(shared).not.toBeChecked();
+  await shared.check();
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await mock(page)).machineSsh.useSshControlPath).toBe(true);
+
+  await page.getByRole("button", { name: "More for mac" }).click();
+  await page.getByRole("menuitem", { name: "SSH setup" }).click();
+  await expect(shared).toBeChecked();
+
+  // Switching to an explicit key file hides the option and clears it on save.
+  await dialog.getByRole("radio", { name: /A key of yours/ }).check();
+  await expect(shared).toHaveCount(0);
+  await dialog.getByRole("textbox", { name: "Key file" }).fill("/home/me/.ssh/id_ed25519");
+  await dialog.getByRole("button", { name: "Save" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await mock(page)).machineSsh.useSshControlPath).toBe(false);
+});
