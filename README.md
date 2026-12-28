@@ -311,6 +311,15 @@ pnpm typecheck
 pnpm tauri build    # produces a platform bundle
 ```
 
+Optional Cargo features `browser-access` (the web/Tailscale server, tailnet
+machine picker, and Web Push) and `ssh-key-setup` (generating a passphrase-less
+SSH key for remote machines) are enabled by default and can be omitted at build
+time:
+
+```sh
+pnpm exec tauri build -- --no-default-features
+```
+
 ## Architecture
 
 A single binary runs in two modes. The default invocation boots the Tauri GUI;

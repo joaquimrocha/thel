@@ -22,4 +22,23 @@ describe("sshHint", () => {
     if (hint === null) expect(got).toBeNull();
     else expect(got).toMatch(hint);
   });
+
+  it("omits disabled features from hints", () => {
+    const off = { browserAccess: false, sshKeySetup: false };
+    const touch = sshHint("agent refused operation", off);
+    expect(touch).toMatch(/pick another key or check your SSH agent/);
+    expect(touch).not.toMatch(/key of its own/);
+
+    const hostKey = sshHint("Host key verification failed.", off);
+    expect(hostKey).toMatch(/Log in once with ssh to trust its host key/);
+    expect(hostKey).not.toMatch(/Set up key/);
+
+    const denied = sshHint("Permission denied (publickey).", off);
+    expect(denied).toMatch(/pick your key or check your SSH agent/);
+    expect(denied).not.toMatch(/give thel one/);
+
+    const resolve = sshHint("Could not resolve hostname mac", off);
+    expect(resolve).toMatch(/~\/\.ssh\/config/);
+    expect(resolve).not.toMatch(/tailnet/);
+  });
 });

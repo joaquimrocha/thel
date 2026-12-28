@@ -1,17 +1,29 @@
+import type { BuildFeatures } from "@/store/buildFeatures";
+
 /** What to do about a failed connection to another machine, from what ssh
  * (or thel there) printed, or null when the message says it already. */
-export function sshHint(error: string): string | null {
+export function sshHint(error: string, features?: Partial<BuildFeatures>): string | null {
+  const browserAccess = features?.browserAccess ?? true;
+  const sshKeySetup = features?.sshKeySetup ?? true;
   const e = error.toLowerCase();
   if (e.includes("remote host identification has changed"))
     return "The other computer's host key changed since you last logged in. If you did not reinstall it, someone may be in between; check before you trust it.";
   if (e.includes("agent refused operation") || /-sk\b|security key|confirm user presence/.test(e))
-    return "Your key needs a touch or a confirmation, which thel can't ask for. Press SSH setup to give thel a key of its own.";
+    return sshKeySetup
+      ? "Your key needs a touch or a confirmation, which thel can't ask for. Press SSH setup to give thel a key of its own."
+      : "Your key needs a touch or a confirmation, which thel can't ask for. Press SSH setup to pick another key or check your SSH agent.";
   if (e.includes("host key verification failed"))
-    return "ssh does not know this computer yet. Set up key in SSH setup asks you to trust it, or log in once with ssh.";
+    return sshKeySetup
+      ? "ssh does not know this computer yet. Set up key in SSH setup asks you to trust it, or log in once with ssh."
+      : "ssh does not know this computer yet. Log in once with ssh to trust its host key.";
   if (e.includes("permission denied"))
-    return "The other computer did not accept a key without a prompt. Press SSH setup to pick your key or give thel one.";
+    return sshKeySetup
+      ? "The other computer did not accept a key without a prompt. Press SSH setup to pick your key or give thel one."
+      : "The other computer did not accept a key without a prompt. Press SSH setup to pick your key or check your SSH agent.";
   if (e.includes("could not resolve hostname"))
-    return "ssh can't find this host name. Check it, or pick the computer from your tailnet.";
+    return browserAccess
+      ? "ssh can't find this host name. Check it, or pick the computer from your tailnet."
+      : "ssh can't find this host name. Check the host name and your ~/.ssh/config.";
   if (e.includes("connection refused"))
     return "SSH logins are off on the other computer, or its SSH server listens on another port: set it in SSH setup. On a Mac: System Settings > General > Sharing > Remote Login.";
   if (/timed out|no route to host|network is unreachable/.test(e))

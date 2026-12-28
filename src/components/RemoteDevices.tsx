@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { ActionTooltip } from "@/components/ActionTooltip";
 import { usePrefs } from "@/store/prefs";
+import { useBuildFeatures } from "@/store/buildFeatures";
 import { useUI } from "@/store/ui";
 import { toast } from "sonner";
 import { openUrl } from "@/lib/pty";
@@ -105,7 +106,8 @@ export function DeviceList() {
 /** The title bar's button for the linked devices, with how many use the
  * page now. Shown while browser access is on. */
 export function DevicesButton() {
-  const on = usePrefs((s) => s.phoneAccess);
+  const browserAccess = useBuildFeatures((s) => s.browserAccess);
+  const on = usePrefs((s) => s.phoneAccess) && browserAccess;
   const connected = usePhoneStatus((s) => s.status.devices.filter((d) => d.connected).length);
   const open = useUI((s) => s.setDevicesOpen);
   if (!on) return null;
