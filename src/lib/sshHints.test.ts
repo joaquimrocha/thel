@@ -41,4 +41,14 @@ describe("sshHint", () => {
     expect(resolve).toMatch(/~\/\.ssh\/config/);
     expect(resolve).not.toMatch(/tailnet/);
   });
+
+  it("explains missing or stuck shared SSH connections when reuse mode is active", () => {
+    const missing = sshHint("box (SSH config's shared connection): box: Permission denied (publickey).");
+    expect(missing).toMatch(/No shared connection to this computer is open/);
+    expect(missing).toMatch(/ControlMaster and ControlPath/);
+    const stale = sshHint("box (SSH config's shared connection): Control socket connect(/tmp/s): Connection refused");
+    expect(stale).toMatch(/No shared connection to this computer is open/);
+    const stuck = sshHint("box (SSH config's shared connection): no answer from thel there, and nothing printed.");
+    expect(stuck).toMatch(/ssh -O exit/);
+  });
 });

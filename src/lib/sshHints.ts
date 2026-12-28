@@ -6,20 +6,28 @@ export function sshHint(error: string, features?: Partial<BuildFeatures>): strin
   const browserAccess = features?.browserAccess ?? true;
   const sshKeySetup = features?.sshKeySetup ?? true;
   const e = error.toLowerCase();
+  const sharedConn = e.includes("ssh config's shared connection");
   if (e.includes("remote host identification has changed"))
     return "The other computer's host key changed since you last logged in. If you did not reinstall it, someone may be in between; check before you trust it.";
+  if (
+    sharedConn &&
+    (e.includes("permission denied") || e.includes("agent refused operation") || e.includes("control socket connect"))
+  )
+    return "No shared connection to this computer is open. Make sure its ~/.ssh/config entry sets ControlMaster and ControlPath, log in once with ssh, then try again.";
+  if (sharedConn && e.includes("no answer from thel there"))
+    return "No answer over your shared SSH connection. If the network dropped, close it with `ssh -O exit <host>` and log in again, or check that the same thel build is installed there.";
   if (e.includes("agent refused operation") || /-sk\b|security key|confirm user presence/.test(e))
     return sshKeySetup
-      ? "Your key needs a touch or a confirmation, which thel can't ask for. Press SSH setup to give thel a key of its own."
-      : "Your key needs a touch or a confirmation, which thel can't ask for. Press SSH setup to pick another key or check your SSH agent.";
+      ? "Your key needs a touch or a confirmation, which thel can't ask for. Press SSH setup to give thel a key of its own, or use your SSH config's shared connection."
+      : "Your key needs a touch or a confirmation, which thel can't ask for. Press SSH setup to pick another key or check your SSH agent, or use your SSH config's shared connection.";
   if (e.includes("host key verification failed"))
     return sshKeySetup
       ? "ssh does not know this computer yet. Set up key in SSH setup asks you to trust it, or log in once with ssh."
       : "ssh does not know this computer yet. Log in once with ssh to trust its host key.";
   if (e.includes("permission denied"))
     return sshKeySetup
-      ? "The other computer did not accept a key without a prompt. Press SSH setup to pick your key or give thel one."
-      : "The other computer did not accept a key without a prompt. Press SSH setup to pick your key or check your SSH agent.";
+      ? "The other computer did not accept a key without a prompt. Press SSH setup to pick your key, give thel one, or use your SSH config's shared connection."
+      : "The other computer did not accept a key without a prompt. Press SSH setup to pick your key or check your SSH agent, or use your SSH config's shared connection.";
   if (e.includes("could not resolve hostname"))
     return browserAccess
       ? "ssh can't find this host name. Check it, or pick the computer from your tailnet."

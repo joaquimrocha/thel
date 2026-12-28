@@ -223,17 +223,23 @@ export const machineKeySetup = (target: string) => invoke<KeySetup>("machine_key
  * config and agent, thel's own key, or a key file. */
 export type KeyChoice = { kind: "ssh" } | { kind: "own" } | { kind: "file"; path: string };
 
-/** How thel logs in to a machine: the key, the port (null for ssh's), extra
- * environment variables for terminals opened there, and whether thel's own key
- * for it exists. */
+/** How thel logs in to a machine: the key, the port (null for ssh's), whether
+ * to reuse `~/.ssh/config`'s ControlPath, extra environment variables for
+ * terminals opened there, and whether thel's own key for it exists. */
 export const machineSsh = (target: string) =>
-  invoke<{ key: KeyChoice; port: number | null; env: Record<string, string>; own: boolean }>("machine_ssh", { target });
+  invoke<{
+    key: KeyChoice;
+    port: number | null;
+    useSshControlPath: boolean;
+    env: Record<string, string>;
+    own: boolean;
+  }>("machine_ssh", { target });
 
 /** Makes thel log in to `target` this way from now on. Rejects when a key
  * file does not exist or an environment variable name is invalid. */
 export const setMachineSsh = (
   target: string,
-  settings: { key: KeyChoice; port: number | null; env: Record<string, string> },
+  settings: { key: KeyChoice; port: number | null; useSshControlPath: boolean; env: Record<string, string> },
 ) => invoke<void>("set_machine_ssh", { target, settings });
 
 /** A key pair in the user's ~/.ssh. */

@@ -28,7 +28,17 @@ a failed test, sets how thel logs in:
 
 - **Port**, when not the one in `~/.ssh/config` or 22.
 - **Your SSH setup**: the key `ssh <host>` picks from `~/.ssh/config` and
-  the agent. The default.
+  the agent. The default. Turning on **Use your SSH config's shared
+  connection** makes thel pass `-o ControlMaster=no` and
+  `-o PreferredAuthentications=none` instead of its own `ControlPath`, so
+  `ssh` only reuses an already-open `ControlMaster` from `~/.ssh/config`
+  (useful when fresh logins need a security key touch or prompt). Your
+  host entry needs `ControlMaster`/`ControlPath` in `~/.ssh/config`, and
+  you log in once with `ssh` first. While that connection is open, thel
+  (and anything driving it) can open terminals there without another
+  touch; when it closes, thel loses the machine until you log in again.
+  thel never creates or closes your control socket (use `ssh -O exit
+  <host>` if a network drop leaves it stuck).
 - **A key of yours**: one ssh would not pick on its own, typed, browsed
   for, or picked from **Your keys**, the pairs in `~/.ssh`. thel passes it
   with `-i` and `IdentitiesOnly`. It needs no passphrase, or is in the
@@ -39,11 +49,12 @@ a failed test, sets how thel logs in:
   that machine (through thel's own `Open` message, not SSH `SetEnv`).
   `THEL` and `THEL_*` are reserved.
 
-A port or key change stops thel's shared SSH connection to the host from
-taking new logins; sessions already open keep theirs. Changing only
-environment variables leaves the shared connection alone and applies to
-new terminals. The settings (including environment variable values, stored
-unencrypted) live in thel's config folder (`machine-keys/<host>.json`).
+A port, key, or shared-connection change stops thel's own shared SSH
+connection to the host from taking new logins; sessions already open keep
+theirs. Changing only environment variables leaves the shared connection
+alone and applies to new terminals. The settings (including environment
+variable values, stored unencrypted) live in thel's config folder
+(`machine-keys/<host>.json`).
 
 Set up key makes a key for thel alone, with no passphrase, in thel's config folder
 (`machine-keys/<host>`), and opens a terminal tab here that adds it to the
@@ -63,9 +74,10 @@ To check a login by hand, as thel makes it:
 ssh -o ControlPath=none -o BatchMode=yes -o RemoteCommand=none <host> true && echo ok
 ```
 
-`ControlPath=none` makes it a fresh login, as thel's own is; without it, a
-connection you already have open can pass the check for you. This does not
-work with a key from Set up key, which runs only the bridge.
+`ControlPath=none` makes it a fresh login, as thel makes by default;
+without it, a connection you already have open can pass the check for you
+(which is what **Use your SSH config's shared connection** relies on).
+This does not work with a key from Set up key, which runs only the bridge.
 
 ## Goal
 
@@ -135,7 +147,10 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
 - The GUI starts `ssh -T -o BatchMode=yes -o RemoteCommand=none
   -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o Compression=yes
   -o ControlMaster=auto -o ControlPath=<private dir>/%C
-  -o ControlPersist=60 <host> thel bridge`. The host is anything
+  -o ControlPersist=60 <host> thel bridge` (or `-o ControlMaster=no
+  -o PreferredAuthentications=none` in place of the private `Control*`
+  options when **Use your SSH config's shared connection** is enabled).
+  The host is anything
   `~/.ssh/config` knows. Auth, keys, jump hosts and known_hosts stay with
   OpenSSH. `BatchMode` means a key that needs a passphrase must be in the
   agent; the error says so.

@@ -3,6 +3,7 @@ import { ChevronDown, Ellipsis, KeyRound, Plus, Trash2 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
+import { Checkbox } from "@/components/ui/checkbox";
 import {
   Dialog,
   DialogContent,
@@ -258,6 +259,7 @@ function SshDialog({
   const [kind, setKind] = useState<KeyChoice["kind"]>("ssh");
   const [path, setPath] = useState("");
   const [port, setPort] = useState("");
+  const [useSshControlPath, setUseSshControlPath] = useState(false);
   const [envRows, setEnvRows] = useState<EnvRow[]>([]);
   const nextEnvId = useRef(1);
   const envNameRefs = useRef(new Map<number, HTMLInputElement>());
@@ -282,6 +284,7 @@ function SshDialog({
         setKind(s.key.kind);
         if (s.key.kind === "file") setPath(s.key.path);
         setPort(s.port ? String(s.port) : "");
+        setUseSshControlPath(s.useSshControlPath);
         const rows = envToRows(s.env, nextEnvId.current);
         nextEnvId.current += rows.length;
         setEnvRows(rows);
@@ -306,6 +309,7 @@ function SshDialog({
   const settings = (k: KeyChoice["kind"]) => ({
     key: (k === "file" ? { kind: k, path: file } : { kind: k }) as KeyChoice,
     port: portNumber,
+    useSshControlPath: k === "ssh" ? useSshControlPath : false,
     env,
   });
   const canSave = loaded && !portBad && !envError && (kind !== "file" || (!!file && !file.endsWith(".pub")));
@@ -376,6 +380,24 @@ function SshDialog({
             <>
               As <code className="font-mono">ssh {machine}</code> logs in, from your SSH config and agent.
             </>,
+          )}
+          {kind === "ssh" && (
+            <label className="flex items-start gap-2 pl-6">
+              <Checkbox
+                className="mt-0.5"
+                checked={useSshControlPath}
+                disabled={!loaded}
+                onCheckedChange={(v) => setUseSshControlPath(v === true)}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block text-sm">Use your SSH config's shared connection</span>
+                <span className="block text-xs text-muted-foreground">
+                  Reuse an open <code className="font-mono">ControlMaster</code> from{" "}
+                  <code className="font-mono">~/.ssh/config</code> instead of opening thel's own, for
+                  hosts whose fresh logins need a security key touch or prompt.
+                </span>
+              </span>
+            </label>
           )}
           {option("file", "A key of yours", "One ssh would not pick on its own.")}
           {kind === "file" && (

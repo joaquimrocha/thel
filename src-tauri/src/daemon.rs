@@ -3434,9 +3434,15 @@ fn link_lost(machine: &str, routes: &Arc<Mutex<HashMap<String, Channel<TermMsg>>
     if gone.is_some() {
         // The shared connection under a dead link is dead too, but lives on
         // until ssh's keepalive gives up, and the next connect would wait on
-        // it.
-        let target = machine.to_string();
-        std::thread::spawn(move || control_shared_ssh(&target, "exit"));
+        // it. When this machine uses ~/.ssh/config's ControlPath, thel has no
+        // private connection to close.
+        let reuses_ssh_control = MACHINE_KEYS
+            .get()
+            .is_some_and(|dir| uses_ssh_control_path(&ssh_settings_in(dir, machine)));
+        if !reuses_ssh_control {
+            let target = machine.to_string();
+            std::thread::spawn(move || control_shared_ssh(&target, "exit"));
+        }
     }
     drop(gone);
     if let Some(sent) = SENT_KILLS.lock().remove(machine) {
@@ -3581,15 +3587,21 @@ pub enum KeyChoice {
     File(String),
 }
 
-/// How thel logs in to a machine: the key, a port when not ssh's, and any
-/// extra environment variables for terminals opened there.
+/// How thel logs in to a machine: the key, a port when not ssh's, whether to
+/// reuse `~/.ssh/config`'s ControlPath, and any extra environment variables
+/// for terminals opened there.
 #[derive(Serialize, Deserialize, Debug, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct SshSettings {
     /// None when never chosen: thel's own key once it exists, else ssh's.
     #[serde(default)]
     pub key: Option<KeyChoice>,
     #[serde(default)]
     pub port: Option<u16>,
+    /// Skip thel's private ControlMaster/ControlPath so `ssh` reuses an open
+    /// shared connection from `~/.ssh/config` (only applies with `KeyChoice::Ssh`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub use_ssh_control_path: bool,
     /// Extra environment variables sent in thel's `Open` command (not via SSH
     /// `SetEnv`) when spawning terminals on this machine.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -3599,11 +3611,19 @@ pub struct SshSettings {
 /// A machine's SSH settings, with the key resolved, and whether thel's own
 /// key for it exists.
 #[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct MachineSsh {
     key: KeyChoice,
     port: Option<u16>,
+    use_ssh_control_path: bool,
     env: BTreeMap<String, String>,
     own: bool,
+}
+
+/// Whether `s` reuses `~/.ssh/config`'s shared connection instead of thel's
+/// private ControlPath. Only applies when using `KeyChoice::Ssh`.
+fn uses_ssh_control_path(s: &SshSettings) -> bool {
+    s.use_ssh_control_path && s.key == Some(KeyChoice::Ssh)
 }
 
 /// Whether `name` is a valid POSIX environment variable name.
@@ -3665,6 +3685,9 @@ fn validate_ssh_settings(target: &str, mut s: SshSettings) -> Result<SshSettings
         }
         s.key = Some(KeyChoice::File(p));
     }
+    if !matches!(s.key, None | Some(KeyChoice::Ssh)) {
+        s.use_ssh_control_path = false;
+    }
     for (k, v) in &s.env {
         if !valid_env_name(k) {
             return Err(format!("not an environment variable name: {k:?}"));
@@ -3723,22 +3746,44 @@ pub fn machine_ssh(target: &str) -> Result<MachineSsh, String> {
     let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
     let s = ssh_settings_in(dir, target);
     let own = cfg!(feature = "ssh-key-setup") && machine_key_in(dir, target).exists();
-    Ok(MachineSsh { key: s.key.unwrap_or(KeyChoice::Ssh), port: s.port, env: s.env, own })
+    let use_ssh_control_path = uses_ssh_control_path(&s);
+    Ok(MachineSsh {
+        key: s.key.unwrap_or(KeyChoice::Ssh),
+        port: s.port,
+        use_ssh_control_path,
+        env: s.env,
+        own,
+    })
+}
+
+/// Whether changing from `old` to `new` should stop thel's own private shared
+/// SSH connection. When `old` already reused `~/.ssh/config`'s ControlPath,
+/// thel has no private connection to stop.
+fn should_stop_private_ssh(
+    old: &SshSettings,
+    old_args: &[String],
+    new: &SshSettings,
+    new_args: &[String],
+    own_key_exists: bool,
+) -> bool {
+    if uses_ssh_control_path(old) {
+        return false;
+    }
+    let setting_up = new.key == Some(KeyChoice::Own) && !own_key_exists;
+    setting_up || old_args != new_args || uses_ssh_control_path(new)
 }
 
 /// Makes thel log in to `target` as `s` says from now on. A shared
 /// connection already open keeps its login, so it stops taking new ones
-/// when the port or key changes.
+/// when the port, key, or control-path mode changes.
 pub fn set_machine_ssh(target: &str, s: SshSettings) -> Result<(), String> {
     let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
     let s = validate_ssh_settings(target, s)?;
-    let old_args = ssh_login_args_for(dir, target, &ssh_settings_in(dir, target));
+    let old = ssh_settings_in(dir, target);
+    let old_args = ssh_login_args_for(dir, target, &old);
     let new_args = ssh_login_args_for(dir, target, &s);
-    // Stop the shared connection when the port or key changes, including on a
-    // first Set up key before the key file exists on disk, so Test connection
-    // does not reuse an older login after installation.
-    let setting_up = s.key == Some(KeyChoice::Own) && !machine_key_in(dir, target).exists();
-    if setting_up || old_args != new_args {
+    let own_key_exists = machine_key_in(dir, target).exists();
+    if should_stop_private_ssh(&old, &old_args, &s, &new_args, own_key_exists) {
         control_shared_ssh(target, "stop");
     }
     write_ssh_settings_in(dir, target, &s)
@@ -3861,8 +3906,20 @@ pub fn test_machine(target: &str) -> Result<String, String> {
     ssh_connect(target).map(|(_, _, build, _)| build)
 }
 
+/// How `ssh_connect` multiplexes its SSH connection.
+#[derive(Clone, Copy)]
+enum ControlMode<'a> {
+    /// Use thel's own ControlMaster socket inside `dir`.
+    Private(&'a Path),
+    /// Reuse an already-open ControlMaster from `~/.ssh/config`; never create
+    /// one or prompt a security key when none is open.
+    ReuseSshConfig,
+    /// Leave Control* options to ssh's defaults (fallback when `runtime_dir` is unsafe).
+    Default,
+}
+
 /// The arguments passed to `ssh` to run `thel bridge` on `target`.
-fn ssh_connect_args(target: &str, runtime: Option<&Path>, login_args: Vec<String>) -> Vec<String> {
+fn ssh_connect_args(target: &str, control: ControlMode<'_>, login_args: Vec<String>) -> Vec<String> {
     let mut args = vec!["-T".to_string()];
     let timeout = format!("ConnectTimeout={SSH_CONNECT_TIMEOUT_SECS}");
     for opt in [
@@ -3877,13 +3934,24 @@ fn ssh_connect_args(target: &str, runtime: Option<&Path>, login_args: Vec<String
     ] {
         args.extend(["-o".into(), opt.into()]);
     }
-    // One SSH connection carries the window's link and every query; it goes
-    // in the daemon's own private dir.
-    if let Some(dir) = runtime {
-        let path = format!("ControlPath={}", dir.join("ssh-%C").display());
-        for opt in ["ControlMaster=auto", "ControlPersist=60", path.as_str()] {
-            args.extend(["-o".into(), opt.into()]);
+    match control {
+        // One SSH connection carries the window's link and every query; it goes
+        // in the daemon's own private dir.
+        ControlMode::Private(dir) => {
+            let path = format!("ControlPath={}", dir.join("ssh-%C").display());
+            for opt in ["ControlMaster=auto", "ControlPersist=60", path.as_str()] {
+                args.extend(["-o".into(), opt.into()]);
+            }
         }
+        // Only attach to an open master from ~/.ssh/config: never become the
+        // master (thel kills its ssh children) and fail fast without prompting
+        // a security key if none is open yet.
+        ControlMode::ReuseSshConfig => {
+            for opt in ["ControlMaster=no", "PreferredAuthentications=none"] {
+                args.extend(["-o".into(), opt.into()]);
+            }
+        }
+        ControlMode::Default => {}
     }
     args.extend(login_args);
     args.extend(["--".into(), target.into(), BRIDGE_COMMAND.into()]);
@@ -3897,20 +3965,42 @@ fn ssh_connect(target: &str) -> Result<Bridged, String> {
     if target.is_empty() || target.starts_with('-') {
         return Err(format!("not an SSH host: {target:?}"));
     }
+    let settings = MACHINE_KEYS.get().map(|dir| (dir, ssh_settings_in(dir, target)));
     let runtime = runtime_dir();
-    let shared = dir_is_safe(&runtime).then_some(runtime.as_path());
+    let control = if settings.as_ref().is_some_and(|(_, s)| uses_ssh_control_path(s)) {
+        ControlMode::ReuseSshConfig
+    } else if dir_is_safe(&runtime) {
+        ControlMode::Private(runtime.as_path())
+    } else {
+        ControlMode::Default
+    };
+    let login_args = match &settings {
+        Some((dir, s)) => ssh_login_args_for(dir, target, s),
+        None => vec![],
+    };
     let mut cmd = std::process::Command::new("ssh");
-    cmd.args(ssh_connect_args(target, shared, ssh_login_args(target)));
-    let how = MACHINE_KEYS.get().map(|dir| login_note(&ssh_settings_in(dir, target))).unwrap_or_default();
-    bridge_over(cmd, BRIDGE_ANSWER).map_err(|e| format!("{target}{how}: {e}"))
+    cmd.args(ssh_connect_args(target, control, login_args));
+    let how = settings.as_ref().map(|(_, s)| login_note(s)).unwrap_or_default();
+    bridge_over(cmd, BRIDGE_ANSWER).map_err(|e| {
+        let e = if matches!(control, ControlMode::ReuseSshConfig) && e == NO_ANSWER {
+            format!(
+                "no answer over your shared SSH connection; if the network dropped, close it with `ssh -O exit {target}` and log in again, or check that the same thel build is installed there"
+            )
+        } else {
+            e
+        };
+        format!("{target}{how}: {e}")
+    })
 }
 
-/// The SSH setup thel logged in with, for an error: the port and key
-/// when set in SSH setup, as " (port 221, thel's own key)", else "".
+/// The SSH setup thel logged in with, for an error: the port, key, or shared
+/// connection mode when set in SSH setup, as " (port 221, thel's own key)",
+/// else "".
 fn login_note(s: &SshSettings) -> String {
     let key = match &s.key {
         Some(KeyChoice::Own) => Some("thel's own key".to_string()),
         Some(KeyChoice::File(p)) => Some(format!("key {p}")),
+        _ if uses_ssh_control_path(s) => Some("SSH config's shared connection".to_string()),
         _ => None,
     };
     let parts: Vec<String> = s.port.map(|p| format!("port {p}")).into_iter().chain(key).collect();
@@ -5625,16 +5715,77 @@ mod tests {
         assert_eq!(note(Some(KeyChoice::Ssh), None), "");
         assert_eq!(note(Some(KeyChoice::Own), Some(221)), " (port 221, thel's own key)");
         assert_eq!(note(Some(KeyChoice::File("/k".into())), None), " (key /k)");
+        let shared = SshSettings { key: Some(KeyChoice::Ssh), use_ssh_control_path: true, ..Default::default() };
+        assert_eq!(login_note(&shared), " (SSH config's shared connection)");
     }
 
     #[test]
     fn ssh_connect_overrides_remote_command_from_ssh_config() {
-        let args = ssh_connect_args("box", Some(Path::new("/tmp/thel")), vec!["-p".into(), "2222".into()]);
+        let args = ssh_connect_args("box", ControlMode::Private(Path::new("/tmp/thel")), vec!["-p".into(), "2222".into()]);
         assert_eq!(args[0], "-T");
         assert!(args.windows(2).any(|w| w == ["-o", "RemoteCommand=none"]), "{args:?}");
         assert!(args.windows(2).any(|w| w == ["-o", "BatchMode=yes"]), "{args:?}");
         assert!(args.windows(2).any(|w| w == ["-p", "2222"]), "{args:?}");
+        assert!(args.iter().any(|a| a.starts_with("ControlPath=")), "{args:?}");
         assert_eq!(&args[args.len() - 3..], ["--", "box", BRIDGE_COMMAND]);
+
+        // Reuse mode attaches only to an already-open ~/.ssh/config master:
+        // ControlMaster=no prevents becoming the master, PreferredAuthentications=none
+        // fails fast without prompting a security key when none is open.
+        let reused = ssh_connect_args("box", ControlMode::ReuseSshConfig, vec![]);
+        assert!(!reused.iter().any(|a| a.starts_with("ControlPath=")), "{reused:?}");
+        assert!(reused.windows(2).any(|w| w == ["-o", "ControlMaster=no"]), "{reused:?}");
+        assert!(reused.windows(2).any(|w| w == ["-o", "PreferredAuthentications=none"]), "{reused:?}");
+        assert!(reused.windows(2).any(|w| w == ["-o", "RemoteCommand=none"]), "{reused:?}");
+
+        let plain = ssh_connect_args("box", ControlMode::Default, vec![]);
+        assert!(!plain.iter().any(|a| a.starts_with("Control")), "{plain:?}");
+    }
+
+    #[test]
+    fn use_ssh_control_path_persists_only_for_ssh_key_choice() {
+        let dir = crate::session::TestDir::new("thel-ssh-control");
+        let target = "box";
+        let s = SshSettings { key: Some(KeyChoice::Ssh), use_ssh_control_path: true, ..Default::default() };
+        set_ssh_settings_in(&dir.0, target, s).unwrap();
+        let raw_json = std::fs::read_to_string(settings_file_in(&dir.0, target)).unwrap();
+        assert!(raw_json.contains(r#""useSshControlPath":true"#), "{raw_json}");
+        let loaded = ssh_settings_in(&dir.0, target);
+        assert!(uses_ssh_control_path(&loaded));
+
+        // Switching to an explicit key file clears use_ssh_control_path.
+        let key_file = dir.0.join("id_custom");
+        std::fs::write(&key_file, "dummy").unwrap();
+        let with_file = SshSettings {
+            key: Some(KeyChoice::File(key_file.display().to_string())),
+            use_ssh_control_path: true,
+            ..Default::default()
+        };
+        set_ssh_settings_in(&dir.0, target, with_file).unwrap();
+        let loaded_file = ssh_settings_in(&dir.0, target);
+        assert!(!loaded_file.use_ssh_control_path);
+        assert!(!uses_ssh_control_path(&loaded_file));
+
+        // Even if hand-edited on disk with a File key, uses_ssh_control_path is false.
+        std::fs::write(
+            settings_file_in(&dir.0, "hand-file"),
+            format!(r#"{{"key":{{"kind":"file","path":"{}"}},"useSshControlPath":true}}"#, key_file.display()),
+        )
+        .unwrap();
+        let hand = ssh_settings_in(&dir.0, "hand-file");
+        assert!(!uses_ssh_control_path(&hand));
+
+        // Private-connection stop transitions.
+        let priv_ssh = SshSettings { key: Some(KeyChoice::Ssh), ..Default::default() };
+        let reuse_ssh = SshSettings { key: Some(KeyChoice::Ssh), use_ssh_control_path: true, ..Default::default() };
+        let own_ssh = SshSettings { key: Some(KeyChoice::Own), ..Default::default() };
+        let port_args = vec!["-p".into(), "2222".into()];
+        assert!(!should_stop_private_ssh(&priv_ssh, &[], &priv_ssh, &[], false), "env-only change keeps private socket");
+        assert!(should_stop_private_ssh(&priv_ssh, &[], &priv_ssh, &port_args, false), "port change stops private socket");
+        assert!(should_stop_private_ssh(&priv_ssh, &[], &own_ssh, &[], false), "first Set up key stops private socket");
+        assert!(should_stop_private_ssh(&priv_ssh, &[], &reuse_ssh, &[], false), "enabling reuse retires private socket");
+        assert!(!should_stop_private_ssh(&reuse_ssh, &[], &priv_ssh, &[], false), "leaving reuse has no private socket");
+        assert!(!should_stop_private_ssh(&reuse_ssh, &[], &reuse_ssh, &port_args, false), "reuse mode never stops private socket");
     }
 
     #[test]
@@ -5650,7 +5801,7 @@ mod tests {
         // Invalid, reserved, and NUL-containing entries are rejected.
         for bad in ["", "1BAD", "A=B", "A B", "MY-VAR", "THEL", "THEL_TERMINAL_ID", "THEL_PORT"] {
             let env = BTreeMap::from([(bad.to_string(), "1".to_string())]);
-            let s = SshSettings { key: Some(KeyChoice::Ssh), port: None, env };
+            let s = SshSettings { key: Some(KeyChoice::Ssh), port: None, env, ..Default::default() };
             assert!(set_ssh_settings_in(&dir.0, target, s).is_err(), "{bad:?} should fail");
         }
         let nul = BTreeMap::from([("OK".to_string(), "a\0b".to_string())]);
@@ -5663,7 +5814,7 @@ mod tests {
             ("CUSTOM".into(), "from-machine".into()),
             ("FLAGS".into(), "a=b".into()),
         ]);
-        let saved = SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222), env: env.clone() };
+        let saved = SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222), env: env.clone(), ..Default::default() };
         set_ssh_settings_in(&dir.0, target, saved).unwrap();
         assert_eq!(ssh_settings_in(&dir.0, target).env, env);
 
