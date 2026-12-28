@@ -387,3 +387,67 @@ test("SSH setup picks the port and key thel logs in to a machine with", async ({
   await expect(file).toHaveValue("/home/me/.ssh/work");
   await expect(dialog.getByLabel("Port")).toHaveValue("2222");
 });
+
+test("a build without browser access or SSH key setup hides their controls", async ({ page }) => {
+  await withMachines(page);
+  await page.addInitScript(() => localStorage.setItem("thel.phoneAccess", "1"));
+  await gotoApp(page, {
+    buildFeatures: { browserAccess: false, sshKeySetup: false },
+    buildFeaturesDelayMs: 100,
+    tailnet: [{ host: "box.tail0.ts.net", name: "box", os: "linux", online: true }],
+  });
+  await expect.poll(async () => (await mock(page)).buildFeaturesResolved).toBe(true);
+  await expect(page.getByRole("button", { name: /Linked devices/ })).toHaveCount(0);
+
+  await page.keyboard.press("Control+Comma");
+  await expect(page.getByRole("tab", { name: "Appearance" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Remote" })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Machines" }).click();
+  await expect(page.getByTestId("machine-row")).toHaveText(/mac/);
+  await expect(page.getByRole("button", { name: "From tailnet" })).toHaveCount(0);
+  await expect(page.getByText(/Can't list your tailnet/)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "More for mac" }).click();
+  await page.getByRole("menuitem", { name: "SSH setup" }).click();
+  const dialog = page.getByRole("dialog", { name: "SSH setup for mac" });
+  await expect(dialog.getByRole("radio", { name: /Your SSH setup/ })).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: /A key of yours/ })).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: /thel's own key/ })).toHaveCount(0);
+  expect((await mock(page)).webCalls).toBeUndefined();
+});
+
+test("a build with SSH key setup but no browser access hides only browser access", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page, {
+    buildFeatures: { browserAccess: false, sshKeySetup: true },
+    tailnet: [{ host: "box.tail0.ts.net", name: "box", os: "linux", online: true }],
+  });
+  await page.keyboard.press("Control+Comma");
+  await expect(page.getByRole("tab", { name: "Appearance" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: "Remote" })).toHaveCount(0);
+  await page.getByRole("tab", { name: "Machines" }).click();
+  await expect(page.getByRole("button", { name: "From tailnet" })).toHaveCount(0);
+
+  await page.getByRole("button", { name: "More for mac" }).click();
+  await page.getByRole("menuitem", { name: "SSH setup" }).click();
+  const dialog = page.getByRole("dialog", { name: "SSH setup for mac" });
+  await expect(dialog.getByRole("radio", { name: /thel's own key/ })).toBeVisible();
+});
+
+test("a build with browser access but no SSH key setup hides only thel's own key", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page, {
+    buildFeatures: { browserAccess: true, sshKeySetup: false },
+    tailnet: [{ host: "box.tail0.ts.net", name: "box", os: "linux", online: true }],
+  });
+  await page.keyboard.press("Control+Comma");
+  await expect(page.getByRole("tab", { name: "Remote" })).toBeVisible();
+  await page.getByRole("tab", { name: "Machines" }).click();
+  await expect(page.getByRole("button", { name: "From tailnet" })).toBeVisible();
+
+  await page.getByRole("button", { name: "More for mac" }).click();
+  await page.getByRole("menuitem", { name: "SSH setup" }).click();
+  const dialog = page.getByRole("dialog", { name: "SSH setup for mac" });
+  await expect(dialog.getByRole("radio", { name: /Your SSH setup/ })).toBeVisible();
+  await expect(dialog.getByRole("radio", { name: /thel's own key/ })).toHaveCount(0);
+});

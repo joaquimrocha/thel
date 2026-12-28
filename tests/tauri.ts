@@ -47,6 +47,10 @@ export interface MockConfig {
   machineError?: string;
   // The thel version Test connection finds on a machine.
   machineVersion?: string;
+  // build_features' answer (default: all features enabled).
+  buildFeatures?: Partial<{ browserAccess: boolean; sshKeySetup: boolean }>;
+  // How long build_features takes to resolve (tests fail-closed startup).
+  buildFeaturesDelayMs?: number;
   // tailnet_machines' answer (default: Tailscale is not installed).
   tailnet?: { host: string; name: string; os: string; online: boolean }[];
   // What machine_ssh answers; set_machine_ssh changes it.
@@ -218,7 +222,27 @@ function install(config: MockConfig) {
       const store = w.__MOCK__ as Record<string, unknown>;
       store.remoteCalls = [...((store.remoteCalls as unknown[]) ?? []), [cmd, machine]];
     }
+    // Each call to a browser-access command (web_*, tailnet_machines, window_typed, report_window).
+    if (
+      cmd.startsWith("web_") ||
+      cmd === "tailnet_machines" ||
+      cmd === "window_typed" ||
+      cmd === "report_window"
+    ) {
+      const store = w.__MOCK__ as Record<string, unknown>;
+      store.webCalls = [...((store.webCalls as string[]) ?? []), cmd];
+    }
     switch (cmd) {
+      case "build_features": {
+        const res = { browserAccess: true, sshKeySetup: true, ...m.buildFeatures };
+        const mark = () => {
+          (w.__MOCK__ as Record<string, unknown>).buildFeaturesResolved = true;
+          return res;
+        };
+        if (m.buildFeaturesDelayMs)
+          return new Promise((r) => setTimeout(() => r(mark()), m.buildFeaturesDelayMs));
+        return mark();
+      }
       case "connect_machine":
         if (m.machineError) throw m.machineError;
         return "0.9.0";

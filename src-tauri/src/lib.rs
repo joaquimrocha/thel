@@ -11,7 +11,7 @@ mod notify_cmd;
 mod opener;
 mod pty;
 mod session;
-#[cfg(unix)]
+#[cfg(all(unix, feature = "browser-access"))]
 mod web;
 
 use pty::{CreateOpts, TermMsg, TermStatus};
@@ -126,19 +126,42 @@ async fn connect_machine(target: String) -> Result<String, String> {
     }
 }
 
+/// Optional features compiled into this build, so the UI hides controls for
+/// features disabled at compile time.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BuildFeatures {
+    browser_access: bool,
+    ssh_key_setup: bool,
+}
+
+/// Reports which optional features were compiled into this build.
+#[tauri::command]
+fn build_features() -> BuildFeatures {
+    BuildFeatures {
+        browser_access: cfg!(all(unix, feature = "browser-access")),
+        ssh_key_setup: cfg!(all(unix, feature = "ssh-key-setup")),
+    }
+}
+
 /// Makes thel's own SSH key for `target` and returns the command that puts
 /// it on the machine (daemon::machine_key_setup).
-#[cfg(unix)]
+#[cfg(all(unix, feature = "ssh-key-setup"))]
 #[tauri::command]
 async fn machine_key_setup(target: String) -> Result<daemon::KeySetup, String> {
     blocking(move || daemon::machine_key_setup(&target)).await
 }
 
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "ssh-key-setup")))]
 #[tauri::command]
 async fn machine_key_setup(target: String) -> Result<(), String> {
     let _ = target;
-    Err("remote machines need the session daemon, which this platform lacks".into())
+    Err(if cfg!(unix) {
+        "SSH key setup is disabled in this build"
+    } else {
+        "remote machines need the session daemon, which this platform lacks"
+    }
+    .into())
 }
 
 /// How thel logs in to `target` (daemon::machine_ssh).
@@ -277,9 +300,9 @@ fn report_sessions(window: tauri::Window, sessions: Vec<session::DirSession>) ->
 /// sessions with their groups, tabs and splits. None forgets the window.
 #[tauri::command]
 fn report_window(window: tauri::Window, report: Option<serde_json::Value>) {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "browser-access"))]
     web::report_window(window.label().to_string(), report);
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, feature = "browser-access")))]
     let _ = (window, report);
 }
 
@@ -308,11 +331,21 @@ fn update_app_menu(app: tauri::AppHandle, profiles: Vec<menu::ProfileItem>, curr
     let _ = (app, profiles, current);
 }
 
+/// Error text for browser-access commands compiled without the feature or daemon.
+#[cfg(not(all(unix, feature = "browser-access")))]
+fn browser_access_unavailable() -> String {
+    if cfg!(unix) {
+        "browser access is disabled in this build".into()
+    } else {
+        "browser access needs the thel daemon (Linux, macOS)".into()
+    }
+}
+
 /// Turns on browser access: serves the page on loopback and this machine's
 /// Tailscale addresses, and returns its status (web::WebStatus).
 #[tauri::command]
 async fn web_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "browser-access"))]
     {
         let assets = app.asset_resolver();
         let dir = web_dir(&app)?;
@@ -332,16 +365,16 @@ async fn web_start(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
         .await?;
         serde_json::to_value(status).map_err(|e| e.to_string())
     }
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, feature = "browser-access")))]
     {
         let _ = app;
-        Err("browser access needs the thel daemon (Linux, macOS)".into())
+        Err(browser_access_unavailable())
     }
 }
 
 /// Where browser access keeps its HTTPS certificate and linked devices. A
 /// dev run shares them with the installed app: both serve the same machine.
-#[cfg(unix)]
+#[cfg(all(unix, feature = "browser-access"))]
 fn web_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     app.path().app_config_dir().map_err(|e| e.to_string())
 }
@@ -351,17 +384,17 @@ fn web_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
 /// restarts.
 #[tauri::command]
 async fn web_get_cert(app: tauri::AppHandle, on_authorized: Channel<()>) -> Result<(), String> {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "browser-access"))]
     {
         web::get_cert(web_dir(&app)?, move || {
             let _ = on_authorized.send(());
         })
         .await
     }
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, feature = "browser-access")))]
     {
         let _ = (app, on_authorized);
-        Err("browser access needs the thel daemon (Linux, macOS)".into())
+        Err(browser_access_unavailable())
     }
 }
 
@@ -369,7 +402,7 @@ async fn web_get_cert(app: tauri::AppHandle, on_authorized: Channel<()>) -> Resu
 /// waits for its ports to free up.
 #[tauri::command]
 async fn web_stop() {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "browser-access"))]
     web::stop_and_wait().await;
 }
 
@@ -377,14 +410,14 @@ async fn web_stop() {
 /// `passkey` takes a device with a passkey only (web::link_start).
 #[tauri::command]
 fn web_link_start(passkey: bool) -> Result<String, String> {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "browser-access"))]
     {
         web::link_start(passkey)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, feature = "browser-access")))]
     {
         let _ = passkey;
-        Err("browser access needs the thel daemon (Linux, macOS)".into())
+        Err(browser_access_unavailable())
     }
 }
 
@@ -392,94 +425,99 @@ fn web_link_start(passkey: bool) -> Result<String, String> {
 /// with a one-time code, for the GUI to open (web::link_here).
 #[tauri::command]
 fn web_link_here() -> Result<String, String> {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "browser-access"))]
     {
         web::link_here()
     }
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, feature = "browser-access")))]
     {
-        Err("browser access needs the thel daemon (Linux, macOS)".into())
+        Err(browser_access_unavailable())
     }
 }
 
 /// Links the device that asked, after the user checked its code.
 #[tauri::command]
 fn web_link_confirm(code: String) -> Result<(), String> {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "browser-access"))]
     {
         web::link_confirm(&code)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, feature = "browser-access")))]
     {
         let _ = code;
-        Err("browser access needs the thel daemon (Linux, macOS)".into())
+        Err(browser_access_unavailable())
     }
 }
 
 /// Ends linking, refusing the device that asked.
 #[tauri::command]
 fn web_link_cancel() {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "browser-access"))]
     web::link_cancel();
 }
 
 /// Forgets a linked device and ends its terminals on the page.
 #[tauri::command]
 fn web_unlink(id: String) -> Result<(), String> {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "browser-access"))]
     {
         web::unlink(&id)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(all(unix, feature = "browser-access")))]
     {
         let _ = id;
-        Err("browser access needs the thel daemon (Linux, macOS)".into())
+        Err(browser_access_unavailable())
     }
 }
 
 /// The computers on the tailnet that could run thel, for Settings >
 /// Machines (web::tailnet_machines).
-#[cfg(unix)]
+#[cfg(all(unix, feature = "browser-access"))]
 #[tauri::command]
 async fn tailnet_machines() -> Result<Vec<web::TailnetMachine>, String> {
     blocking(web::tailnet_machines).await
 }
 
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "browser-access")))]
 #[tauri::command]
 async fn tailnet_machines() -> Result<Vec<()>, String> {
-    Err("Tailscale lookups need the session daemon, which this platform lacks".into())
+    Err(if cfg!(unix) {
+        "Tailscale lookups are disabled in this build"
+    } else {
+        "Tailscale lookups need the session daemon, which this platform lacks"
+    }
+    .into())
 }
 
 /// The user typed into a terminal in this window, which takes over from a
 /// browser page's device that drove (web::window_typed).
 #[tauri::command]
 fn window_typed() {
-    #[cfg(unix)]
+    #[cfg(all(unix, feature = "browser-access"))]
     web::window_typed();
 }
 
 /// Sends a notification thel shows to the browser page's device that
 /// drives, if one does (web::push_notification).
-#[cfg(unix)]
+#[cfg(all(unix, feature = "browser-access"))]
 #[tauri::command]
 fn web_push(title: String, body: String, terminal: String) {
     web::push_notification(&title, &body, &terminal);
 }
 
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "browser-access")))]
 #[tauri::command]
 fn web_push(title: String, body: String, terminal: String) {
     let _ = (title, body, terminal);
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, feature = "browser-access"))]
 #[tauri::command]
 fn web_status() -> web::WebStatus {
     web::status()
 }
 
-#[cfg(not(unix))]
+#[cfg(not(all(unix, feature = "browser-access")))]
 #[tauri::command]
 fn web_status() -> serde_json::Value {
     serde_json::json!({ "url": null, "local_url": null, "error": null, "https_until": null, "devices": [], "link_request": null })
@@ -1226,6 +1264,7 @@ pub fn run() {
             let _ = (app, event);
         })
         .invoke_handler(tauri::generate_handler![
+            build_features,
             agents::agy_plugin,
             agents::set_agy_plugin,
             create_session,
@@ -1296,11 +1335,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
         .run(|_, event| {
-            #[cfg(unix)]
+            #[cfg(all(unix, feature = "browser-access"))]
             if let tauri::RunEvent::Exit = event {
                 web::stop();
             }
-            #[cfg(not(unix))]
+            #[cfg(not(all(unix, feature = "browser-access")))]
             let _ = event;
         });
 }
