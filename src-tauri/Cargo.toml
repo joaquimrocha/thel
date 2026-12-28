@@ -11,6 +11,14 @@ license = "Apache-2.0"
 name = "thel_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[features]
+default = ["browser-access", "ssh-key-setup"]
+# Serve sessions in a browser (over Tailscale or loopback), list tailnet
+# machines in Settings > Machines, and send Web Push notifications (docs/phone.md).
+browser-access = ["dep:axum", "dep:tokio", "dep:tokio-rustls", "dep:ring"]
+# Generate and install thel's own passphrase-less SSH key for remote machines.
+ssh-key-setup = []
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -36,12 +44,12 @@ vt100 = "0.18"
 libc = "0.2"
 # Phone access (web.rs): the page and its WebSocket, on the tokio runtime
 # Tauri already runs.
-axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
-tokio = { version = "1", features = ["macros", "net", "rt", "sync", "time"] }
+axum = { version = "0.8", optional = true, default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+tokio = { version = "1", optional = true, features = ["macros", "net", "rt", "sync", "time"] }
 # HTTPS for browser access, with a certificate from `tailscale cert`.
-tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-rustls = { version = "0.26", optional = true, default-features = false, features = ["ring", "tls12"] }
 # SHA-256 for the linked devices' keys; tokio-rustls already builds it.
-ring = "0.17"
+ring = { version = "0.17", optional = true }
 
 # Browser access tests call its router directly.
 [target.'cfg(unix)'.dev-dependencies]

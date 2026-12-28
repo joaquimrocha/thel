@@ -34,7 +34,7 @@ which the suite starts unless one already serves :1420.
 
 ```sh
 cargo install tauri-driver --locked   # once; also needs WebKitWebDriver (webkitgtk)
-cargo build --manifest-path src-tauri/Cargo.toml --no-default-features  # what `pnpm tauri dev` builds
+cargo build --manifest-path src-tauri/Cargo.toml  # what `pnpm tauri dev` builds
 pnpm test:e2e
 ```
 

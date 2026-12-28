@@ -49,6 +49,7 @@ import { useSessions, sessionTerminals } from "@/store/sessions";
 import { activateNotification } from "@/store/notifications";
 import { useUI } from "@/store/ui";
 import { usePrefs, initPrefsSync } from "@/store/prefs";
+import { hydrateBuildFeatures, useBuildFeatures } from "@/store/buildFeatures";
 import { askQuitSessions } from "@/lib/quitPrompt";
 import { takeCloseOrder, listenForCloseOrders } from "@/lib/closeAll";
 import { CloseAllDialog } from "@/components/CloseAllDialog";
@@ -64,6 +65,7 @@ import { initNativeMenu } from "@/lib/nativeMenu";
 export default function App() {
   const paletteOpen = useUI((s) => s.paletteOpen);
   const setPaletteOpen = useUI((s) => s.setPaletteOpen);
+  const browserAccess = useBuildFeatures((s) => s.browserAccess);
 
   // Reflect the active session (and non-default profile) in the OS window title.
   const activeName = useSessions((s) =>
@@ -111,6 +113,7 @@ export default function App() {
   useEffect(() => {
     void initFocusTracking();
     void initPrefsSync();
+    void hydrateBuildFeatures();
   }, []);
 
   // A clicked OS notification raises this window (in Rust) and emits this with
@@ -175,7 +178,11 @@ export default function App() {
       // The window is closing for real now, so take it out of the list of
       // profiles to reopen on the next launch (a Close all order already did),
       // and its sessions out of what `thel session` and the browser page reach.
-      if (order || (await releaseProfileWindow())) await Promise.all([withdrawSessions(), withdrawWindow()]);
+      if (order || (await releaseProfileWindow())) {
+        const withdraw = [withdrawSessions()];
+        if (useBuildFeatures.getState().browserAccess) withdraw.push(withdrawWindow());
+        await Promise.all(withdraw);
+      }
     });
     return () => void unlisten.then((f) => f());
   }, []);
@@ -197,13 +204,14 @@ export default function App() {
         useUI.getState().setDaemonUpdate(health);
         return;
       }
+      const features = await hydrateBuildFeatures();
       // Errors show on the Phone settings tab.
-      if (usePrefs.getState().phoneAccess) void startPhone().catch(() => {});
+      if (features.browserAccess && usePrefs.getState().phoneAccess) void startPhone().catch(() => {});
       const stopMoves = await startSessionMoves();
       await hydrateSessions();
       const stopPersistence = startPersistence();
       const stopBridge = startSessionBridge();
-      const stopReports = startWindowReports();
+      const stopReports = features.browserAccess ? startWindowReports() : () => {};
       void showInitialScreenOnFirstRun();
       unsubscribe = () => {
         stopPersistence();
@@ -243,6 +251,7 @@ export default function App() {
   // The phone page asks to start restored terminals no window started yet,
   // and says when one of its devices drives.
   useEffect(() => {
+    if (!browserAccess) return;
     let unlisten = () => {};
     let stopped = false;
     void Promise.all([listenPhoneStarts(), listenPageDriving()]).then((us) => {
@@ -254,7 +263,7 @@ export default function App() {
       stopped = true;
       unlisten();
     };
-  }, []);
+  }, [browserAccess]);
 
   // Keep the icon library in sync across profile windows.
   useEffect(() => {
@@ -333,7 +342,7 @@ export default function App() {
       <InitialScreen />
       <LaunchersDialog />
       <NotificationsDialog />
-      <RemoteDialogs />
+      {browserAccess && <RemoteDialogs />}
       <SessionsDialog />
       <DaemonUpdateDialog />
       <QuitSessionsDialog />

@@ -1075,6 +1075,7 @@ fn is_focus_report(data: &[u8]) -> bool {
 
 /// Whether `data`, from a client, is the user's typing: neither a terminal's
 /// reply to a program's query nor a focus change, which come with no key.
+#[cfg(any(test, feature = "browser-access"))]
 pub(crate) fn is_typing(data: &[u8]) -> bool {
     !is_reply(data) && !is_focus_report(data)
 }
@@ -3610,8 +3611,12 @@ fn ssh_settings_in(dir: &Path, target: &str) -> SshSettings {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    if !cfg!(feature = "ssh-key-setup") && s.key == Some(KeyChoice::Own) {
+        s.key = None;
+    }
     if s.key.is_none() {
-        s.key = Some(if machine_key_in(dir, target).exists() { KeyChoice::Own } else { KeyChoice::Ssh });
+        let own = cfg!(feature = "ssh-key-setup") && machine_key_in(dir, target).exists();
+        s.key = Some(if own { KeyChoice::Own } else { KeyChoice::Ssh });
     }
     s
 }
@@ -3623,6 +3628,9 @@ fn set_ssh_settings_in(dir: &Path, target: &str, mut s: SshSettings) -> Result<(
     }
     if s.port == Some(0) {
         return Err("port 0 is not a port".into());
+    }
+    if !cfg!(feature = "ssh-key-setup") && matches!(s.key, Some(KeyChoice::Own)) {
+        return Err("SSH key setup is disabled in this build".into());
     }
     if let Some(KeyChoice::File(p)) = &s.key {
         let p = p.trim();
@@ -3654,7 +3662,7 @@ fn ssh_login_args(target: &str) -> Vec<String> {
         args.extend(["-p".to_string(), port.to_string()]);
     }
     let key = match s.key {
-        Some(KeyChoice::Own) => Some(machine_key_in(dir, target)).filter(|k| k.exists()),
+        Some(KeyChoice::Own) if cfg!(feature = "ssh-key-setup") => Some(machine_key_in(dir, target)).filter(|k| k.exists()),
         Some(KeyChoice::File(p)) => Some(p.into()),
         _ => None,
     };
@@ -3668,7 +3676,8 @@ fn ssh_login_args(target: &str) -> Vec<String> {
 pub fn machine_ssh(target: &str) -> Result<MachineSsh, String> {
     let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
     let s = ssh_settings_in(dir, target);
-    Ok(MachineSsh { key: s.key.unwrap_or(KeyChoice::Ssh), port: s.port, own: machine_key_in(dir, target).exists() })
+    let own = cfg!(feature = "ssh-key-setup") && machine_key_in(dir, target).exists();
+    Ok(MachineSsh { key: s.key.unwrap_or(KeyChoice::Ssh), port: s.port, own })
 }
 
 /// Makes thel log in to `target` as `s` says from now on. A shared
@@ -3736,6 +3745,7 @@ fn ssh_keys_in(dir: &Path) -> Vec<SshKey> {
 
 /// What setting up thel's key for a machine takes: the key's file, and the
 /// command that puts its public half on the machine.
+#[cfg(feature = "ssh-key-setup")]
 #[derive(Serialize, Debug)]
 pub struct KeySetup {
     pub key: String,
@@ -3748,6 +3758,7 @@ pub struct KeySetup {
 // Reads the authorized_keys line from stdin on the machine and adds it,
 // unless it is there already. $1 is the line, $2 the SSH target, $3 its
 // port or empty.
+#[cfg(feature = "ssh-key-setup")]
 const INSTALL_SCRIPT: &str = r#"printf '%s\n' "$1" | ssh -o ControlPath=none ${3:+-p "$3"} -- "$2" 'umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && read -r l && { grep -qxF "$l" ~/.ssh/authorized_keys || printf "%s\n" "$l" >> ~/.ssh/authorized_keys; }' && printf '\nDone: thel can now reach %s. Back in thel, press Test connection.\n' "$2""#;
 
 /// Makes thel's own key for `target` in `dir`, unless it exists, and says how
@@ -3755,11 +3766,13 @@ const INSTALL_SCRIPT: &str = r#"printf '%s\n' "$1" | ssh -o ControlPath=none ${3
 /// unattended, and the machine runs only `thel bridge` for it: no other
 /// command, forwarding or terminal. It is used for every connection to that
 /// target from then on.
+#[cfg(feature = "ssh-key-setup")]
 pub fn machine_key_setup(target: &str) -> Result<KeySetup, String> {
     let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
     key_setup_in(dir, target)
 }
 
+#[cfg(feature = "ssh-key-setup")]
 fn key_setup_in(dir: &Path, target: &str) -> Result<KeySetup, String> {
     if target.is_empty() || target.starts_with('-') || target.chars().any(char::is_whitespace) {
         return Err(format!("not an SSH host: {target:?}"));
@@ -4218,6 +4231,7 @@ pub enum AttachEvent {
     /// The daemon refused the attach, e.g. for an id it doesn't run.
     Error(String),
     /// Whether the tab has this client's size, or another client's.
+    #[cfg_attr(not(feature = "browser-access"), allow(dead_code))]
     Fit(bool),
 }
 
@@ -4257,6 +4271,7 @@ impl Attached {
     }
 
     /// Gives the tab this client's size again, as typing would.
+    #[cfg(feature = "browser-access")]
     pub fn use_size(&mut self) -> io::Result<()> {
         let cmd = Command::Use { id: self.id.clone() };
         write_frame(&mut self.to, CONTROL, &serde_json::to_vec(&cmd).unwrap_or_default())
@@ -5524,6 +5539,7 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(2));
     }
 
+    #[cfg(feature = "ssh-key-setup")]
     #[test]
     fn a_machine_key_is_made_once_and_installed_once() {
         let mut template = std::env::temp_dir().join("thel-keys.XXXXXX").into_os_string().into_encoded_bytes();
@@ -5581,6 +5597,19 @@ mod tests {
         assert_eq!(auth, format!("restrict,command=\"{BRIDGE_COMMAND}\" {}\n", public.trim()));
         assert_eq!(std::fs::metadata(home.join(".ssh")).unwrap().mode() & 0o777, 0o700);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(not(feature = "ssh-key-setup"))]
+    #[test]
+    fn a_build_without_ssh_key_setup_ignores_and_refuses_own_key() {
+        let dir = crate::session::TestDir::new("thel-no-key-setup");
+        let target = "box";
+        // Even if a pre-existing key file or saved "own" setting is on disk,
+        // thel falls back to the user's SSH setup and refuses saving KeyChoice::Own.
+        std::fs::write(machine_key_in(&dir.0, target), "dummy").unwrap();
+        std::fs::write(settings_file_in(&dir.0, target), r#"{"key":{"kind":"own"},"port":2222}"#).unwrap();
+        assert_eq!(ssh_settings_in(&dir.0, target), SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222) });
+        assert!(set_ssh_settings_in(&dir.0, target, SshSettings { key: Some(KeyChoice::Own), port: None }).is_err());
     }
 
     #[test]

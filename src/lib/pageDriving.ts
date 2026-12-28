@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { useBuildFeatures } from "@/store/buildFeatures";
 
 // When the device that drives stops driving, in ms since the epoch; 0 for none.
 let until = 0;
@@ -23,6 +24,7 @@ const RETELL_MS = 30_000;
 /** The user typed into a terminal in this window, which takes over from a
  * device that drove. */
 export function noteWindowTyped() {
+  if (!useBuildFeatures.getState().browserAccess) return;
   if (!pageDriving() && Date.now() - told < RETELL_MS) return;
   told = Date.now();
   until = 0;

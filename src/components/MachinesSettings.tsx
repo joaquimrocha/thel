@@ -12,6 +12,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { usePrefs } from "@/store/prefs";
+import { useBuildFeatures } from "@/store/buildFeatures";
 import {
   homeDir,
   machineKeySetup,
@@ -37,6 +38,8 @@ const TARGET = /^[^\s-]\S*$/;
 export function MachinesSettings() {
   const machines = usePrefs((s) => s.machines);
   const setMachines = usePrefs((s) => s.setMachines);
+  const browserAccess = useBuildFeatures((s) => s.browserAccess);
+  const sshKeySetup = useBuildFeatures((s) => s.sshKeySetup);
   const [target, setTarget] = useState("");
   // The last test's outcome per machine; ok is undefined while it runs.
   const [tests, setTests] = useState<Record<string, { ok?: boolean; text: string }>>({});
@@ -46,11 +49,13 @@ export function MachinesSettings() {
   const [sshOf, setSshOf] = useState<string | null>(null);
 
   useEffect(() => {
+    // Tailscale discovery lives in web.rs, omitted when browser-access is off.
+    if (!browserAccess) return;
     tailnetMachines().then(
       (list) => setTailnet({ list: list.filter((m) => TARGET.test(m.host)) }),
       (e) => setTailnet({ error: String(e) }),
     );
-  }, []);
+  }, [browserAccess]);
   // A machine added as user@host is the same computer as host.
   const added = (host: string) => machines.some((m) => m === host || m.endsWith(`@${host}`));
   const offered = tailnet.list?.filter((m) => !added(m.host)) ?? [];
@@ -103,7 +108,7 @@ export function MachinesSettings() {
       </p>
       <ul className="space-y-2">
         {machines.map((m) => {
-          const hint = tests[m]?.ok === false ? sshHint(tests[m].text) : null;
+          const hint = tests[m]?.ok === false ? sshHint(tests[m].text, { browserAccess, sshKeySetup }) : null;
           return (
             <li key={m} data-testid="machine-row" className="space-y-1">
               <div className="flex items-center gap-2">
@@ -246,6 +251,7 @@ function SshDialog({
   onSaved: () => void;
   setUpKey: (m: string) => Promise<void>;
 }) {
+  const sshKeySetup = useBuildFeatures((s) => s.sshKeySetup);
   const [own, setOwn] = useState(false);
   const [kind, setKind] = useState<KeyChoice["kind"]>("ssh");
   const [path, setPath] = useState("");
@@ -377,19 +383,21 @@ function SshDialog({
               )}
               {keys.find((k) => k.path === file)?.touch && (
                 <p className="text-xs text-destructive">
-                  A security key needs a touch on each login, which thel can't ask for. Use thel's own key.
+                  A security key needs a touch on each login, which thel can't ask for.
+                  {sshKeySetup && " Use thel's own key."}
                 </p>
               )}
             </div>
           )}
-          {option(
-            "own",
-            "thel's own key",
-            own
-              ? "A key for thel alone, which can only run thel there."
-              : "A key for thel alone, for when yours needs a prompt or a touch. Not set up yet.",
-          )}
-          {kind === "own" && (
+          {sshKeySetup &&
+            option(
+              "own",
+              "thel's own key",
+              own
+                ? "A key for thel alone, which can only run thel there."
+                : "A key for thel alone, for when yours needs a prompt or a touch. Not set up yet.",
+            )}
+          {sshKeySetup && kind === "own" && (
             <div className="pl-6">
               <Button
                 variant="outline"

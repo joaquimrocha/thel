@@ -45,6 +45,7 @@ import { useUI } from "@/store/ui";
 import { showShortcuts } from "@/lib/views";
 import { useTheme } from "@/store/theme";
 import { usePrefs, type SessionsOnClose } from "@/store/prefs";
+import { useBuildFeatures } from "@/store/buildFeatures";
 import {
   zoomedFontSize,
   SCROLLBACK_MAX,
@@ -320,6 +321,10 @@ type TabId = (typeof TABS)[number]["value"];
 export function SettingsDialog() {
   const open = useUI((s) => s.settingsOpen);
   const settingsTab = useUI((s) => s.settingsTab);
+  const browserAccess = useBuildFeatures((s) => s.browserAccess);
+  // The Remote tab drives web.rs, which is omitted when browser-access is off.
+  const shownTabs = SHOWN_TABS.filter((t) => browserAccess || t.value !== "phone");
+  const activeTab = shownTabs.some((t) => t.value === settingsTab) ? settingsTab : shownTabs[0].value;
   const setOpen = useUI((s) => s.setSettingsOpen);
   const openLaunchers = useUI((s) => s.openLaunchers);
   const setInitialScreenOpen = useUI((s) => s.setInitialScreenOpen);
@@ -941,8 +946,8 @@ export function SettingsDialog() {
         </DialogHeader>
 
         <Tabs
-          key={settingsTab}
-          defaultValue={settingsTab}
+          key={activeTab}
+          defaultValue={activeTab}
           onValueChange={() => setQuery("")}
           orientation="vertical"
           className="flex min-w-0 gap-5"
@@ -951,7 +956,7 @@ export function SettingsDialog() {
             onClick={() => setQuery("")}
             className="flex h-auto w-40 shrink-0 flex-col items-stretch justify-start gap-1 bg-transparent p-0"
           >
-            {SHOWN_TABS.map(({ value, label, icon: Icon }) => (
+            {shownTabs.map(({ value, label, icon: Icon }) => (
               <TabsTrigger
                 key={value}
                 value={value}
@@ -972,7 +977,7 @@ export function SettingsDialog() {
             <Query.Provider value={q}>
               {q ? (
                 <div className="group/results space-y-5">
-                  {SHOWN_TABS.map(({ value, label }) => (
+                  {shownTabs.map(({ value, label }) => (
                     <Section key={value} title={label} tab>
                       {panels[value]}
                     </Section>
@@ -982,7 +987,7 @@ export function SettingsDialog() {
                   </p>
                 </div>
               ) : (
-                SHOWN_TABS.map(({ value }) => (
+                shownTabs.map(({ value }) => (
                   <TabsContent key={value} value={value} className="mt-0 space-y-5">
                     {panels[value]}
                   </TabsContent>
