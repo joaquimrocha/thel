@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ChevronDown, Ellipsis, KeyRound, Trash2 } from "lucide-react";
+import { ChevronDown, Ellipsis, KeyRound, Plus, Trash2 } from "lucide-react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { Button } from "@/components/ui/button";
@@ -28,6 +28,7 @@ import {
 import { runLocally } from "@/lib/launch";
 import { useUI } from "@/store/ui";
 import { sshHint } from "@/lib/sshHints";
+import { envToRows, rowsToEnv, type EnvRow } from "@/lib/machineEnv";
 import { cn, inputClass } from "@/lib/utils";
 
 // What ssh takes as a destination; a leading "-" would read as an option.
@@ -252,34 +253,80 @@ function SshDialog({
   setUpKey: (m: string) => Promise<void>;
 }) {
   const sshKeySetup = useBuildFeatures((s) => s.sshKeySetup);
+  const [loaded, setLoaded] = useState(false);
   const [own, setOwn] = useState(false);
   const [kind, setKind] = useState<KeyChoice["kind"]>("ssh");
   const [path, setPath] = useState("");
   const [port, setPort] = useState("");
+  const [envRows, setEnvRows] = useState<EnvRow[]>([]);
+  const nextEnvId = useRef(1);
+  const envNameRefs = useRef(new Map<number, HTMLInputElement>());
+  const addEnvButtonRef = useRef<HTMLButtonElement>(null);
+  const [focusEnvTarget, setFocusEnvTarget] = useState<number | "add" | null>(null);
   const [keys, setKeys] = useState<SshKey[]>([]);
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (focusEnvTarget === null) return;
+    if (focusEnvTarget === "add") addEnvButtonRef.current?.focus();
+    else envNameRefs.current.get(focusEnvTarget)?.focus();
+    setFocusEnvTarget(null);
+  }, [focusEnvTarget, envRows]);
+
+  useEffect(() => {
+    let active = true;
     machineSsh(machine).then(
       (s) => {
+        if (!active) return;
         setOwn(s.own);
         setKind(s.key.kind);
         if (s.key.kind === "file") setPath(s.key.path);
         setPort(s.port ? String(s.port) : "");
+        const rows = envToRows(s.env, nextEnvId.current);
+        nextEnvId.current += rows.length;
+        setEnvRows(rows);
+        setLoaded(true);
       },
-      (e) => setError(String(e)),
+      (e) => {
+        if (active) setError(String(e));
+      },
     );
-    sshKeys().then(setKeys, () => {});
+    sshKeys().then((list) => {
+      if (active) setKeys(list);
+    }, () => {});
+    return () => {
+      active = false;
+    };
   }, [machine]);
 
   const portNumber = port.trim() ? Number(port.trim()) : null;
   const portBad = portNumber !== null && !(Number.isInteger(portNumber) && portNumber > 0 && portNumber < 65536);
   const file = path.trim();
+  const { env, error: envError } = rowsToEnv(envRows);
   const settings = (k: KeyChoice["kind"]) => ({
     key: (k === "file" ? { kind: k, path: file } : { kind: k }) as KeyChoice,
     port: portNumber,
+    env,
   });
-  const save = () => setMachineSsh(machine, settings(kind)).then(onSaved, (e) => setError(String(e)));
+  const canSave = loaded && !portBad && !envError && (kind !== "file" || (!!file && !file.endsWith(".pub")));
+  const save = () => {
+    if (!canSave) return Promise.resolve();
+    return setMachineSsh(machine, settings(kind)).then(onSaved, (e) => setError(String(e)));
+  };
+  const addEnvRow = () => {
+    const id = nextEnvId.current++;
+    setEnvRows((rows) => [...rows, { id, key: "", value: "" }]);
+    setFocusEnvTarget(id);
+  };
+  const updateEnvRow = (id: number, patch: Partial<Pick<EnvRow, "key" | "value">>) =>
+    setEnvRows((rows) => rows.map((r) => (r.id === id ? { ...r, ...patch } : r)));
+  const removeEnvRow = (id: number) => {
+    const index = envRows.findIndex((r) => r.id === id);
+    const next = envRows.filter((r) => r.id !== id);
+    setEnvRows(next);
+    const neighbor = next[Math.min(index, next.length - 1)];
+    setFocusEnvTarget(neighbor ? neighbor.id : "add");
+  };
   const browse = async () => {
     const home = await homeDir();
     const picked = await open({ defaultPath: home ? `${home}/.ssh` : undefined });
@@ -299,7 +346,7 @@ function SshDialog({
 
   return (
     <Dialog open onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-lg">
+      <DialogContent className="max-h-[85vh] max-w-lg">
         <DialogHeader>
           <DialogTitle>SSH setup for {machine}</DialogTitle>
           <DialogDescription>
@@ -307,6 +354,7 @@ function SshDialog({
             from your SSH agent.
           </DialogDescription>
         </DialogHeader>
+        <div className="thin-scrollbar -m-1 min-w-0 max-h-[55vh] space-y-4 overflow-y-auto p-1">
         <label className="flex items-center gap-2 text-sm">
           <span className="w-12 shrink-0">Port</span>
           <input
@@ -337,7 +385,7 @@ function SshDialog({
                   autoFocus
                   value={path}
                   onChange={(e) => setPath(e.target.value)}
-                  onKeyDown={(e) => e.key === "Enter" && file && !portBad && void save()}
+                  onKeyDown={(e) => e.key === "Enter" && canSave && void save()}
                   placeholder="~/.ssh/id_ed25519"
                   aria-label="Key file"
                   spellCheck={false}
@@ -402,7 +450,7 @@ function SshDialog({
               <Button
                 variant="outline"
                 size="sm"
-                disabled={portBad}
+                disabled={!loaded || portBad || !!envError}
                 onClick={() =>
                   void setMachineSsh(machine, settings("own")).then(() => setUpKey(machine), (e) => setError(String(e)))
                 }
@@ -415,6 +463,57 @@ function SshDialog({
             </div>
           )}
         </fieldset>
+        <fieldset className="min-w-0 space-y-2">
+          <legend className="text-sm font-medium">Environment</legend>
+          <p className="text-xs text-muted-foreground">
+            Extra variables set for new terminals on {machine}.
+          </p>
+          {envRows.length > 0 && (
+            <div className="space-y-1.5">
+              {envRows.map((row) => {
+                const name = row.key.trim();
+                return (
+                  <div key={row.id} data-testid="machine-env-row" className="flex items-center gap-2">
+                    <input
+                      ref={(el) => {
+                        if (el) envNameRefs.current.set(row.id, el);
+                        else envNameRefs.current.delete(row.id);
+                      }}
+                      value={row.key}
+                      onChange={(e) => updateEnvRow(row.id, { key: e.target.value })}
+                      placeholder="NAME"
+                      aria-label="Variable name"
+                      spellCheck={false}
+                      className={cn(inputClass, "w-36 shrink-0 font-mono")}
+                    />
+                    <input
+                      value={row.value}
+                      onChange={(e) => updateEnvRow(row.id, { value: e.target.value })}
+                      placeholder="value"
+                      aria-label={name ? `Value of ${name}` : "Variable value"}
+                      spellCheck={false}
+                      className={cn(inputClass, "min-w-0 flex-1 font-mono")}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-8 shrink-0"
+                      aria-label={name ? `Remove ${name}` : "Remove variable"}
+                      onClick={() => removeEnvRow(row.id)}
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {envError && <p className="text-xs text-destructive">{envError}</p>}
+          <Button ref={addEnvButtonRef} variant="outline" size="sm" disabled={!loaded} onClick={addEnvRow}>
+            <Plus className="size-4" /> Add variable
+          </Button>
+        </fieldset>
+        </div>
         {error && (
           <p role="alert" className="break-words text-xs text-destructive">
             {error}
@@ -424,11 +523,7 @@ function SshDialog({
           <Button variant="ghost" size="sm" onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            size="sm"
-            onClick={() => void save()}
-            disabled={portBad || (kind === "file" && (!file || file.endsWith(".pub")))}
-          >
+          <Button size="sm" onClick={() => void save()} disabled={!canSave}>
             Save
           </Button>
         </DialogFooter>

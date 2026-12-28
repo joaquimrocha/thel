@@ -54,7 +54,7 @@ export interface MockConfig {
   // tailnet_machines' answer (default: Tailscale is not installed).
   tailnet?: { host: string; name: string; os: string; online: boolean }[];
   // What machine_ssh answers; set_machine_ssh changes it.
-  machineSsh?: { key?: { kind: string; path?: string }; port?: number | null; own?: boolean };
+  machineSsh?: { key?: { kind: string; path?: string }; port?: number | null; env?: Record<string, string>; own?: boolean };
   // ssh_keys' answer (default: none).
   sshKeys?: { path: string; kind: string; comment: string; touch: boolean }[];
   // Folder returned by the "Browse for folder" dialog (null = cancelled).
@@ -252,11 +252,15 @@ function install(config: MockConfig) {
       case "machine_key_setup":
         return { key: `/cfg/machine-keys/${args.target}`, command: ["sh", "-c", "printf '%s' \"$1\" | ssh -- \"$2\"", "thel-key-setup", "restrict ssh-ed25519 AAA", args.target] };
       case "machine_ssh":
-        return { key: { kind: "ssh" }, port: null, own: false, ...m.machineSsh };
+        return { key: { kind: "ssh" }, port: null, env: {}, own: false, ...m.machineSsh };
       case "set_machine_ssh": {
         const settings = args.settings as NonNullable<MockConfig["machineSsh"]>;
         if (settings.key?.kind === "file" && !settings.key.path?.startsWith("/"))
           throw `${settings.key.path}: give the key file's full path`;
+        for (const k of Object.keys(settings.env ?? {})) {
+          if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(k)) throw `not an environment variable name: ${JSON.stringify(k)}`;
+          if (k === "THEL" || k.startsWith("THEL_")) throw `${k}: THEL and THEL_* are reserved for thel`;
+        }
         m.machineSsh = { ...m.machineSsh, ...settings };
         return null;
       }
