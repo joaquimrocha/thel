@@ -451,3 +451,57 @@ test("a build with browser access but no SSH key setup hides only thel's own key
   await expect(dialog.getByRole("radio", { name: /Your SSH setup/ })).toBeVisible();
   await expect(dialog.getByRole("radio", { name: /thel's own key/ })).toHaveCount(0);
 });
+
+test("SSH setup saves environment variables for terminals on a machine", async ({ page }) => {
+  await withMachines(page);
+  await gotoApp(page);
+  await page.keyboard.press("Control+Comma");
+  await page.getByRole("tab", { name: "Machines" }).click();
+  await page.getByRole("button", { name: "More for mac" }).click();
+  await page.getByRole("menuitem", { name: "SSH setup" }).click();
+
+  const dialog = page.getByRole("dialog", { name: "SSH setup for mac" });
+  const save = dialog.getByRole("button", { name: "Save" });
+  await dialog.getByRole("button", { name: "Add variable" }).click();
+  const rows = dialog.getByTestId("machine-env-row");
+  await expect(rows).toHaveCount(1);
+  await expect(rows.nth(0).getByLabel("Variable name")).toBeFocused();
+
+  await rows.nth(0).getByLabel("Variable name").fill("1BAD");
+  await rows.nth(0).getByLabel("Value of 1BAD").fill("1");
+  await expect(dialog.getByText(/does not start with a digit/)).toBeVisible();
+  await expect(save).toBeDisabled();
+
+  await rows.nth(0).getByLabel("Variable name").fill("THEL_TERMINAL_ID");
+  await expect(dialog.getByText(/reserved for thel/)).toBeVisible();
+  await expect(save).toBeDisabled();
+
+  await rows.nth(0).getByLabel("Variable name").fill("EDITOR");
+  await rows.nth(0).getByLabel("Value of EDITOR").fill("vim");
+  await expect(save).toBeEnabled();
+
+  await dialog.getByRole("button", { name: "Add variable" }).click();
+  await rows.nth(1).getByLabel("Variable name").fill("EDITOR");
+  await expect(dialog.getByText(/EDITOR is already in the list/)).toBeVisible();
+  await expect(save).toBeDisabled();
+
+  await rows.nth(1).getByLabel("Variable name").fill("EMPTY_OK");
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect((await mock(page)).machineSsh.env).toEqual({ EDITOR: "vim", EMPTY_OK: "" });
+
+  await page.getByRole("button", { name: "More for mac" }).click();
+  await page.getByRole("menuitem", { name: "SSH setup" }).click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0).getByLabel("Variable name")).toHaveValue("EDITOR");
+  await expect(rows.nth(0).getByLabel("Value of EDITOR")).toHaveValue("vim");
+  await expect(rows.nth(1).getByLabel("Variable name")).toHaveValue("EMPTY_OK");
+  await expect(rows.nth(1).getByLabel("Value of EMPTY_OK")).toHaveValue("");
+
+  await dialog.getByRole("button", { name: "Remove EMPTY_OK" }).click();
+  await expect(rows).toHaveCount(1);
+  await expect(rows.nth(0).getByLabel("Variable name")).toBeFocused();
+  await save.click();
+  await expect(dialog).toHaveCount(0);
+  expect((await mock(page)).machineSsh.env).toEqual({ EDITOR: "vim" });
+});

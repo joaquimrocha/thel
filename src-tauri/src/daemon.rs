@@ -11,7 +11,7 @@
 //! threads; the wire is typed, length-prefixed frames (JSON control + binary
 //! output/input).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::net::Shutdown;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
@@ -3581,7 +3581,8 @@ pub enum KeyChoice {
     File(String),
 }
 
-/// How thel logs in to a machine: the key, and a port when not ssh's.
+/// How thel logs in to a machine: the key, a port when not ssh's, and any
+/// extra environment variables for terminals opened there.
 #[derive(Serialize, Deserialize, Debug, PartialEq, Default)]
 pub struct SshSettings {
     /// None when never chosen: thel's own key once it exists, else ssh's.
@@ -3589,6 +3590,10 @@ pub struct SshSettings {
     pub key: Option<KeyChoice>,
     #[serde(default)]
     pub port: Option<u16>,
+    /// Extra environment variables sent in thel's `Open` command (not via SSH
+    /// `SetEnv`) when spawning terminals on this machine.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 /// A machine's SSH settings, with the key resolved, and whether thel's own
@@ -3597,7 +3602,20 @@ pub struct SshSettings {
 pub struct MachineSsh {
     key: KeyChoice,
     port: Option<u16>,
+    env: BTreeMap<String, String>,
     own: bool,
+}
+
+/// Whether `name` is a valid POSIX environment variable name.
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else { return false };
+    (first.is_ascii_alphabetic() || first == '_') && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Whether `name` is reserved for thel's own terminal markers (`THEL`, `THEL_*`).
+fn reserved_env_name(name: &str) -> bool {
+    name == "THEL" || name.starts_with("THEL_")
 }
 
 fn settings_file_in(dir: &Path, target: &str) -> PathBuf {
@@ -3621,8 +3639,9 @@ fn ssh_settings_in(dir: &Path, target: &str) -> SshSettings {
     s
 }
 
-/// Saves `s` for `target`. A key file may start with `~/` and must exist.
-fn set_ssh_settings_in(dir: &Path, target: &str, mut s: SshSettings) -> Result<(), String> {
+/// Validates and normalizes `s` for `target`. A key file may start with `~/`
+/// and must exist.
+fn validate_ssh_settings(target: &str, mut s: SshSettings) -> Result<SshSettings, String> {
     if target.is_empty() || target.starts_with('-') || target.chars().any(char::is_whitespace) {
         return Err(format!("not an SSH host: {target:?}"));
     }
@@ -3646,24 +3665,44 @@ fn set_ssh_settings_in(dir: &Path, target: &str, mut s: SshSettings) -> Result<(
         }
         s.key = Some(KeyChoice::File(p));
     }
+    for (k, v) in &s.env {
+        if !valid_env_name(k) {
+            return Err(format!("not an environment variable name: {k:?}"));
+        }
+        if reserved_env_name(k) {
+            return Err(format!("{k}: THEL and THEL_* are reserved for thel"));
+        }
+        if v.contains('\0') {
+            return Err(format!("{k}: value cannot contain a NUL byte"));
+        }
+    }
+    Ok(s)
+}
+
+/// Persists validated SSH settings `s` for `target` under `dir` (mode `0700`).
+fn write_ssh_settings_in(dir: &Path, target: &str, s: &SshSettings) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("can't make {}: {e}", dir.display()))?;
     std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).map_err(|e| e.to_string())?;
-    let json = serde_json::to_vec(&s).map_err(|e| e.to_string())?;
+    let json = serde_json::to_vec(s).map_err(|e| e.to_string())?;
     std::fs::write(settings_file_in(dir, target), json).map_err(|e| format!("can't save the SSH settings: {e}"))
 }
 
-/// The ssh options that log in to `target` as its settings say: the port,
-/// and the key file, if any.
-fn ssh_login_args(target: &str) -> Vec<String> {
-    let Some(dir) = MACHINE_KEYS.get() else { return vec![] };
-    let s = ssh_settings_in(dir, target);
+/// Validates and saves `s` for `target` under `dir`.
+#[cfg(test)]
+fn set_ssh_settings_in(dir: &Path, target: &str, s: SshSettings) -> Result<(), String> {
+    let s = validate_ssh_settings(target, s)?;
+    write_ssh_settings_in(dir, target, &s)
+}
+
+/// The `-p` and `-i` options `ssh` needs to log in to `target` using `s`.
+fn ssh_login_args_for(dir: &Path, target: &str, s: &SshSettings) -> Vec<String> {
     let mut args = vec![];
     if let Some(port) = s.port {
         args.extend(["-p".to_string(), port.to_string()]);
     }
-    let key = match s.key {
+    let key = match &s.key {
         Some(KeyChoice::Own) if cfg!(feature = "ssh-key-setup") => Some(machine_key_in(dir, target)).filter(|k| k.exists()),
-        Some(KeyChoice::File(p)) => Some(p.into()),
+        Some(KeyChoice::File(p)) => Some(PathBuf::from(p)),
         _ => None,
     };
     if let Some(key) = key {
@@ -3672,21 +3711,37 @@ fn ssh_login_args(target: &str) -> Vec<String> {
     args
 }
 
+/// The ssh options that log in to `target` as its settings say: the port,
+/// and the key file, if any.
+fn ssh_login_args(target: &str) -> Vec<String> {
+    let Some(dir) = MACHINE_KEYS.get() else { return vec![] };
+    ssh_login_args_for(dir, target, &ssh_settings_in(dir, target))
+}
+
 /// `target`'s SSH settings (see SshSettings).
 pub fn machine_ssh(target: &str) -> Result<MachineSsh, String> {
     let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
     let s = ssh_settings_in(dir, target);
     let own = cfg!(feature = "ssh-key-setup") && machine_key_in(dir, target).exists();
-    Ok(MachineSsh { key: s.key.unwrap_or(KeyChoice::Ssh), port: s.port, own })
+    Ok(MachineSsh { key: s.key.unwrap_or(KeyChoice::Ssh), port: s.port, env: s.env, own })
 }
 
 /// Makes thel log in to `target` as `s` says from now on. A shared
-/// connection already open keeps its login, so it stops taking new ones.
+/// connection already open keeps its login, so it stops taking new ones
+/// when the port or key changes.
 pub fn set_machine_ssh(target: &str, s: SshSettings) -> Result<(), String> {
     let dir = MACHINE_KEYS.get().ok_or("thel's config folder is not known")?;
-    // The shared connection's path depends on the port, so stop it first.
-    control_shared_ssh(target, "stop");
-    set_ssh_settings_in(dir, target, s)
+    let s = validate_ssh_settings(target, s)?;
+    let old_args = ssh_login_args_for(dir, target, &ssh_settings_in(dir, target));
+    let new_args = ssh_login_args_for(dir, target, &s);
+    // Stop the shared connection when the port or key changes, including on a
+    // first Set up key before the key file exists on disk, so Test connection
+    // does not reuse an older login after installation.
+    let setting_up = s.key == Some(KeyChoice::Own) && !machine_key_in(dir, target).exists();
+    if setting_up || old_args != new_args {
+        control_shared_ssh(target, "stop");
+    }
+    write_ssh_settings_in(dir, target, &s)
 }
 
 /// Sends `op` ("stop" or "exit", see ssh's -O) to the shared SSH connection
@@ -3925,18 +3980,40 @@ pub fn ensure() -> Result<String, String> {
     Ok(client(None)?.build.clone())
 }
 
+/// Merges a remote machine's saved environment variables underneath `opts_env`,
+/// so terminal-specific variables (such as `THEL_PORT`) still take precedence.
+fn merge_machine_env(
+    machine: Machine,
+    keys_dir: Option<&Path>,
+    opts_env: Option<&HashMap<String, String>>,
+) -> Option<HashMap<String, String>> {
+    let mut merged: HashMap<String, String> = match (machine, keys_dir) {
+        (Some(target), Some(dir)) => ssh_settings_in(dir, target)
+            .env
+            .into_iter()
+            .filter(|(k, v)| valid_env_name(k) && !reserved_env_name(k) && !v.contains('\0'))
+            .collect(),
+        _ => HashMap::new(),
+    };
+    if let Some(env) = opts_env {
+        merged.extend(env.iter().map(|(k, v)| (k.clone(), v.clone())));
+    }
+    (!merged.is_empty()).then_some(merged)
+}
+
 /// Open (or reattach to) a tab for `opts.id` on `opts.machine`, routing its
 /// output to `on_data`.
 pub fn open(opts: &CreateOpts, on_data: Channel<TermMsg>) -> Result<(), String> {
     let machine = opts.machine.as_deref();
     let c = client(machine)?;
     c.routes.lock().insert(opts.id.clone(), on_data);
+    let env = merge_machine_env(machine, MACHINE_KEYS.get().map(PathBuf::as_path), opts.env.as_ref());
     let cmd = Command::Open {
         id: opts.id.clone(),
         command: opts.command.clone(),
         args: opts.args.clone(),
         cwd: opts.cwd.clone(),
-        env: opts.env.clone(),
+        env,
         cols: opts.cols,
         rows: opts.rows,
         replay: opts.replay,
@@ -5543,7 +5620,7 @@ mod tests {
 
     #[test]
     fn an_error_names_the_port_and_key_from_ssh_setup() {
-        let note = |key, port| login_note(&SshSettings { key, port });
+        let note = |key, port| login_note(&SshSettings { key, port, ..Default::default() });
         assert_eq!(note(None, None), "");
         assert_eq!(note(Some(KeyChoice::Ssh), None), "");
         assert_eq!(note(Some(KeyChoice::Own), Some(221)), " (port 221, thel's own key)");
@@ -5558,6 +5635,61 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-o", "BatchMode=yes"]), "{args:?}");
         assert!(args.windows(2).any(|w| w == ["-p", "2222"]), "{args:?}");
         assert_eq!(&args[args.len() - 3..], ["--", "box", BRIDGE_COMMAND]);
+    }
+
+    #[test]
+    fn machine_env_is_validated_persisted_and_merged_under_terminal_env() {
+        let dir = crate::session::TestDir::new("thel-machine-env");
+        let target = "box";
+        // Legacy settings files without `env` still read cleanly.
+        std::fs::write(settings_file_in(&dir.0, target), r#"{"key":{"kind":"ssh"},"port":2222}"#).unwrap();
+        let legacy = ssh_settings_in(&dir.0, target);
+        assert!(legacy.env.is_empty());
+        assert_eq!(legacy.port, Some(2222));
+
+        // Invalid, reserved, and NUL-containing entries are rejected.
+        for bad in ["", "1BAD", "A=B", "A B", "MY-VAR", "THEL", "THEL_TERMINAL_ID", "THEL_PORT"] {
+            let env = BTreeMap::from([(bad.to_string(), "1".to_string())]);
+            let s = SshSettings { key: Some(KeyChoice::Ssh), port: None, env };
+            assert!(set_ssh_settings_in(&dir.0, target, s).is_err(), "{bad:?} should fail");
+        }
+        let nul = BTreeMap::from([("OK".to_string(), "a\0b".to_string())]);
+        assert!(set_ssh_settings_in(&dir.0, target, SshSettings { env: nul, ..Default::default() }).is_err());
+
+        // Valid variables (including empty values and `=`) persist and merge
+        // underneath per-terminal env so per-terminal values win on conflict.
+        let env = BTreeMap::from([
+            ("CLEAR_ME".into(), "".into()),
+            ("CUSTOM".into(), "from-machine".into()),
+            ("FLAGS".into(), "a=b".into()),
+        ]);
+        let saved = SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222), env: env.clone() };
+        set_ssh_settings_in(&dir.0, target, saved).unwrap();
+        assert_eq!(ssh_settings_in(&dir.0, target).env, env);
+
+        let term_env = HashMap::from([
+            ("CUSTOM".into(), "from-terminal".into()),
+            ("THEL_PORT".into(), "3000".into()),
+        ]);
+        let merged = merge_machine_env(Some(target), Some(&dir.0), Some(&term_env)).unwrap();
+        assert_eq!(merged.get("CLEAR_ME").map(String::as_str), Some(""));
+        assert_eq!(merged.get("FLAGS").map(String::as_str), Some("a=b"));
+        assert_eq!(merged.get("CUSTOM").map(String::as_str), Some("from-terminal"));
+        assert_eq!(merged.get("THEL_PORT").map(String::as_str), Some("3000"));
+
+        // Reserved names hand-edited into the settings file are skipped on use.
+        std::fs::write(
+            settings_file_in(&dir.0, "hand"),
+            r#"{"env":{"THEL":"0","THEL_TERMINAL_ID":"fake","EDITOR":"vim"}}"#,
+        )
+        .unwrap();
+        let hand = merge_machine_env(Some("hand"), Some(&dir.0), None).unwrap();
+        assert_eq!(hand, HashMap::from([("EDITOR".into(), "vim".into())]));
+
+        // Local terminals never inherit a remote machine's env.
+        assert_eq!(merge_machine_env(None, Some(&dir.0), Some(&term_env)), Some(term_env));
+        assert_eq!(merge_machine_env(None, Some(&dir.0), None), None);
+        assert_eq!(merge_machine_env(Some("other"), Some(&dir.0), None), None);
     }
 
     #[test]
@@ -5599,9 +5731,9 @@ mod tests {
         let target = "me@laptop.tail0.ts.net";
         let key = |t| ssh_settings_in(&keys, t).key.unwrap();
         assert_eq!(key(target), KeyChoice::Own, "an existing own key is used");
-        set_ssh_settings_in(&keys, target, SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222) }).unwrap();
-        assert_eq!(ssh_settings_in(&keys, target), SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222) });
-        let file = |p: String| SshSettings { key: Some(KeyChoice::File(p)), port: None };
+        set_ssh_settings_in(&keys, target, SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222), ..Default::default() }).unwrap();
+        assert_eq!(ssh_settings_in(&keys, target), SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222), ..Default::default() });
+        let file = |p: String| SshSettings { key: Some(KeyChoice::File(p)), port: None, ..Default::default() };
         assert!(set_ssh_settings_in(&keys, target, file(tmp.join("none").display().to_string())).is_err());
         assert!(set_ssh_settings_in(&keys, target, file("relative".into())).is_err());
         set_ssh_settings_in(&keys, target, file(first.key.clone())).unwrap();
@@ -5637,8 +5769,8 @@ mod tests {
         // thel falls back to the user's SSH setup and refuses saving KeyChoice::Own.
         std::fs::write(machine_key_in(&dir.0, target), "dummy").unwrap();
         std::fs::write(settings_file_in(&dir.0, target), r#"{"key":{"kind":"own"},"port":2222}"#).unwrap();
-        assert_eq!(ssh_settings_in(&dir.0, target), SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222) });
-        assert!(set_ssh_settings_in(&dir.0, target, SshSettings { key: Some(KeyChoice::Own), port: None }).is_err());
+        assert_eq!(ssh_settings_in(&dir.0, target), SshSettings { key: Some(KeyChoice::Ssh), port: Some(2222), ..Default::default() });
+        assert!(set_ssh_settings_in(&dir.0, target, SshSettings { key: Some(KeyChoice::Own), ..Default::default() }).is_err());
     }
 
     #[test]
