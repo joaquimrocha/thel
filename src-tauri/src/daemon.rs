@@ -3759,7 +3759,7 @@ pub struct KeySetup {
 // unless it is there already. $1 is the line, $2 the SSH target, $3 its
 // port or empty.
 #[cfg(feature = "ssh-key-setup")]
-const INSTALL_SCRIPT: &str = r#"printf '%s\n' "$1" | ssh -o ControlPath=none ${3:+-p "$3"} -- "$2" 'umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && read -r l && { grep -qxF "$l" ~/.ssh/authorized_keys || printf "%s\n" "$l" >> ~/.ssh/authorized_keys; }' && printf '\nDone: thel can now reach %s. Back in thel, press Test connection.\n' "$2""#;
+const INSTALL_SCRIPT: &str = r#"printf '%s\n' "$1" | ssh -T -o ControlPath=none -o RemoteCommand=none ${3:+-p "$3"} -- "$2" 'umask 077; mkdir -p ~/.ssh && touch ~/.ssh/authorized_keys && read -r l && { grep -qxF "$l" ~/.ssh/authorized_keys || printf "%s\n" "$l" >> ~/.ssh/authorized_keys; }' && printf '\nDone: thel can now reach %s. Back in thel, press Test connection.\n' "$2""#;
 
 /// Makes thel's own key for `target` in `dir`, unless it exists, and says how
 /// to install it there. The key has no passphrase, so thel can log in
@@ -3806,6 +3806,35 @@ pub fn test_machine(target: &str) -> Result<String, String> {
     ssh_connect(target).map(|(_, _, build, _)| build)
 }
 
+/// The arguments passed to `ssh` to run `thel bridge` on `target`.
+fn ssh_connect_args(target: &str, runtime: Option<&Path>, login_args: Vec<String>) -> Vec<String> {
+    let mut args = vec!["-T".to_string()];
+    let timeout = format!("ConnectTimeout={SSH_CONNECT_TIMEOUT_SECS}");
+    for opt in [
+        "BatchMode=yes",
+        // Ignore a RemoteCommand in ~/.ssh/config so ssh runs `thel bridge`.
+        "RemoteCommand=none",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=3",
+        // Tabs not on screen still get all their output, which compresses well.
+        "Compression=yes",
+        timeout.as_str(),
+    ] {
+        args.extend(["-o".into(), opt.into()]);
+    }
+    // One SSH connection carries the window's link and every query; it goes
+    // in the daemon's own private dir.
+    if let Some(dir) = runtime {
+        let path = format!("ControlPath={}", dir.join("ssh-%C").display());
+        for opt in ["ControlMaster=auto", "ControlPersist=60", path.as_str()] {
+            args.extend(["-o".into(), opt.into()]);
+        }
+    }
+    args.extend(login_args);
+    args.extend(["--".into(), target.into(), BRIDGE_COMMAND.into()]);
+    args
+}
+
 /// Runs `thel bridge` on `target` over SSH and handshakes through it. OpenSSH
 /// does the auth, from the user's keys and `~/.ssh/config`; a key with a
 /// passphrase must be in the agent, as nothing can ask for it.
@@ -3813,20 +3842,10 @@ fn ssh_connect(target: &str) -> Result<Bridged, String> {
     if target.is_empty() || target.starts_with('-') {
         return Err(format!("not an SSH host: {target:?}"));
     }
+    let runtime = runtime_dir();
+    let shared = dir_is_safe(&runtime).then_some(runtime.as_path());
     let mut cmd = std::process::Command::new("ssh");
-    cmd.args(["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"])
-        // Tabs not on screen still get all their output, which compresses well.
-        .args(["-o", "Compression=yes", "-o"])
-        .arg(format!("ConnectTimeout={SSH_CONNECT_TIMEOUT_SECS}"));
-    // One SSH connection carries the window's link and every query; it goes
-    // in the daemon's own private dir.
-    if dir_is_safe(&runtime_dir()) {
-        cmd.args(["-o", "ControlMaster=auto", "-o", "ControlPersist=60", "-o"])
-            .arg(format!("ControlPath={}", runtime_dir().join("ssh-%C").display()));
-    }
-    cmd.args(ssh_login_args(target));
-    cmd.arg("--").arg(target).arg(BRIDGE_COMMAND
-    );
+    cmd.args(ssh_connect_args(target, shared, ssh_login_args(target)));
     let how = MACHINE_KEYS.get().map(|dir| login_note(&ssh_settings_in(dir, target))).unwrap_or_default();
     bridge_over(cmd, BRIDGE_ANSWER).map_err(|e| format!("{target}{how}: {e}"))
 }
@@ -5529,6 +5548,16 @@ mod tests {
         assert_eq!(note(Some(KeyChoice::Ssh), None), "");
         assert_eq!(note(Some(KeyChoice::Own), Some(221)), " (port 221, thel's own key)");
         assert_eq!(note(Some(KeyChoice::File("/k".into())), None), " (key /k)");
+    }
+
+    #[test]
+    fn ssh_connect_overrides_remote_command_from_ssh_config() {
+        let args = ssh_connect_args("box", Some(Path::new("/tmp/thel")), vec!["-p".into(), "2222".into()]);
+        assert_eq!(args[0], "-T");
+        assert!(args.windows(2).any(|w| w == ["-o", "RemoteCommand=none"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["-o", "BatchMode=yes"]), "{args:?}");
+        assert!(args.windows(2).any(|w| w == ["-p", "2222"]), "{args:?}");
+        assert_eq!(&args[args.len() - 3..], ["--", "box", BRIDGE_COMMAND]);
     }
 
     #[test]

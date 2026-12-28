@@ -55,7 +55,7 @@ its line in `authorized_keys` to drop it.
 To check a login by hand, as thel makes it:
 
 ```sh
-ssh -o ControlPath=none -o BatchMode=yes <host> true && echo ok
+ssh -o ControlPath=none -o BatchMode=yes -o RemoteCommand=none <host> true && echo ok
 ```
 
 `ControlPath=none` makes it a fresh login, as thel's own is; without it, a
@@ -127,10 +127,10 @@ Linux GUI ──stdin/stdout── ssh mac thel bridge ──Unix socket── M
   today, then opens a fresh connection to the socket and copies bytes
   between it and its stdin/stdout. It does not parse frames, so the
   handshake is the GUI's own.
-- The GUI starts `ssh -T -o BatchMode=yes -o ServerAliveInterval=15
-  -o ServerAliveCountMax=3 -o Compression=yes -o ControlMaster=auto
-  -o ControlPath=<private dir>/%C -o ControlPersist=60 <host> thel
-  bridge`. The host is anything
+- The GUI starts `ssh -T -o BatchMode=yes -o RemoteCommand=none
+  -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -o Compression=yes
+  -o ControlMaster=auto -o ControlPath=<private dir>/%C
+  -o ControlPersist=60 <host> thel bridge`. The host is anything
   `~/.ssh/config` knows. Auth, keys, jump hosts and known_hosts stay with
   OpenSSH. `BatchMode` means a key that needs a passphrase must be in the
   agent; the error says so.
