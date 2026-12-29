@@ -184,7 +184,7 @@ fn dir_is_safe(dir: &Path) -> bool {
     // its own perms rather than followed to a dir we'd wrongly trust. Matters
     // for the /tmp fallback when XDG_RUNTIME_DIR is unset.
     match std::fs::symlink_metadata(dir) {
-        Ok(m) => m.uid() == unsafe { libc::geteuid() } && (m.mode() & 0o777) == 0o700,
+        Ok(m) => m.is_dir() && m.uid() == unsafe { libc::geteuid() } && (m.mode() & 0o777) == 0o700,
         Err(_) => false,
     }
 }
@@ -3789,13 +3789,63 @@ pub fn set_machine_ssh(target: &str, s: SshSettings) -> Result<(), String> {
     write_ssh_settings_in(dir, target, &s)
 }
 
+// Room OpenSSH needs under a ControlPath directory for "/ssh-%C" plus its
+// 17-byte ".<16-random>" temporary bind suffix and the trailing NUL:
+// "/ssh-" (5) + %C (40) + "." (1) + 16 + NUL (1) = 63 bytes.
+const SSH_CONTROL_SUFFIX_BYTES: usize = 5 + 40 + 17 + 1;
+
+/// Maximum length of a Unix domain socket path on this platform, including NUL.
+fn sun_path_max() -> usize {
+    // SAFETY: sockaddr_un is a plain C struct; zeroing it is valid.
+    let dummy: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    dummy.sun_path.len()
+}
+
+/// Whether `dir` leaves room for OpenSSH's `ssh-%C.<16-rand>` socket bind.
+fn ssh_control_dir_fits(dir: &Path, sun_path_len: usize) -> bool {
+    dir.as_os_str().len().saturating_add(SSH_CONTROL_SUFFIX_BYTES) <= sun_path_len
+}
+
+/// Pure helper for [`ssh_control_dir`]: uses `runtime` when it fits within
+/// `max_len`, else uses `fallback` (creating it mode `0700` when `create` is
+/// true) and verifies ownership/permissions with [`dir_is_safe`].
+fn ssh_control_dir_in(runtime: PathBuf, fallback: PathBuf, max_len: usize, create: bool) -> Option<PathBuf> {
+    if ssh_control_dir_fits(&runtime, max_len) {
+        return dir_is_safe(&runtime).then_some(runtime);
+    }
+    if !ssh_control_dir_fits(&fallback, max_len) {
+        return None;
+    }
+    if create {
+        use std::os::unix::fs::DirBuilderExt;
+        let _ = std::fs::DirBuilder::new().mode(0o700).create(&fallback);
+        if !dir_is_safe(&fallback) {
+            eprintln!("[thel] {} has unsafe owner/perms; skipping private SSH ControlPath", fallback.display());
+            return None;
+        }
+        return Some(fallback);
+    }
+    dir_is_safe(&fallback).then_some(fallback)
+}
+
+/// Directory for thel's private `ssh-%C` ControlPath sockets, verified owned by
+/// us with mode `0700`. Uses `runtime_dir()` when short enough (e.g. Linux's
+/// `/run/user/<uid>/thel`); falls back to `/tmp/<app>-<euid>` when `runtime_dir()`
+/// would exceed `sockaddr_un.sun_path` (such as macOS's `/var/folders/.../T/thel`).
+fn ssh_control_dir(create: bool) -> Option<PathBuf> {
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let fallback = PathBuf::from(format!("/tmp/{}-{uid}", app_dir_name()));
+    ssh_control_dir_in(runtime_dir(), fallback, sun_path_max(), create)
+}
+
 /// Sends `op` ("stop" or "exit", see ssh's -O) to the shared SSH connection
 /// to `target`. Fails when none is open, which is fine.
 fn control_shared_ssh(target: &str, op: &str) {
-    if dir_is_safe(&runtime_dir()) {
+    if let Some(dir) = ssh_control_dir(false) {
         let _ = std::process::Command::new("ssh")
             .args(["-O", op, "-o", "BatchMode=yes", "-o"])
-            .arg(format!("ControlPath={}", runtime_dir().join("ssh-%C").display()))
+            .arg(format!("ControlPath={}", dir.join("ssh-%C").display()))
             .args(ssh_login_args(target))
             .arg("--")
             .arg(target)
@@ -3914,7 +3964,8 @@ enum ControlMode<'a> {
     /// Reuse an already-open ControlMaster from `~/.ssh/config`; never create
     /// one or prompt a security key when none is open.
     ReuseSshConfig,
-    /// Leave Control* options to ssh's defaults (fallback when `runtime_dir` is unsafe).
+    /// Leave Control* options to ssh's defaults (fallback when no safe,
+    /// short-enough private socket directory is available).
     Default,
 }
 
@@ -3936,7 +3987,7 @@ fn ssh_connect_args(target: &str, control: ControlMode<'_>, login_args: Vec<Stri
     }
     match control {
         // One SSH connection carries the window's link and every query; it goes
-        // in the daemon's own private dir.
+        // in thel's private socket dir (see ssh_control_dir).
         ControlMode::Private(dir) => {
             let path = format!("ControlPath={}", dir.join("ssh-%C").display());
             for opt in ["ControlMaster=auto", "ControlPersist=60", path.as_str()] {
@@ -3966,11 +4017,12 @@ fn ssh_connect(target: &str) -> Result<Bridged, String> {
         return Err(format!("not an SSH host: {target:?}"));
     }
     let settings = MACHINE_KEYS.get().map(|dir| (dir, ssh_settings_in(dir, target)));
-    let runtime = runtime_dir();
-    let control = if settings.as_ref().is_some_and(|(_, s)| uses_ssh_control_path(s)) {
+    let reuse = settings.as_ref().is_some_and(|(_, s)| uses_ssh_control_path(s));
+    let control_dir = if reuse { None } else { ssh_control_dir(true) };
+    let control = if reuse {
         ControlMode::ReuseSshConfig
-    } else if dir_is_safe(&runtime) {
-        ControlMode::Private(runtime.as_path())
+    } else if let Some(dir) = control_dir.as_deref() {
+        ControlMode::Private(dir)
     } else {
         ControlMode::Default
     };
@@ -5740,6 +5792,56 @@ mod tests {
 
         let plain = ssh_connect_args("box", ControlMode::Default, vec![]);
         assert!(!plain.iter().any(|a| a.starts_with("Control")), "{plain:?}");
+    }
+
+    #[test]
+    fn ssh_control_dir_uses_short_fallback_when_runtime_exceeds_sun_path() {
+        // Exact boundary at macOS's 104-byte sun_path (63 bytes reserved for
+        // /ssh-%C.<16-rand> + NUL -> max directory length is 41 bytes).
+        assert!(ssh_control_dir_fits(Path::new(&"a".repeat(41)), 104));
+        assert!(!ssh_control_dir_fits(Path::new(&"a".repeat(42)), 104));
+        let mac_tmp = Path::new("/var/folders/ab/0123456789abcdefghij0123456789/T/thel");
+        assert!(!ssh_control_dir_fits(mac_tmp, 104));
+        assert!(ssh_control_dir_fits(Path::new("/tmp/thel-501"), 104));
+        assert!(ssh_control_dir_fits(Path::new("/tmp/thel-dev-4294967295"), 104));
+        assert!(ssh_control_dir_fits(Path::new("/run/user/1000/thel"), 108));
+
+        let root = crate::session::TestDir::new("thel-ctrl-dir");
+        let short_rt = root.0.join("rt");
+        std::fs::create_dir(&short_rt).unwrap();
+        std::fs::set_permissions(&short_rt, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let fallback = root.0.join("fb");
+        // Short runtime is used directly when max_len accommodates it.
+        let large_limit = short_rt.as_os_str().len() + SSH_CONTROL_SUFFIX_BYTES;
+        assert_eq!(ssh_control_dir_in(short_rt.clone(), fallback.clone(), large_limit, true), Some(short_rt.clone()));
+        assert!(!fallback.exists());
+
+        // Long runtime selects fallback: create=false does not create it,
+        // create=true creates it mode 0700, and unsafe perms return None.
+        let long_rt = root.0.join("a_very_long_runtime_directory_name_exceeding_limit");
+        let fb_limit = fallback.as_os_str().len() + SSH_CONTROL_SUFFIX_BYTES;
+        assert_eq!(ssh_control_dir_in(long_rt.clone(), fallback.clone(), fb_limit, false), None);
+        assert!(!fallback.exists());
+        assert_eq!(ssh_control_dir_in(long_rt.clone(), fallback.clone(), fb_limit, true), Some(fallback.clone()));
+        assert!(dir_is_safe(&fallback));
+        std::fs::set_permissions(&fallback, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(ssh_control_dir_in(long_rt, fallback, fb_limit, true), None);
+    }
+
+    #[test]
+    fn dir_is_safe_requires_owned_0700_directory() {
+        let dir = crate::session::TestDir::new("thel-safe-dir");
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(dir_is_safe(&dir.0));
+        let file = dir.0.join("not-a-dir");
+        std::fs::write(&file, "x").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(!dir_is_safe(&file));
+        let link = dir.0.join("symlink-to-dir");
+        std::os::unix::fs::symlink(&dir.0, &link).unwrap();
+        assert!(!dir_is_safe(&link));
+        std::fs::set_permissions(&dir.0, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!dir_is_safe(&dir.0));
     }
 
     #[test]
