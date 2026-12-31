@@ -3434,15 +3434,10 @@ fn link_lost(machine: &str, routes: &Arc<Mutex<HashMap<String, Channel<TermMsg>>
     if gone.is_some() {
         // The shared connection under a dead link is dead too, but lives on
         // until ssh's keepalive gives up, and the next connect would wait on
-        // it. When this machine uses ~/.ssh/config's ControlPath, thel has no
-        // private connection to close.
-        let reuses_ssh_control = MACHINE_KEYS
-            .get()
-            .is_some_and(|dir| uses_ssh_control_path(&ssh_settings_in(dir, machine)));
-        if !reuses_ssh_control {
-            let target = machine.to_string();
-            std::thread::spawn(move || control_shared_ssh(&target, "exit"));
-        }
+        // it. This closes thel's own one only, which may be left from before
+        // the machine switched to ~/.ssh/config's, and never the user's.
+        let target = machine.to_string();
+        std::thread::spawn(move || control_shared_ssh(&target, "exit"));
     }
     drop(gone);
     if let Some(sent) = SENT_KILLS.lock().remove(machine) {
@@ -3623,7 +3618,7 @@ pub struct MachineSsh {
 /// Whether `s` reuses `~/.ssh/config`'s shared connection instead of thel's
 /// private ControlPath. Only applies when using `KeyChoice::Ssh`.
 fn uses_ssh_control_path(s: &SshSettings) -> bool {
-    s.use_ssh_control_path && s.key == Some(KeyChoice::Ssh)
+    s.use_ssh_control_path && matches!(s.key, None | Some(KeyChoice::Ssh))
 }
 
 /// Whether `name` is a valid POSIX environment variable name.
@@ -5854,6 +5849,8 @@ mod tests {
         assert!(raw_json.contains(r#""useSshControlPath":true"#), "{raw_json}");
         let loaded = ssh_settings_in(&dir.0, target);
         assert!(uses_ssh_control_path(&loaded));
+        // No key chosen is the user's SSH setup too.
+        assert!(uses_ssh_control_path(&SshSettings { use_ssh_control_path: true, ..Default::default() }));
 
         // Switching to an explicit key file clears use_ssh_control_path.
         let key_file = dir.0.join("id_custom");

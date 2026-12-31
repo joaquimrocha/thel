@@ -14,8 +14,6 @@ export function sshHint(error: string, features?: Partial<BuildFeatures>): strin
     (e.includes("permission denied") || e.includes("agent refused operation") || e.includes("control socket connect"))
   )
     return "No shared connection to this computer is open. Make sure its ~/.ssh/config entry sets ControlMaster and ControlPath, log in once with ssh, then try again.";
-  if (sharedConn && e.includes("no answer from thel there"))
-    return "No answer over your shared SSH connection. If the network dropped, close it with `ssh -O exit <host>` and log in again, or check that the same thel build is installed there.";
   if (e.includes("agent refused operation") || /-sk\b|security key|confirm user presence/.test(e))
     return sshKeySetup
       ? "Your key needs a touch or a confirmation, which thel can't ask for. Press SSH setup to give thel a key of its own, or use your SSH config's shared connection."
