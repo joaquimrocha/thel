@@ -81,10 +81,12 @@ export function shellQuote(path: string): string {
  * Reflow copied text into paragraphs: consecutive lines join into one line
  * with their indentation collapsed to a single space, and blank lines become
  * paragraph breaks (one newline). Undoes the hard wrapping + indentation of
- * quoted output (man pages, commit messages, agent replies).
+ * quoted output (man pages, commit messages, agent replies). A quote bar
+ * (▎, as Claude Code draws) at the start of a line goes too.
  */
 export function paragraphs(text: string): string {
   return text
+    .replace(/^[ \t]*▎/gm, "")
     .split(/\n[ \t]*\n/)
     .map((p) =>
       p

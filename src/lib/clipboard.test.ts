@@ -61,6 +61,10 @@ describe("paragraphs", () => {
   it("leaves a single line untouched", () => {
     expect(paragraphs("just one line")).toBe("just one line");
   });
+
+  it("drops the quote bar at the start of each line, keeping one in the text", () => {
+    expect(paragraphs("  ▎ quoted text\n  ▎ goes on\n  ▎\n  ▎ next ▎ one")).toBe("quoted text goes on\nnext ▎ one");
+  });
 });
 
 describe("shellQuote", () => {
