@@ -45,9 +45,12 @@ a failed test, sets how thel logs in:
   agent. A security key needs a touch, so it can't work.
 - **thel's own key**, with **Set up key**: for a key that works only with
   a prompt or a touch.
-- **Environment**: extra variables sent when spawning new terminals on
-  that machine (through thel's own `Open` message, not SSH `SetEnv`).
-  `THEL` and `THEL_*` are reserved.
+- **Environment**: extra variables for the terminals this computer opens
+  on that machine, sent in thel's own message to the daemon there, not
+  with SSH `SetEnv`. Values are taken as written: `$PATH` or `~` is not
+  expanded. Terminals started there another way, by `thel` there, `thel
+  attach` or the browser page, don't get them. `THEL` and `THEL_*` are
+  reserved.
 
 A port, key, or shared-connection change stops thel's own shared SSH
 connection to the host from taking new logins; sessions already open keep

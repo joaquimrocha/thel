@@ -488,7 +488,7 @@ function SshDialog({
         <fieldset className="min-w-0 space-y-2">
           <legend className="text-sm font-medium">Environment</legend>
           <p className="text-xs text-muted-foreground">
-            Extra variables set for new terminals on {machine}.
+            Extra variables for the terminals this computer opens on {machine}, taken as written: <code>$HOME</code> or <code>~</code> is not expanded.
           </p>
           {envRows.length > 0 && (
             <div className="space-y-1.5">
