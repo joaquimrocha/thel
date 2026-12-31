@@ -128,4 +128,14 @@ jobs:
 
       - run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - run: cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --all-targets
+      # Builds without the optional parts: their tests run, and an item a
+      # feature gate left unused fails the build.
+      - run: cargo test --manifest-path src-tauri/Cargo.toml --no-default-features
+        env:
+          RUSTFLAGS: -Dwarnings
+      - run: |
+          for f in browser-access ssh-key-setup; do
+            cargo check --manifest-path src-tauri/Cargo.toml --no-default-features --features "$f" --all-targets
+          done
+        env:
+          RUSTFLAGS: -Dwarnings
