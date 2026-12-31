@@ -3830,6 +3830,9 @@ fn ssh_control_dir_in(runtime: PathBuf, fallback: PathBuf, max_len: usize, creat
 fn ssh_control_dir(create: bool) -> Option<PathBuf> {
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
+    // A fixed name, so each `ssh -O` finds it again with no state kept.
+    // Another user who makes it first gets nothing: dir_is_safe refuses it,
+    // and thel logs in without a shared connection.
     let fallback = PathBuf::from(format!("/tmp/{}-{uid}", app_dir_name()));
     ssh_control_dir_in(runtime_dir(), fallback, sun_path_max(), create)
 }

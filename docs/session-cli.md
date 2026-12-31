@@ -206,4 +206,4 @@ has no signature to check the caller against.
 Running an agent in a thel terminal on macOS gives it your authority. If you
 confine an agent with a sandbox profile, don't let it connect to the daemon's
 socket (`$TMPDIR/thel/daemon.sock`) or thel's private SSH control sockets
-(`/tmp/thel-<uid>/`).
+(`/tmp/thel-<uid>/`, `/tmp/thel-dev-<uid>/` for a dev build).
