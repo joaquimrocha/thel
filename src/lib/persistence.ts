@@ -75,20 +75,6 @@ function restoreView(v: unknown): TabView | undefined {
   return undefined;
 }
 
-// One-shot SSH key setup commands (daemon::INSTALL_SCRIPT) run via runLocally
-// must never be re-run automatically when restoring a saved layout.
-function isKeySetupArgs(args: unknown): boolean {
-  return (
-    Array.isArray(args) &&
-    args.length === 3 &&
-    args[0] === "-l" &&
-    args[1] === "-c" &&
-    typeof args[2] === "string" &&
-    args[2].startsWith("'sh' '-c' ") &&
-    args[2].includes(" 'thel-key-setup' 'restrict")
-  );
-}
-
 // Project a live terminal down to just its persisted fields, dropping runtime
 // state (busy/attention/exited/procTitle). Used by both serialize and
 // clonePersisted so the persisted shape is defined once.
@@ -99,7 +85,8 @@ export function toPersistedTerminal(t: Terminal): PersistedTerminal {
     defaultTitle: t.defaultTitle,
     renamed: t.renamed,
     command: t.command,
-    args: isKeySetupArgs(t.args) ? [] : t.args,
+    // A command run once comes back as a plain shell.
+    args: t.runOnce ? [] : t.args,
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,
@@ -135,14 +122,14 @@ interface PersistedLayout {
   activeSessionId?: string;
 }
 
-export function restoreTerminal(t: PersistedTerminal): Terminal {
+function restoreTerminal(t: PersistedTerminal): Terminal {
   return {
     id: t.id,
     title: t.title,
     defaultTitle: t.defaultTitle ?? t.title,
     renamed: t.renamed,
     command: t.command,
-    args: isKeySetupArgs(t.args) ? [] : t.args,
+    args: t.args,
     cwd: t.cwd,
     zoom: t.zoom,
     muted: t.muted,

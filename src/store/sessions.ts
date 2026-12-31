@@ -35,6 +35,9 @@ export interface Terminal {
   // Resolved spawn parameters; set once when the terminal is created.
   command: string;
   args: string[];
+  // Runtime-only: the command in args ran once, such as a key setup, and a
+  // restored layout opens a plain shell instead of running it again.
+  runOnce?: boolean;
   cwd?: string;
   exited?: boolean;
   exitCode?: number | null;

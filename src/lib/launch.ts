@@ -151,6 +151,7 @@ async function makeTerminal(
     command: shell,
     args,
     cwd,
+    runOnce: launcher.id === RUN_ONCE || undefined,
     // Snapshot the default zoom at creation; later changes to the default only
     // affect new terminals, not this one.
     zoom: usePrefs.getState().terminalZoom,
@@ -406,11 +407,13 @@ export async function addTerminal(launcher?: Launcher, groupId?: string, session
   }
 }
 
+const RUN_ONCE = "run-locally";
+
 /** Runs the program `argv` in a new tab named `name`, in a session on this
  * computer: the active one, else another, else a new one in the home folder.
  * The tab is shown, with a shell left in it once the program ends. */
 export async function runLocally(name: string, argv: string[]) {
-  const launcher: Launcher = { id: "run-locally", name, command: argv.map(shQuote).join(" ") };
+  const launcher: Launcher = { id: RUN_ONCE, name, command: argv.map(shQuote).join(" ") };
   const store = useSessions.getState();
   const active = store.sessions.find((s) => s.id === store.activeSessionId);
   const local = active && !active.machine ? active : store.sessions.find((s) => !s.machine);
