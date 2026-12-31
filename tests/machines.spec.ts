@@ -416,6 +416,15 @@ test("a build without browser access or SSH key setup hides their controls", asy
   expect((await mock(page)).webCalls).toBeUndefined();
 });
 
+test("browser access controls wait for the build's features before showing", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("thel.phoneAccess", "1"));
+  await gotoApp(page, { buildFeatures: { browserAccess: true, sshKeySetup: true }, buildFeaturesDelayMs: 1000 });
+  await expect(page.getByRole("button", { name: "New session" }).first()).toBeVisible();
+  expect((await mock(page)).buildFeaturesResolved).toBeFalsy();
+  await expect(page.getByRole("button", { name: /Linked devices/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /Linked devices/ })).toBeVisible();
+});
+
 test("a build with SSH key setup but no browser access hides only browser access", async ({ page }) => {
   await withMachines(page);
   await gotoApp(page, {
