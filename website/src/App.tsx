@@ -26,8 +26,8 @@ async function linuxArch(): Promise<"aarch64" | "x86_64"> {
   if (hinted) return hinted === "arm" ? "aarch64" : "x86_64";
   return /aarch64|arm64|armv8/i.test(navigator.userAgent) ? "aarch64" : "x86_64";
 }
-// Set to the announcement post URL once it is published; null hides the banner.
-const POST_URL: string | null = "https://joaquimrocha.com/announcing-thel/";
+// The latest post about thel; null hides the banner.
+const POST_URL: string | null = "https://joaquimrocha.com/thel-everywhere/";
 
 type Feature = {
   title: string;
@@ -38,33 +38,40 @@ type Feature = {
 const FEATURES: Feature[] = [
   {
     title: "Persistent sessions",
-    desc: "A background daemon owns your PTYs, so terminals survive restarting the app and reattach with their screen restored.",
+    desc: "A background daemon owns your PTYs, so terminals survive restarting the app and reattach with their screen restored. An update can hand them to the new version while they run.",
   },
   {
-    title: "Worktree-aware sessions",
-    desc: "Anchor a session to a folder or git worktree, or create a new worktree right from the New Session dialog.",
+    title: "On your phone and in the browser",
+    desc: "Use your terminals from a phone or another computer's browser over Tailscale. The phone page lists the tabs that need you first, and can notify you while you use it. You confirm each device once with a match code.",
+    link: { label: "More on browser access ↗", href: `${REPO}/blob/main/docs/phone.md` },
   },
   {
-    title: "Splits and tabs",
-    desc: "Divide a session into panes, each with its own tab strip. Drag tabs to reorder or move them between panes.",
+    title: "Sessions on other machines",
+    desc: "Run a session on another computer over your own SSH setup, in the same sidebar. Its terminals keep running when the network drops, and thel reconnects by itself. Both computers need the same version of thel.",
+    link: { label: "More on remote machines ↗", href: `${REPO}/blob/main/docs/remote-machines.md` },
   },
   {
     title: "Notifications",
     desc: (
       <>
-        Auto-detected attention (a finished command, a bell, an agent done and
-        waiting) as in-app dots and OS banners. Wire agents to it with{" "}
-        <code className="font-mono text-[13px]">thel notify</code>.
+        Dots and OS banners for a finished command, a bell or an agent. Claude
+        Code tells thel whether it finished, has a question or needs
+        permission, so you know which one is blocked on you. Anything else can
+        use <code className="font-mono text-[13px]">thel notify</code>.
       </>
     ),
     link: { label: "More on notifications ↗", href: `${REPO}#notifications` },
   },
   {
+    title: "Git worktrees",
+    desc: "Start a session in a new worktree, or from a pull request, and the repo's setup command runs in it. Merged branches get a mark, and one button removes their worktrees.",
+  },
+  {
     title: "Driven by your agents",
     desc: (
       <>
-        Agents can open sessions and terminals, type into them and keep session
-        notes with <code className="font-mono text-[13px]">thel session</code>,
+        Agents can open sessions and terminals, type into them, read their
+        output and keep session notes with <code className="font-mono text-[13px]">thel session</code>,
         so a dev server or test watcher runs where you can see it. Off until you
         turn it on; closing asks you first unless you allowed that session for
         an hour.
@@ -73,29 +80,21 @@ const FEATURES: Feature[] = [
     link: { label: "More on thel session ↗", href: `${REPO}#driving-thel-from-a-terminal` },
   },
   {
-    title: "Keyboard-friendly",
-    desc: "Every major action is reachable from a fuzzy command palette or direct shortcuts, and the keymap is fully rebindable and persisted.",
+    title: "Splits and saved layouts",
+    desc: "Divide a session into panes, each with its own tabs, and save the layout for new sessions. Each session gets its own ports, so dev servers in two worktrees don't clash.",
+  },
+  {
+    title: "Keyboard and launchers",
+    desc: "Reach every major action from a fuzzy command palette or a shortcut you can rebind. Save the commands you start often, such as an agent or a REPL, as launchers.",
   },
   {
     title: "Terminal tools",
-    desc: "Jump between prompts and see each command's exit status, open a path or link on screen by typing its label, search with case and regex matching, and pick from eight color schemes.",
+    desc: "Jump between prompts, see each command's exit status, and open a path or link by typing its label. Search takes regular expressions, and Sixel and iTerm2 images show in the output.",
     link: { label: "Prompt features need shell integration ↗", href: `${REPO}/blob/main/docs/shell-integration.md` },
   },
   {
-    title: "Session icons",
-    desc: "Assign custom icons to your sessions to identify them at a glance in the sidebar.",
-  },
-  {
-    title: "Launchers",
-    desc: "Save the commands you start often, such as an agent or a REPL, with session variables like __SESSION_DIR__, and pick the default that new terminals launch.",
-  },
-  {
-    title: "Profiles",
-    desc: "Independent profiles, each in its own window with its own saved layout and accent color.",
-  },
-  {
-    title: "Resource usage",
-    desc: "See each terminal's CPU, memory and listening ports, open a port in the browser or stop its process. On systemd Linux, each terminal gets its own cgroup, so nothing it started slips past.",
+    title: "Notes and Markdown",
+    desc: "Keep notes per session, repo or profile, with checklists, links and a mind map. Ctrl+click a Markdown path, such as a plan an agent wrote, to read it rendered beside the terminal.",
   },
 ];
 
@@ -106,14 +105,24 @@ const SHOTS = [
     desc: "A coding agent beside a shell.",
   },
   {
+    src: "/shots/phone.png",
+    title: "On your phone",
+    desc: "See which agent needs you, answer it, or run a saved command.",
+  },
+  {
+    src: "/shots/browser-page.png",
+    title: "In the browser",
+    desc: "Your sessions and live terminals from another computer.",
+  },
+  {
+    src: "/shots/machines.png",
+    title: "Other machines",
+    desc: "Add a computer you reach over SSH.",
+  },
+  {
     src: "/shots/command-palette.png",
     title: "Command palette",
     desc: "Run any action, or jump to a session or launcher.",
-  },
-  {
-    src: "/shots/hints.png",
-    title: "Hints",
-    desc: "Open a path or link on screen by typing its label.",
   },
   {
     src: "/shots/new-session-worktree.png",
@@ -121,14 +130,9 @@ const SHOTS = [
     desc: "Anchor a session to a new worktree.",
   },
   {
-    src: "/shots/grouped-sessions.png",
-    title: "Grouped by repo",
-    desc: "Each project's worktrees under one heading.",
-  },
-  {
-    src: "/shots/launchers.png",
-    title: "Launchers",
-    desc: "Saved commands with session variables.",
+    src: "/shots/notes-mind-map.png",
+    title: "Linked notes",
+    desc: "A session's notes as a mind map.",
   },
   {
     src: "/shots/profiles.png",
@@ -278,7 +282,7 @@ function Hero() {
             className="inline-flex items-center gap-2 rounded-full border border-accent/30 bg-accent/10 px-4 py-1.5 font-mono text-xs text-ink transition-colors hover:border-accent/60"
           >
             <span className="font-semibold text-accent">New</span>
-            Read the announcement post by the author ↗
+            thel 0.10: your agents on your phone and other machines ↗
           </a>
         </p>
       )}
