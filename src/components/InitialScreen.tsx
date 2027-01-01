@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
   Bell,
+  Check,
   Columns2,
   GitBranch,
   History,
@@ -16,6 +17,9 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Switch } from "@/components/ui/switch";
 import { Logo } from "@/components/Logo";
 import { useUI } from "@/store/ui";
+import { useBuildFeatures } from "@/store/buildFeatures";
+import { usePhoneStatus } from "@/lib/phone";
+import { useRemoteAccess } from "@/components/PhoneSettings";
 import { usePrefs } from "@/store/prefs";
 import { shortcutLabel, useKeybindings } from "@/store/keybindings";
 import { isMac, runsDaemon } from "@/lib/platform";
@@ -101,11 +105,97 @@ function AgentsPage() {
   );
 }
 
+function Step({ done, title, children }: { done: boolean; title: string; children: ReactNode }) {
+  return (
+    <li className="flex gap-3" data-done={done || undefined}>
+      <span
+        className={cn(
+          "mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-full border",
+          done ? "border-emerald-500 bg-emerald-500 text-background" : "border-muted-foreground/40",
+        )}
+      >
+        {done && <Check className="size-3.5" strokeWidth={3} />}
+      </span>
+      <div className="space-y-1">
+        <p className={cn("text-sm font-medium", done && "text-muted-foreground")}>{title}</p>
+        <div className="text-sm text-muted-foreground">{children}</div>
+      </div>
+    </li>
+  );
+}
+
+function RemotePage({ close }: { close: () => void }) {
+  const { on, starting, toggle } = useRemoteAccess();
+  const status = usePhoneStatus((s) => s.status);
+  const openSettings = useUI((s) => s.openSettings);
+  const setLinkOpen = useUI((s) => s.setLinkOpen);
+  const phones = status.devices.filter((d) => !d.here);
+  const go = (then: () => void) => () => {
+    close();
+    then();
+  };
+  return (
+    <div className="space-y-4">
+      <div className="space-y-1">
+        <label className="flex items-center gap-2 text-sm font-medium">
+          <Switch checked={on} onCheckedChange={(v) => void toggle(v)} />
+          Allow remote access to this thel
+        </label>
+        <p className="pl-9 text-xs text-muted-foreground">
+          Off by default. Only devices you link can open your sessions.{" "}
+          <button
+            className="underline underline-offset-2 hover:text-foreground"
+            onClick={() => void openUrl("https://github.com/joaquimrocha/thel/blob/main/docs/phone.md")}
+          >
+            Learn more
+          </button>
+        </p>
+        {on && starting && <p className="pl-9 text-xs text-muted-foreground">Starting…</p>}
+      </div>
+      {on && !starting && (
+        <ol className="space-y-3" aria-label="Remote access steps">
+          <Step done={!!status.url} title="Tailscale on this computer and your phone">
+            {status.url
+              ? "Connected. Sign in to the same account on your phone."
+              : "Install it on both, signed in to the same account. Once it is connected here, turn remote access off and on."}
+          </Step>
+          <Step done={!!status.https_until} title="Use HTTPS">
+            <p>A phone needs it to install the page as an app and to get notifications.</p>
+            {status.url && !status.https_until && (
+              <Button variant="outline" size="sm" className="mt-1.5" onClick={go(() => openSettings("phone"))}>
+                Use HTTPS…
+              </Button>
+            )}
+          </Step>
+          <Step done={phones.length > 0} title="Link your phone">
+            <p>Scan the QR code, check that the match code is the same on both, and press Link.</p>
+            {status.url && phones.length === 0 && (
+              <Button variant="outline" size="sm" className="mt-1.5" onClick={go(() => setLinkOpen(true))}>
+                Link a device
+              </Button>
+            )}
+          </Step>
+          <Step done={phones.some((d) => d.notifies)} title="Notifications on the phone">
+            On an iPhone, add the page to the Home Screen first. Then press Turn on at the top of the page.
+          </Step>
+        </ol>
+      )}
+    </div>
+  );
+}
+
 interface Page {
   title: string;
   description: string;
-  body: () => ReactNode;
+  body: (close: () => void) => ReactNode;
 }
+
+// Only in builds with browser access.
+const REMOTE_PAGE: Page = {
+  title: "Use thel from your phone",
+  description: "Answer an agent or check a build from your phone, over your Tailscale network.",
+  body: (close) => <RemotePage close={close} />,
+};
 
 // The daemon serves `thel session`, so the page shows only where it runs.
 const AGENTS_PAGE: Page = {
@@ -178,7 +268,6 @@ const PAGES: Page[] = [
       </div>
     ),
   },
-  ...(runsDaemon ? [AGENTS_PAGE] : []),
 ];
 
 /** The initial screen: a short tour of thel, with the `thel session`
@@ -188,10 +277,12 @@ export function InitialScreen() {
   const setOpen = useUI((s) => s.setInitialScreenOpen);
   // Re-render when bindings change so the shown shortcuts stay current.
   useKeybindings((s) => s.overrides);
+  const browserAccess = useBuildFeatures((s) => s.browserAccess);
+  const pages = [...PAGES, ...(browserAccess ? [REMOTE_PAGE] : []), ...(runsDaemon ? [AGENTS_PAGE] : [])];
   const [index, setIndex] = useState(0);
   const next = useRef<HTMLButtonElement>(null);
-  const page = PAGES[index];
-  const last = index === PAGES.length - 1;
+  const page = pages[Math.min(index, pages.length - 1)];
+  const last = index >= pages.length - 1;
   const close = () => {
     setOpen(false);
     setIndex(0);
@@ -212,10 +303,10 @@ export function InitialScreen() {
           <DialogTitle className="text-lg font-semibold">{page.title}</DialogTitle>
           <DialogDescription>{page.description}</DialogDescription>
         </div>
-        <div className="min-h-[19rem]">{page.body()}</div>
+        <div className="min-h-[19rem]">{page.body(close)}</div>
         <div className="flex items-center justify-between gap-2">
           <div className="flex gap-1.5">
-            {PAGES.map((p, i) => (
+            {pages.map((p, i) => (
               <button
                 key={p.title}
                 aria-label={`Go to page ${i + 1}: ${p.title}`}

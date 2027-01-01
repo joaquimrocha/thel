@@ -96,6 +96,10 @@ pub struct LinkedDevice {
     pub connected: bool,
     /// Whether it opens the page with a passkey.
     pub passkey: bool,
+    /// Whether it is a browser on this computer.
+    pub here: bool,
+    /// Whether its page turned on thel's notifications.
+    pub notifies: bool,
 }
 
 /// A device that scanned the link QR: the owner checks that it shows the
@@ -292,6 +296,18 @@ pub fn report_window(window: String, report: Option<serde_json::Value>) {
 }
 
 /// The current state, for the settings page.
+fn listed(d: &Device) -> LinkedDevice {
+    LinkedDevice {
+        id: d.id.clone(),
+        name: d.name.clone(),
+        linked: d.linked,
+        connected: connected(&d.id),
+        passkey: d.passkey.is_some(),
+        here: d.node == HERE_NODE,
+        notifies: d.push.is_some(),
+    }
+}
+
 pub fn status() -> WebStatus {
     let running = RUNNING.lock();
     let on = running.is_some();
@@ -301,17 +317,7 @@ pub fn status() -> WebStatus {
         error: LAST_ERROR.lock().clone(),
         https_until: running.as_ref().and_then(|r| r.https_until),
         devices: if on {
-            DEVICES
-                .lock()
-                .iter()
-                .map(|d| LinkedDevice {
-                    id: d.id.clone(),
-                    name: d.name.clone(),
-                    linked: d.linked,
-                    connected: connected(&d.id),
-                    passkey: d.passkey.is_some(),
-                })
-                .collect()
+            DEVICES.lock().iter().map(listed).collect()
         } else {
             Vec::new()
         },
@@ -2743,8 +2749,11 @@ mod tests {
             assert_eq!(ok.0, StatusCode::NO_CONTENT);
             assert_eq!(push_of().unwrap().endpoint, "https://fcm.googleapis.com/fcm/send/x");
             assert!(call(&app, "GET", "/api/push", &phone, Some("push-key"), "").await.1.contains(r#""on":true"#));
+            let listed_push = || DEVICES.lock().iter().find(|d| d.id == "dev-push").map(listed).unwrap();
+            assert!(listed_push().notifies && !listed_push().here);
             assert_eq!(call(&app, "DELETE", "/api/push", &phone, Some("push-key"), "").await.0, StatusCode::NO_CONTENT);
             assert_eq!(push_of(), None);
+            assert!(!listed_push().notifies);
             assert_eq!(call(&app, "POST", "/api/push", &phone, None, &sub("https://fcm.googleapis.com/x")).await.0, StatusCode::UNAUTHORIZED);
         });
         DEVICES.lock().retain(|d| d.id != "dev-push");
@@ -2906,6 +2915,7 @@ mod tests {
             let (name, firefox) = link("Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", "{}".into()).await;
             assert_eq!(name, "Firefox on this computer");
             let is_connected = || status().devices.iter().any(|d| d.name == "Firefox on this computer" && d.connected);
+            assert!(status().devices.iter().all(|d| d.here == (d.name == "Firefox on this computer")));
             assert!(!is_connected(), "linked but not using the page yet");
             assert_ne!(call(&app, "GET", "/api/not-a-route", &Peer::HERE, Some(&firefox), "").await.0, StatusCode::UNAUTHORIZED);
             assert!(is_connected(), "an API call counts");

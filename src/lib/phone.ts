@@ -52,6 +52,10 @@ export interface LinkedDevice {
   connected: boolean;
   /** Whether it opens the page with a passkey. */
   passkey: boolean;
+  /** Whether it is a browser on this computer. */
+  here: boolean;
+  /** Whether its page turned on thel's notifications. */
+  notifies: boolean;
 }
 
 export const NO_PHONE: PhoneStatus = {

@@ -18,17 +18,13 @@ import { DeviceList, openHere } from "./RemoteDevices";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-/** The Remote settings tab: turns browser access on, gets HTTPS for other
- * devices, and lists the linked devices and browsers. Linking happens in
- * its own dialog (RemoteDialogs). */
-export function PhoneSettings() {
+/** Whether browser access is on, whether it is starting, and a toggle that
+ * starts or stops the server and refreshes usePhoneStatus. */
+export function useRemoteAccess() {
   const on = usePrefs((s) => s.phoneAccess);
   const setOn = usePrefs((s) => s.setPhoneAccess);
-  const status = usePhoneStatus((s) => s.status);
   const setStatus = usePhoneStatus((s) => s.set);
   const [starting, setStarting] = useState(false);
-  const setLinkOpen = useUI((s) => s.setLinkOpen);
-
   const toggle = async (next: boolean) => {
     setOn(next);
     if (!next) {
@@ -40,6 +36,17 @@ export function PhoneSettings() {
     }
     setStatus(await phoneStatus().catch(() => NO_PHONE));
   };
+  return { on, starting, toggle };
+}
+
+/** The Remote settings tab: turns browser access on, gets HTTPS for other
+ * devices, and lists the linked devices and browsers. Linking happens in
+ * its own dialog (RemoteDialogs). */
+export function PhoneSettings() {
+  const { on, starting, toggle } = useRemoteAccess();
+  const status = usePhoneStatus((s) => s.status);
+  const setStatus = usePhoneStatus((s) => s.set);
+  const setLinkOpen = useUI((s) => s.setLinkOpen);
 
   return (
     <div className="space-y-5 text-sm">
